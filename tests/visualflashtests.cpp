@@ -356,29 +356,49 @@ void VisualFlashTests::modelTracksSelectionAndStatus()
 void VisualFlashTests::proxyFiltersByNameAndImage()
 {
     QVector<VisualFlash::PartitionEntry> entries;
-    for (const QString &name : {QStringLiteral("boot_a"), QStringLiteral("super"),
-                                QStringLiteral("vendor_a")}) {
+    auto make = [](const QString &name) {
         VisualFlash::PartitionEntry entry;
         entry.name = name;
         entry.bytes = 1024;
         VisualFlash::applyProtection(&entry);
-        entries.append(entry);
-    }
+        return entry;
+    };
+    entries << make(QStringLiteral("boot_a")) << make(QStringLiteral("super"))
+            << make(QStringLiteral("vendor_a"));
+    VisualFlash::PartitionEntry logical = make(QStringLiteral("system"));
+    logical.logical = true;
+    entries << logical;
+    entries << make(QStringLiteral("sda"));  // 整盘节点，不是分区
+
     PartitionTableModel model;
     model.setEntries(entries);
     PartitionFilterProxy proxy;
     proxy.setSourceModel(&model);
 
+    QCOMPARE(proxy.rowCount(), 5);
+
+    // 仅物理分区：隐藏 dm-* 逻辑分区与 sda/mmcblk0 这类整盘节点。
+    proxy.setPhysicalOnly(true);
     QCOMPARE(proxy.rowCount(), 3);
+    for (int row = 0; row < proxy.rowCount(); ++row) {
+        const QString name = proxy.index(row, PartitionTableModel::NameColumn)
+                                 .data(Qt::DisplayRole)
+                                 .toString();
+        QVERIFY(name != QStringLiteral("system"));
+        QVERIFY(name != QStringLiteral("sda"));
+    }
+    proxy.setPhysicalOnly(false);
+    QCOMPARE(proxy.rowCount(), 5);
+
     proxy.setSearchText(QStringLiteral("BOOT"));
     QCOMPARE(proxy.rowCount(), 1);
     proxy.setSearchText(QStringLiteral("vendor.img"));
     QCOMPARE(proxy.rowCount(), 0);
-    model.setImage(1, QStringLiteral("/tmp/vendor.img"));
+    model.setImage(2, QStringLiteral("/tmp/vendor.img"));
     proxy.setSearchText(QStringLiteral("vendor.img"));
     QCOMPARE(proxy.rowCount(), 1);
     proxy.setSearchText(QString());
-    QCOMPARE(proxy.rowCount(), 3);
+    QCOMPARE(proxy.rowCount(), 5);
 }
 
 QTEST_MAIN(VisualFlashTests)

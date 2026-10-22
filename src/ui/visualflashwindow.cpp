@@ -8,6 +8,8 @@
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QDateTime>
+#include <QDesktopServices>
+#include <QDir>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QFileDialog>
@@ -211,6 +213,10 @@ void VisualFlashWindow::setupUi()
     m_summary = new ElidedLabel(this);
     m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
     m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
+    m_physicalOnly = new QCheckBox(QStringLiteral("仅物理分区"), this);
+    m_physicalOnly->setObjectName(QStringLiteral("VisualFlashPhysicalOnlyCheckBox"));
+    m_physicalOnly->setToolTip(
+        QStringLiteral("只显示 GPT 物理分区，隐藏逻辑分区（dm-*）与 sda/mmcblk0 这类整盘节点。"));
     m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
     m_protect->setObjectName(QStringLiteral("VisualFlashProtectCheckBox"));
     m_protect->setChecked(true);
@@ -220,6 +226,7 @@ void VisualFlashWindow::setupUi()
     m_clearSelection->setObjectName(QStringLiteral("VisualFlashClearSelectionButton"));
     toolRow->addWidget(m_search);
     toolRow->addWidget(m_summary, 1);
+    toolRow->addWidget(m_physicalOnly);
     toolRow->addWidget(m_protect);
     toolRow->addWidget(m_selectAll);
     toolRow->addWidget(m_clearSelection);
@@ -341,6 +348,8 @@ void VisualFlashWindow::setupUi()
     m_erase->setProperty("tone", QStringLiteral("danger"));
     m_readback = new QPushButton(QStringLiteral("回读所选"), this);
     m_readback->setObjectName(QStringLiteral("VisualFlashReadbackButton"));
+    m_backupAll = new QPushButton(QStringLiteral("备份字库"), this);
+    m_backupAll->setObjectName(QStringLiteral("VisualFlashBackupAllButton"));
     m_stop = new QPushButton(QStringLiteral("停止"), this);
     m_stop->setObjectName(QStringLiteral("VisualFlashStopButton"));
     m_status = new ElidedLabel(this);
@@ -350,6 +359,7 @@ void VisualFlashWindow::setupUi()
     actionRow->addWidget(m_write);
     actionRow->addWidget(m_erase);
     actionRow->addWidget(m_readback);
+    actionRow->addWidget(m_backupAll);
     actionRow->addWidget(m_stop);
     actionRow->addWidget(m_status, 1);
     root->addLayout(actionRow);
@@ -391,6 +401,11 @@ void VisualFlashWindow::setupUi()
     connect(m_reload, &QPushButton::clicked, this, &VisualFlashWindow::readTable);
     connect(m_search, &QLineEdit::textChanged, this,
             [this](const QString &text) { m_proxy->setSearchText(text); updateActions(); });
+    connect(m_physicalOnly, &QCheckBox::toggled, this, [this](bool checked) {
+        m_proxy->setPhysicalOnly(checked);
+        updateSummary();
+        updateActions();
+    });
     connect(m_protect, &QCheckBox::toggled, this, [this](bool checked) {
         if (!checked) {
             const auto reply = QMessageBox::warning(
@@ -408,7 +423,7 @@ void VisualFlashWindow::setupUi()
         updateActions();
     });
     connect(m_selectAll, &QPushButton::clicked, this, [this] {
-        m_model->setAllSelected(m_model->overallCheckState() != Qt::Checked);
+        setVisibleSelection(!allVisibleSelected());
         updateActions();
     });
     connect(m_clearSelection, &QPushButton::clicked, this, [this] {
@@ -427,6 +442,8 @@ void VisualFlashWindow::setupUi()
     connect(m_write, &QPushButton::clicked, this, &VisualFlashWindow::writeSelected);
     connect(m_erase, &QPushButton::clicked, this, &VisualFlashWindow::eraseSelected);
     connect(m_readback, &QPushButton::clicked, this, &VisualFlashWindow::readbackSelected);
+    connect(m_backupAll, &QPushButton::clicked, this,
+            &VisualFlashWindow::backupAllPartitions);
     connect(m_stop, &QPushButton::clicked, this, [this] {
         m_service->stop();
         m_status->setText(QStringLiteral("已请求停止…"));
@@ -436,6 +453,27 @@ void VisualFlashWindow::setupUi()
 QVector<VisualFlash::PartitionEntry> VisualFlashWindow::selectedItems() const
 {
     return m_model->selectedEntries();
+}
+
+bool VisualFlashWindow::allVisibleSelected() const
+{
+    const int rows = m_proxy->rowCount();
+    if (rows <= 0) return false;
+    for (int row = 0; row < rows; ++row) {
+        const QVariant state =
+            m_proxy->index(row, PartitionTableModel::SelectColumn).data(Qt::CheckStateRole);
+        if (state.toInt() != Qt::Checked) return false;
+    }
+    return true;
+}
+
+void VisualFlashWindow::setVisibleSelection(bool selected)
+{
+    // 过滤生效时「全选」只覆盖当前可见行，避免把隐藏分区一起选中。
+    for (int row = 0; row < m_proxy->rowCount(); ++row) {
+        m_proxy->setData(m_proxy->index(row, PartitionTableModel::SelectColumn),
+                         selected ? Qt::Checked : Qt::Unchecked, Qt::CheckStateRole);
+    }
 }
 
 void VisualFlashWindow::updateDeviceCard()
@@ -470,11 +508,14 @@ void VisualFlashWindow::updateDeviceCard()
 
 void VisualFlashWindow::updateSummary()
 {
-    m_summary->setText(QStringLiteral("已选 %1 / %2 · 已绑定镜像 %3 · %4")
-                           .arg(m_model->selectedCount())
-                           .arg(m_model->rowCount())
-                           .arg(m_model->boundCount())
-                           .arg(VisualFlash::formatBytes(m_model->selectedBytes())));
+    QString text = QStringLiteral("已选 %1 / %2").arg(m_model->selectedCount())
+                       .arg(m_model->rowCount());
+    if (m_proxy->physicalOnly())
+        text += QStringLiteral("（显示 %1）").arg(m_proxy->rowCount());
+    text += QStringLiteral(" · 已绑定镜像 %1 · %2")
+                .arg(m_model->boundCount())
+                .arg(VisualFlash::formatBytes(m_model->selectedBytes()));
+    m_summary->setText(text);
 }
 
 void VisualFlashWindow::updateActions()
@@ -492,7 +533,7 @@ void VisualFlashWindow::updateActions()
     m_protect->setEnabled(!busy);
     m_refresh->setEnabled(!busy);
     m_reload->setEnabled(!busy);
-    m_selectAll->setEnabled(!busy && m_model->rowCount() > 0);
+    m_selectAll->setEnabled(!busy && m_proxy->rowCount() > 0);
     m_clearSelection->setEnabled(!busy && m_model->selectedCount() > 0);
 
     // 只要勾选了分区就允许点击：缺少镜像、保护分区、模式不支持等原因
@@ -500,6 +541,7 @@ void VisualFlashWindow::updateActions()
     m_write->setEnabled(!busy && hasSelection);
     m_erase->setEnabled(!busy && hasSelection);
     m_readback->setEnabled(!busy && hasSelection);
+    m_backupAll->setEnabled(!busy && m_model->rowCount() > 0);
     m_stop->setEnabled(busy);
 
     m_write->setToolTip(!hasSelection ? QStringLiteral("请先勾选要写入的分区。")
@@ -512,9 +554,11 @@ void VisualFlashWindow::updateActions()
                                              : QStringLiteral("擦除所选分区，不可恢复。"));
     m_readback->setToolTip(adb ? QStringLiteral("把所选分区回读为本地 .img/.bin 裸块镜像。")
                                : QStringLiteral("回读只支持开机 ADB 模式；Fastboot 没有读取分区的命令。"));
-    m_selectAll->setText(m_model->overallCheckState() == Qt::Checked
-                             ? QStringLiteral("取消全选")
-                             : QStringLiteral("全选"));
+    m_backupAll->setToolTip(
+        adb ? QStringLiteral("把除 userdata 外的所有分区备份到带时间戳的目录，需要 Root。")
+            : QStringLiteral("备份字库需要开机 ADB 模式并已授予 Root。"));
+    m_selectAll->setText(allVisibleSelected() ? QStringLiteral("取消全选")
+                                              : QStringLiteral("全选"));
 }
 
 void VisualFlashWindow::readTable()
@@ -687,10 +731,10 @@ bool VisualFlashWindow::confirmErase(const QVector<VisualFlash::PartitionEntry> 
     return dialog.exec() == QDialog::Accepted;
 }
 
-bool VisualFlashWindow::chooseReadbackFormat(QString *extension)
+bool VisualFlashWindow::chooseBackupFormat(const QString &title, QString *extension)
 {
     QDialog dialog(this);
-    dialog.setWindowTitle(QStringLiteral("回读格式"));
+    dialog.setWindowTitle(title);
     auto *layout = new QVBoxLayout(&dialog);
     layout->addWidget(new QLabel(
         QStringLiteral("回读结果是分区裸块快照，不含文件系统信息。\n"
@@ -829,7 +873,7 @@ void VisualFlashWindow::readbackSelected()
     if (items.isEmpty()) return;
 
     QString extension;
-    if (!chooseReadbackFormat(&extension)) return;
+    if (!chooseBackupFormat(QStringLiteral("回读格式"), &extension)) return;
     const QString directory = QFileDialog::getExistingDirectory(
         this, QStringLiteral("选择回读镜像的保存位置"),
         m_readbackDirectory.isEmpty() ? QString() : m_readbackDirectory);
@@ -857,6 +901,110 @@ void VisualFlashWindow::readbackSelected()
     updateActions();
 }
 
+void VisualFlashWindow::backupAllPartitions()
+{
+    if (m_service->isBusy()) return;
+    if (m_model->rowCount() == 0) {
+        QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
+                                 QStringLiteral("请先读取分区表，再备份字库。"));
+        return;
+    }
+    if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
+        QMessageBox::warning(this, QStringLiteral("无法备份字库"),
+                             QStringLiteral("备份字库需要开机 ADB 模式并已授予 Root。"));
+        return;
+    }
+
+    QVector<VisualFlash::PartitionEntry> items;
+    QStringList skipped;
+    qint64 total = 0;
+    for (const VisualFlash::PartitionEntry &entry : m_model->entries()) {
+        // 与参考实现一致：userdata 体积大且属于用户数据，不纳入字库备份。
+        if (entry.name.compare(QStringLiteral("userdata"), Qt::CaseInsensitive) == 0) {
+            skipped << entry.name;
+            continue;
+        }
+        items.append(entry);
+        total += entry.bytes;
+    }
+    if (items.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("无法备份字库"),
+                             QStringLiteral("除 userdata 外没有可备份的分区。"));
+        return;
+    }
+
+    QString extension;
+    if (!chooseBackupFormat(QStringLiteral("备份字库"), &extension)) return;
+
+    const QString base = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择字库备份的保存位置"),
+        m_readbackDirectory.isEmpty() ? QString() : m_readbackDirectory);
+    if (base.isEmpty()) return;
+    m_readbackDirectory = base;
+    const QString directory = QDir(base).filePath(
+        QStringLiteral("OrangeTools_Backup_%1")
+            .arg(QDateTime::currentDateTime().toString(QStringLiteral("yyyyMMdd_HHmmss"))));
+    if (!QDir().mkpath(directory)) {
+        QMessageBox::warning(this, QStringLiteral("无法备份字库"),
+                             QStringLiteral("无法创建备份目录：%1").arg(directory));
+        return;
+    }
+
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("确认备份字库"));
+    dialog.setMinimumWidth(480);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *text = new QLabel(
+        QStringLiteral("将备份 %1 个分区（共 %2）到：\n%3\n\n"
+                       "· 已跳过 userdata\n"
+                       "· super 等大分区耗时较长，请确保电脑剩余空间足够\n"
+                       "· 备份期间请保持数据线连接")
+            .arg(items.size())
+            .arg(total > 0 ? VisualFlash::formatBytes(total) : QStringLiteral("大小未知"))
+            .arg(QDir::toNativeSeparators(directory)),
+        &dialog);
+    text->setWordWrap(true);
+    layout->addWidget(text);
+    auto *agree = new QCheckBox(
+        QStringLiteral("我已确认设备已 Root，且目标磁盘空间足够"), &dialog);
+    agree->setFocus();
+    layout->addWidget(agree);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始备份"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    layout->addWidget(buttons);
+    connect(agree, &QCheckBox::toggled, buttons->button(QDialogButtonBox::Ok),
+            &QWidget::setEnabled);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Readback;
+    request.items = items;
+    request.outputDirectory = directory;
+    request.extension = extension;
+    m_model->resetStatuses();
+    m_stepBlocks.clear();
+    m_warning->hide();
+
+    QString error;
+    if (!m_service->start(request, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法备份字库"), error);
+        appendLog(error);
+        return;
+    }
+    m_backupDirectory = directory;
+    appendLog(QStringLiteral("备份字库目录：%1").arg(QDir::toNativeSeparators(directory)));
+    if (!skipped.isEmpty())
+        appendLog(QStringLiteral("已跳过：%1").arg(skipped.join(QStringLiteral("、"))));
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    updateActions();
+}
+
 void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
 {
     m_stepBlocks.clear();
@@ -872,6 +1020,11 @@ void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
     }
     m_status->setText(summary);
     appendLog(summary);
+    if (!m_backupDirectory.isEmpty()) {
+        if (success)
+            QDesktopServices::openUrl(QUrl::fromLocalFile(m_backupDirectory));
+        m_backupDirectory.clear();
+    }
     updateActions();
     updateSummary();
 }

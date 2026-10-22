@@ -510,8 +510,22 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
                             .arg(table->viewport()->width())));
 
     // 自动读表走伪 adb 的分区表输出；勾选后模型必须能读回 Checked。
-    QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 2, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
+
+    // 默认全量；勾选「仅物理分区」后隐藏 dm-0 的 system。
+    auto *physicalOnly = first->findChild<QCheckBox *>(
+        QStringLiteral("VisualFlashPhysicalOnlyCheckBox"));
+    QVERIFY(physicalOnly);
+    physicalOnly->setChecked(true);
+    QCOMPARE(table->model()->rowCount(), 2);
+    physicalOnly->setChecked(false);
+    QCOMPARE(table->model()->rowCount(), 3);
+
+    auto *backupAll = first->findChild<QPushButton *>(
+        QStringLiteral("VisualFlashBackupAllButton"));
+    QVERIFY(backupAll);
+    QVERIFY(backupAll->isEnabled());
     const QModelIndex checkIndex = table->model()->index(0, PartitionTableModel::SelectColumn);
     QVERIFY(table->model()->setData(checkIndex, Qt::Checked, Qt::CheckStateRole));
     QCOMPARE(table->model()->data(checkIndex, Qt::CheckStateRole).toInt(), int(Qt::Checked));
@@ -1658,9 +1672,11 @@ int helperMain(QCoreApplication &application)
             std::puts("__QF_LS__\n__QF_ROOT=/dev/block/by-name");
             std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 abl_a -> /dev/block/sde1");
             std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 boot_a -> /dev/block/sde2");
+            std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 system -> /dev/block/dm-0");
             std::puts("__QF_PROC__\nmajor minor  #blocks  name");
             std::puts(" 259        1     1024 sde1");
             std::puts(" 259        2     2048 sde2");
+            std::puts(" 253        0     4096 dm-0");
         } else {
             std::puts("Success");
         }

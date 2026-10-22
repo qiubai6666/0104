@@ -49,13 +49,16 @@ private:
     void writeSelected();
     void eraseSelected();
     void readbackSelected();
+    void backupAllPartitions();
     bool confirmWrite(const QVector<VisualFlash::PartitionEntry> &items);
     bool confirmErase(const QVector<VisualFlash::PartitionEntry> &items);
-    bool chooseReadbackFormat(QString *extension);
+    bool chooseBackupFormat(const QString &title, QString *extension);
     void applyTable(const VisualFlash::TableSnapshot &table);
     void resetTable(const QString &reason);
     void onServiceFinished(bool success, const QString &summary);
     QVector<VisualFlash::PartitionEntry> selectedItems() const;
+    bool allVisibleSelected() const;
+    void setVisibleSelection(bool selected);
 
     VisualFlashService *m_service = nullptr;
     PartitionTableModel *m_model = nullptr;
@@ -65,6 +68,7 @@ private:
     QTableView *m_table = nullptr;
     QLineEdit *m_search = nullptr;
     QCheckBox *m_protect = nullptr;
+    QCheckBox *m_physicalOnly = nullptr;
     QPushButton *m_refresh = nullptr;
     QPushButton *m_reload = nullptr;
     QPushButton *m_selectAll = nullptr;
@@ -72,6 +76,7 @@ private:
     QPushButton *m_write = nullptr;
     QPushButton *m_erase = nullptr;
     QPushButton *m_readback = nullptr;
+    QPushButton *m_backupAll = nullptr;
     QPushButton *m_stop = nullptr;
     QLabel *m_deviceName = nullptr;
     QLabel *m_modeBadge = nullptr;
@@ -87,6 +92,7 @@ private:
     QHash<QString, QTextBlock> m_stepBlocks;
     VisualFlash::TableSnapshot m_snapshot;
     QString m_readbackDirectory;
+    QString m_backupDirectory;
     bool m_autoReadDone = false;
     bool m_tableRead = false;
     int m_autoReadAttempts = 0;

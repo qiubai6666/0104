@@ -4,6 +4,7 @@
 #include <QColor>
 #include <QFileInfo>
 #include <QFont>
+#include <QRegularExpression>
 
 namespace {
 
@@ -110,6 +111,8 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
                        : entry.imagePath;
         }
         return QVariant();
+    case LogicalRole:
+        return entry.logical;
     case Qt::UserRole:
         if (index.column() == SizeColumn) return entry.bytes;
         if (index.column() == StatusColumn) return int(entry.status);
@@ -297,6 +300,18 @@ PartitionFilterProxy::PartitionFilterProxy(QObject *parent)
 void PartitionFilterProxy::setSearchText(const QString &text)
 {
     m_search = text.trimmed();
+    refreshFilter();
+}
+
+void PartitionFilterProxy::setPhysicalOnly(bool physicalOnly)
+{
+    if (m_physicalOnly == physicalOnly) return;
+    m_physicalOnly = physicalOnly;
+    refreshFilter();
+}
+
+void PartitionFilterProxy::refreshFilter()
+{
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
     beginFilterChange();
     endFilterChange();
@@ -307,9 +322,17 @@ void PartitionFilterProxy::setSearchText(const QString &text)
 
 bool PartitionFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const
 {
-    if (m_search.isEmpty()) return true;
     const QAbstractItemModel *model = sourceModel();
     if (!model) return true;
+    if (m_physicalOnly) {
+        const QModelIndex nameIndex =
+            model->index(sourceRow, PartitionTableModel::NameColumn, sourceParent);
+        if (nameIndex.data(PartitionTableModel::LogicalRole).toBool()) return false;
+        static const QRegularExpression wholeDisk(
+            QStringLiteral("^(sd[a-z]+|mmcblk\\d+|nvme\\d+n\\d+|vd[a-z]+|loop\\d+)$"));
+        if (wholeDisk.match(nameIndex.data(Qt::DisplayRole).toString()).hasMatch()) return false;
+    }
+    if (m_search.isEmpty()) return true;
     for (int column : {int(PartitionTableModel::NameColumn),
                        int(PartitionTableModel::ImageColumn),
                        int(PartitionTableModel::StatusColumn)}) {

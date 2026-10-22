@@ -23,6 +23,10 @@ public:
         ColumnCount
     };
 
+    enum Role {
+        LogicalRole = Qt::UserRole + 1,
+    };
+
     explicit PartitionTableModel(QObject *parent = nullptr);
 
     int rowCount(const QModelIndex &parent = QModelIndex()) const override;
@@ -70,12 +74,18 @@ class PartitionFilterProxy : public QSortFilterProxyModel
 public:
     explicit PartitionFilterProxy(QObject *parent = nullptr);
     void setSearchText(const QString &text);
+    // 只显示 GPT 物理分区：隐藏逻辑分区（dm-*）与 sda/mmcblk0 这类整盘节点。
+    void setPhysicalOnly(bool physicalOnly);
+    bool physicalOnly() const { return m_physicalOnly; }
 
 protected:
     bool filterAcceptsRow(int sourceRow, const QModelIndex &sourceParent) const override;
 
 private:
+    void refreshFilter();
+
     QString m_search;
+    bool m_physicalOnly = false;
 };
 
 #endif  // PARTITIONTABLEMODEL_H
