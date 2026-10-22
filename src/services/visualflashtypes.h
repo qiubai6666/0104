@@ -67,10 +67,8 @@ QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPar
 // Android sparse 镜像不能在 ADB 模式下直接 dd，判定同时看魔数与扩展名。
 bool isSparseImage(const QString &path);
 
-// 整盘节点（sda/mmcblk0/nvme0n1）不是分区，「仅物理分区」视图下隐藏。
-bool wholeDiskNode(const QString &name);
-// 物理分区 = 非逻辑分区（dm-*）且不是整盘节点。
-bool physicalPartition(const PartitionEntry &entry);
+// 参考实现的分区过滤规则：名字含 "slot" 的条目、以及整盘节点 sda..sdf 不计入分区表。
+bool ignoredPartitionName(const QString &name);
 // 字库备份范围：当前视图内的分区，按参考实现跳过 userdata。
 QVector<PartitionEntry> backupItems(const QVector<PartitionEntry> &visible,
                                     QStringList *skipped = nullptr);

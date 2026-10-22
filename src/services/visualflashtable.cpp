@@ -160,7 +160,13 @@ bool parseAdbTable(const QString &output, TableSnapshot *table, QString *error) 
   }
 
   const QString prefix = root.isEmpty() ? QStringLiteral("/dev/block/by-name") : root;
+  QStringList ignored;
   for (const auto &link : links) {
+    // 与参考实现保持一致：by-name 里的整盘节点（sda..sdf）和带 slot 的条目不算分区。
+    if (ignoredPartitionName(link.first)) {
+      ignored.append(link.first);
+      continue;
+    }
     PartitionEntry entry;
     entry.name = link.first;
     const QString node = QFileInfo(link.second).fileName();
@@ -178,6 +184,10 @@ bool parseAdbTable(const QString &output, TableSnapshot *table, QString *error) 
             [](const PartitionEntry &a, const PartitionEntry &b) {
               return a.name.compare(b.name, Qt::CaseInsensitive) < 0;
             });
+  if (!ignored.isEmpty())
+    parsed.warnings.append(QStringLiteral("已忽略 %1 个非分区条目：%2")
+                               .arg(ignored.size())
+                               .arg(ignored.join(QStringLiteral("、"))));
   if (!parsed.unlockKnown)
     parsed.warnings.append(QStringLiteral("无法确认设备解锁状态，请自行核对后再写入。"));
   *table = parsed;

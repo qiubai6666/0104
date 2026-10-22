@@ -213,10 +213,6 @@ void VisualFlashWindow::setupUi()
     m_summary = new ElidedLabel(this);
     m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
     m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
-    m_physicalOnly = new QCheckBox(QStringLiteral("仅物理分区"), this);
-    m_physicalOnly->setObjectName(QStringLiteral("VisualFlashPhysicalOnlyCheckBox"));
-    m_physicalOnly->setToolTip(
-        QStringLiteral("只显示 GPT 物理分区，隐藏逻辑分区（dm-*）与 sda/mmcblk0 这类整盘节点。"));
     m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
     m_protect->setObjectName(QStringLiteral("VisualFlashProtectCheckBox"));
     m_protect->setChecked(true);
@@ -226,7 +222,6 @@ void VisualFlashWindow::setupUi()
     m_clearSelection->setObjectName(QStringLiteral("VisualFlashClearSelectionButton"));
     toolRow->addWidget(m_search);
     toolRow->addWidget(m_summary, 1);
-    toolRow->addWidget(m_physicalOnly);
     toolRow->addWidget(m_protect);
     toolRow->addWidget(m_selectAll);
     toolRow->addWidget(m_clearSelection);
@@ -401,11 +396,6 @@ void VisualFlashWindow::setupUi()
     connect(m_reload, &QPushButton::clicked, this, &VisualFlashWindow::readTable);
     connect(m_search, &QLineEdit::textChanged, this,
             [this](const QString &text) { m_proxy->setSearchText(text); updateActions(); });
-    connect(m_physicalOnly, &QCheckBox::toggled, this, [this](bool checked) {
-        m_proxy->setPhysicalOnly(checked);
-        updateSummary();
-        updateActions();
-    });
     connect(m_protect, &QCheckBox::toggled, this, [this](bool checked) {
         if (!checked) {
             const auto reply = QMessageBox::warning(
@@ -508,14 +498,11 @@ void VisualFlashWindow::updateDeviceCard()
 
 void VisualFlashWindow::updateSummary()
 {
-    QString text = QStringLiteral("已选 %1 / %2").arg(m_model->selectedCount())
-                       .arg(m_model->rowCount());
-    if (m_proxy->physicalOnly())
-        text += QStringLiteral("（显示 %1）").arg(m_proxy->rowCount());
-    text += QStringLiteral(" · 已绑定镜像 %1 · %2")
-                .arg(m_model->boundCount())
-                .arg(VisualFlash::formatBytes(m_model->selectedBytes()));
-    m_summary->setText(text);
+    m_summary->setText(QStringLiteral("已选 %1 / %2 · 已绑定镜像 %3 · %4")
+                           .arg(m_model->selectedCount())
+                           .arg(m_model->rowCount())
+                           .arg(m_model->boundCount())
+                           .arg(VisualFlash::formatBytes(m_model->selectedBytes())));
 }
 
 void VisualFlashWindow::updateActions()
@@ -915,24 +902,15 @@ void VisualFlashWindow::backupAllPartitions()
         return;
     }
 
-    // 备份范围跟随「仅物理分区」开关（与参考的「网格里有什么就备份什么」一致），
-    // 但不受搜索框影响，避免残留关键字悄悄缩小备份范围。
-    const bool physicalOnly = m_physicalOnly->isChecked();
-    QVector<VisualFlash::PartitionEntry> visible;
-    visible.reserve(m_model->entries().size());
-    for (const VisualFlash::PartitionEntry &entry : m_model->entries()) {
-        if (physicalOnly && !VisualFlash::physicalPartition(entry)) continue;
-        visible.append(entry);
-    }
+    // 分区表已在解析阶段按参考规则过滤（slot/整盘节点），这里只跳过 userdata。
     QStringList skipped;
-    const QVector<VisualFlash::PartitionEntry> items = VisualFlash::backupItems(visible, &skipped);
+    const QVector<VisualFlash::PartitionEntry> items =
+        VisualFlash::backupItems(m_model->entries(), &skipped);
     qint64 total = 0;
     for (const VisualFlash::PartitionEntry &entry : items) total += entry.bytes;
     if (items.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法备份字库"),
-                             QStringLiteral("当前范围（%1）内除 userdata 外没有可备份的分区。")
-                                 .arg(physicalOnly ? QStringLiteral("仅物理分区")
-                                                   : QStringLiteral("全部")));
+                             QStringLiteral("除 userdata 外没有可备份的分区。"));
         return;
     }
 
@@ -959,14 +937,12 @@ void VisualFlashWindow::backupAllPartitions()
     auto *layout = new QVBoxLayout(&dialog);
     auto *text = new QLabel(
         QStringLiteral("将备份 %1 个分区（共 %2）到：\n%3\n\n"
-                       "· 范围：%4（共 %5 个分区，已跳过 userdata）\n"
+                       "· 已跳过 userdata（slot/整盘节点不计入分区表）\n"
                        "· super 等大分区耗时较长，请确保电脑剩余空间足够\n"
                        "· 备份期间请保持数据线连接")
             .arg(items.size())
             .arg(total > 0 ? VisualFlash::formatBytes(total) : QStringLiteral("大小未知"))
-            .arg(QDir::toNativeSeparators(directory))
-            .arg(physicalOnly ? QStringLiteral("仅物理分区") : QStringLiteral("全部"))
-            .arg(visible.size()),
+            .arg(QDir::toNativeSeparators(directory)),
         &dialog);
     text->setWordWrap(true);
     layout->addWidget(text);
@@ -1003,9 +979,7 @@ void VisualFlashWindow::backupAllPartitions()
     }
     m_backupDirectory = directory;
     appendLog(QStringLiteral("备份字库目录：%1").arg(QDir::toNativeSeparators(directory)));
-    appendLog(QStringLiteral("备份范围：%1，共 %2 个分区")
-                  .arg(physicalOnly ? QStringLiteral("仅物理分区") : QStringLiteral("全部"))
-                  .arg(items.size()));
+    appendLog(QStringLiteral("备份分区：%1 个（已跳过 userdata）").arg(items.size()));
     if (!skipped.isEmpty())
         appendLog(QStringLiteral("已跳过：%1").arg(skipped.join(QStringLiteral("、"))));
     m_progress->setRange(0, 100);

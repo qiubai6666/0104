@@ -68,7 +68,6 @@ private:
     QTableView *m_table = nullptr;
     QLineEdit *m_search = nullptr;
     QCheckBox *m_protect = nullptr;
-    QCheckBox *m_physicalOnly = nullptr;
     QPushButton *m_refresh = nullptr;
     QPushButton *m_reload = nullptr;
     QPushButton *m_selectAll = nullptr;

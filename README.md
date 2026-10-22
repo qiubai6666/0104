@@ -221,8 +221,8 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 
 - **写入**：Fastboot 执行 `fastboot flash <分区> <镜像>`；ADB 先确认 `su -c id -u` 为 0，再用 `adb exec-in` 把镜像按 1 MiB 分块喂给 `dd`，全部数据送完才关闭 stdin。成功需同时满足退出码为 0、已喂字节数等于文件大小、发送缓冲清空、stderr 无权限/空间/管道错误，避免 `dd` 提前 EOF 造成的假成功；ADB 模式拒绝 Android sparse 镜像。
 - **擦除**：Fastboot 执行 `fastboot erase`；ADB 优先 `blkdiscard -f`，不支持时退化为零填充 `dd`（需要已知分区大小，进度按字节推进）。
-- **视图切换**：工具行提供「仅物理分区」，勾选后只保留 GPT 物理分区，隐藏逻辑分区（`dm-*`）与 `sda`/`mmcblk0` 整盘节点；默认显示全部，此时「全选」只作用于当前可见行。
-- **备份字库**：ADB + Root 下把**当前视图内除 userdata 外**的分区备份到 `OrangeTools_Backup_时间戳` 目录（勾选「仅物理分区」时只备份物理分区，与参考实现「网格里有什么就备份什么」一致；搜索框不影响备份范围），可选 `.img` / `.bin`，逐分区显示进度与速率，完成后自动打开目录；`super` 等大分区耗时较长。
+- **分区表口径**：与参考实现一致，解析时忽略名字含 `slot` 的条目与整盘节点 `sda`~`sdf`（被忽略的条目以提示形式写入日志）；逻辑分区（`dm-*`）保留，便于单独回读。
+- **备份字库**：ADB + Root 下把**除 userdata 外**的分区备份到 `OrangeTools_Backup_时间戳` 目录，可选 `.img` / `.bin`，逐分区显示进度与速率，完成后自动打开目录；`super` 等大分区耗时较长。
 - **回读**：仅 ADB 模式，`adb exec-out` + `dd` 把裸块流式写入本地 `.img` / `.bin`，按分区大小显示进度与速率；`dd` 会按分区字节数限定块数，接收端再按同一长度截断，设备端 `dd` 打印到 stdout 的 `records in/out ... copied` 统计不会被写进镜像。Fastboot 没有读取分区的命令，按钮禁用并给出原因。
 - **保护分区**：`gpt`、`prog_*`、`frp`、`misc`、`super_empty`、`payload` 永久只读，只能回读；`userdata`、`metadata`、`persist`、`modemst1/2`、`fsg`、`fsc`、`oplusdycnvbk`、`oplusstanvbk` 等由「保护分区」开关控制，默认勾选，取消勾选需二次确认。分区名与块路径同时做正则校验，外部输入不会直接拼进命令。
 - **反馈与中止**：写入/擦除只在分区边界停止，回读可立即中止并删除半成品；运行中进度上限 99%，全部成功后才显示 100%；日志按分区原地标记 `OK` / `Error`；任务进行中禁止关闭窗口，设备换机或模式变化立即中止并提示分区可能不完整。

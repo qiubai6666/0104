@@ -85,17 +85,13 @@ void applyProtection(PartitionEntry *entry) {
     entry->slot = slotOf(entry->name);
 }
 
-bool wholeDiskNode(const QString &name)
+bool ignoredPartitionName(const QString &name)
 {
-  static const QRegularExpression pattern(
-      QStringLiteral("^(sd[a-z]+|mmcblk\\d+|nvme\\d+n\\d+|vd[a-z]+|loop\\d+)$"),
-      QRegularExpression::CaseInsensitiveOption);
-  return pattern.match(name).hasMatch();
-}
-
-bool physicalPartition(const PartitionEntry &entry)
-{
-  return !entry.logical && !wholeDiskNode(entry.name);
+  static const QStringList wholeDisks = {QStringLiteral("sda"), QStringLiteral("sdb"),
+                                         QStringLiteral("sdc"), QStringLiteral("sdd"),
+                                         QStringLiteral("sde"), QStringLiteral("sdf")};
+  if (name.contains(QStringLiteral("slot"), Qt::CaseInsensitive)) return true;
+  return wholeDisks.contains(name.toLower());
 }
 
 QVector<PartitionEntry> backupItems(const QVector<PartitionEntry> &visible,

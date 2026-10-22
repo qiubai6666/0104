@@ -112,8 +112,6 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         return QVariant();
     case LogicalRole:
         return entry.logical;
-    case PhysicalRole:
-        return VisualFlash::physicalPartition(entry);
     case Qt::UserRole:
         if (index.column() == SizeColumn) return entry.bytes;
         if (index.column() == StatusColumn) return int(entry.status);
@@ -304,13 +302,6 @@ void PartitionFilterProxy::setSearchText(const QString &text)
     refreshFilter();
 }
 
-void PartitionFilterProxy::setPhysicalOnly(bool physicalOnly)
-{
-    if (m_physicalOnly == physicalOnly) return;
-    m_physicalOnly = physicalOnly;
-    refreshFilter();
-}
-
 void PartitionFilterProxy::refreshFilter()
 {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 9, 0)
@@ -325,11 +316,6 @@ bool PartitionFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex &so
 {
     const QAbstractItemModel *model = sourceModel();
     if (!model) return true;
-    if (m_physicalOnly) {
-        const QModelIndex nameIndex =
-            model->index(sourceRow, PartitionTableModel::NameColumn, sourceParent);
-        if (!nameIndex.data(PartitionTableModel::PhysicalRole).toBool()) return false;
-    }
     if (m_search.isEmpty()) return true;
     for (int column : {int(PartitionTableModel::NameColumn),
                        int(PartitionTableModel::ImageColumn),

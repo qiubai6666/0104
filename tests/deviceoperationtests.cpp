@@ -513,14 +513,8 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
 
-    // 默认全量；勾选「仅物理分区」后隐藏 dm-0 的 system。
-    auto *physicalOnly = first->findChild<QCheckBox *>(
-        QStringLiteral("VisualFlashPhysicalOnlyCheckBox"));
-    QVERIFY(physicalOnly);
-    physicalOnly->setChecked(true);
-    QCOMPARE(table->model()->rowCount(), 2);
-    physicalOnly->setChecked(false);
-    QCOMPARE(table->model()->rowCount(), 3);
+    // slot_metadata 与整盘节点 sda 在解析阶段被忽略，逻辑分区 system 保留。
+    QVERIFY(!first->findChild<QCheckBox *>(QStringLiteral("VisualFlashPhysicalOnlyCheckBox")));
 
     auto *backupAll = first->findChild<QPushButton *>(
         QStringLiteral("VisualFlashBackupAllButton"));
@@ -1673,6 +1667,8 @@ int helperMain(QCoreApplication &application)
             std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 abl_a -> /dev/block/sde1");
             std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 boot_a -> /dev/block/sde2");
             std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 system -> /dev/block/dm-0");
+            std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 slot_metadata -> /dev/block/sde3");
+            std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 sda -> /dev/block/sda");
             std::puts("__QF_PROC__\nmajor minor  #blocks  name");
             std::puts(" 259        1     1024 sde1");
             std::puts(" 259        2     2048 sde2");

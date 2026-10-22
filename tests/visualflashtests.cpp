@@ -22,7 +22,7 @@ private slots:
     void rejectsIncompleteAdbOutput();
     void parsesFastbootProgressLines();
     void computesWeightedPercent();
-    void physicalAndBackupScope();
+    void ignoredNamesAndBackupScope();
     void modelTracksSelectionAndStatus();
     void proxyFiltersByNameAndImage();
 };
@@ -200,6 +200,8 @@ void VisualFlashTests::parsesAdbTable()
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 super -> /dev/block/sde20\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 system_a -> /dev/block/dm-0\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 persist -> /dev/block/sda3\n"
+        "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 slot_metadata -> /dev/block/sde3\n"
+        "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 sda -> /dev/block/sda\n"
         "__QF_PROC__\n"
         "major minor  #blocks  name\n"
         "\n"
@@ -217,6 +219,8 @@ void VisualFlashTests::parsesAdbTable()
     QCOMPARE(table.partitions.size(), 4);
     QVERIFY(table.unlockKnown);
     QVERIFY(table.unlocked);
+    // slot_metadata 与整盘节点 sda 被过滤，但仍会留下提示。
+    QVERIFY(table.warnings.filter(QStringLiteral("已忽略")).size() == 1);
 
     for (const auto &entry : table.partitions) {
         if (entry.name == QStringLiteral("boot_a")) {
@@ -286,32 +290,30 @@ void VisualFlashTests::computesWeightedPercent()
     QCOMPARE(VisualFlash::weightedPercent(0, 0, 0, 0.5), -1);
 }
 
-void VisualFlashTests::physicalAndBackupScope()
+void VisualFlashTests::ignoredNamesAndBackupScope()
 {
+    // 参考规则：名字含 slot、或整盘节点 sda..sdf 都不算分区。
+    QVERIFY(VisualFlash::ignoredPartitionName(QStringLiteral("slot_metadata")));
+    QVERIFY(VisualFlash::ignoredPartitionName(QStringLiteral("ffu_slot")));
+    QVERIFY(VisualFlash::ignoredPartitionName(QStringLiteral("sda")));
+    QVERIFY(VisualFlash::ignoredPartitionName(QStringLiteral("SDF")));
+    QVERIFY(!VisualFlash::ignoredPartitionName(QStringLiteral("boot_a")));
+    QVERIFY(!VisualFlash::ignoredPartitionName(QStringLiteral("sdg")));  // 只排除 sda..sdf
+    QVERIFY(!VisualFlash::ignoredPartitionName(QStringLiteral("system")));
+
     VisualFlash::PartitionEntry boot;
     boot.name = QStringLiteral("boot_a");
-    QVERIFY(VisualFlash::physicalPartition(boot));
-
     VisualFlash::PartitionEntry logical;
     logical.name = QStringLiteral("system");
     logical.logical = true;
-    QVERIFY(!VisualFlash::physicalPartition(logical));
-
-    VisualFlash::PartitionEntry disk;
-    disk.name = QStringLiteral("sda");
-    QVERIFY(!VisualFlash::physicalPartition(disk));
-    QVERIFY(VisualFlash::wholeDiskNode(QStringLiteral("mmcblk0")));
-    QVERIFY(!VisualFlash::wholeDiskNode(QStringLiteral("mmcblk0p1")));
-    QVERIFY(VisualFlash::wholeDiskNode(QStringLiteral("nvme0n1")));
-    QVERIFY(!VisualFlash::wholeDiskNode(QStringLiteral("nvme0n1p1")));
-
-    // backupItems 只负责剔除 userdata，物理过滤由调用方先做。
     VisualFlash::PartitionEntry userdata;
     userdata.name = QStringLiteral("UserData");
+
+    // backupItems 只负责剔除 userdata；slot/整盘节点在解析阶段已被过滤。
     QStringList skipped;
     const QVector<VisualFlash::PartitionEntry> items =
-        VisualFlash::backupItems({boot, logical, disk, userdata}, &skipped);
-    QCOMPARE(items.size(), 3);
+        VisualFlash::backupItems({boot, logical, userdata}, &skipped);
+    QCOMPARE(items.size(), 2);
     QCOMPARE(skipped, QStringList{QStringLiteral("UserData")});
     QCOMPARE(items.first().name, QStringLiteral("boot_a"));
 }
@@ -387,40 +389,20 @@ void VisualFlashTests::modelTracksSelectionAndStatus()
 void VisualFlashTests::proxyFiltersByNameAndImage()
 {
     QVector<VisualFlash::PartitionEntry> entries;
-    auto make = [](const QString &name) {
+    for (const QString &name : {QStringLiteral("boot_a"), QStringLiteral("super"),
+                                QStringLiteral("vendor_a")}) {
         VisualFlash::PartitionEntry entry;
         entry.name = name;
         entry.bytes = 1024;
         VisualFlash::applyProtection(&entry);
-        return entry;
-    };
-    entries << make(QStringLiteral("boot_a")) << make(QStringLiteral("super"))
-            << make(QStringLiteral("vendor_a"));
-    VisualFlash::PartitionEntry logical = make(QStringLiteral("system"));
-    logical.logical = true;
-    entries << logical;
-    entries << make(QStringLiteral("sda"));  // 整盘节点，不是分区
-
+        entries.append(entry);
+    }
     PartitionTableModel model;
     model.setEntries(entries);
     PartitionFilterProxy proxy;
     proxy.setSourceModel(&model);
 
-    QCOMPARE(proxy.rowCount(), 5);
-
-    // 仅物理分区：隐藏 dm-* 逻辑分区与 sda/mmcblk0 这类整盘节点。
-    proxy.setPhysicalOnly(true);
     QCOMPARE(proxy.rowCount(), 3);
-    for (int row = 0; row < proxy.rowCount(); ++row) {
-        const QString name = proxy.index(row, PartitionTableModel::NameColumn)
-                                 .data(Qt::DisplayRole)
-                                 .toString();
-        QVERIFY(name != QStringLiteral("system"));
-        QVERIFY(name != QStringLiteral("sda"));
-    }
-    proxy.setPhysicalOnly(false);
-    QCOMPARE(proxy.rowCount(), 5);
-
     proxy.setSearchText(QStringLiteral("BOOT"));
     QCOMPARE(proxy.rowCount(), 1);
     proxy.setSearchText(QStringLiteral("vendor.img"));
@@ -429,7 +411,7 @@ void VisualFlashTests::proxyFiltersByNameAndImage()
     proxy.setSearchText(QStringLiteral("vendor.img"));
     QCOMPARE(proxy.rowCount(), 1);
     proxy.setSearchText(QString());
-    QCOMPARE(proxy.rowCount(), 5);
+    QCOMPARE(proxy.rowCount(), 3);
 }
 
 QTEST_MAIN(VisualFlashTests)
