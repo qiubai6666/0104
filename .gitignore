@@ -1,3 +1,6 @@
+# WorkBuddy 代理记忆（仅本地保留，不提交）
+.workbuddy/
+
 # Qt Creator
 .qtcreator/
 *.user

@@ -8,7 +8,7 @@
   - 工程输入：`OrangeTools.pro`、`resources.pri`、`resources.qrc`、`app.rc`、`app.manifest`、`openlist.pri`、`ouga.pri`、`ougacodecs.pri`、`protected-release.pri`、`xiaomi.pri`
   - 文档与许可：`README.md`、`AGENTS.md`、`LICENSE`、`.gitignore`、`.gitattributes`
   - 发布入口：`deploy.ps1`、`release.ps1`、`package-release.ps1`、`package-single-exe.ps1`、`compress-release.ps1`、`build-protected-release.ps1`
-  - 目录：`src/`、`assets/`、`tests/`、`scripts/`、`docs/`、`third_party/`、`qiubai/`、`build/`、`OrangeToolsApp/`、`dist/`、`TEMP/`（版本库 `.git/` 除外）
+  - 目录：`src/`、`assets/`、`tests/`、`scripts/`、`docs/`、`third_party/`、`qiubai/`、`build/`、`OrangeToolsApp/`、`dist/`、`TEMP/`、`.workbuddy/`（WorkBuddy 代理记忆，仅本地保留、不提交；版本库 `.git/` 除外）
 - 根目录不得新增其他文件或目录。确需新增，先同步更新本节、`scripts/check-workspace.ps1` 和 README 目录树。
 - 构建产物只进 `build/<task-id>/`；部署只写 `OrangeToolsApp/`；发布包只写 `dist/`；临时/一次性文件只进 `TEMP/<task-id>/`；可复用脚本只进 `scripts/`；维护文档只进 `docs/`；测试夹具只进 `tests/fixtures/`。
 - 根目录及源码目录禁止出现：exe/DLL/插件、Makefile、`qt.conf`、`licenses` 运行包、截图、HTML 预览、下载物、一次性报告、源码压缩包。

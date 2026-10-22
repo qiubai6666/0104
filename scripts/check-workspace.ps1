@@ -20,7 +20,7 @@ $allowedRootFiles = @(
     'resources.qrc', 'xiaomi.pri'
 )
 $allowedRootDirs = @(
-    '.git', 'assets', 'build', 'dist', 'docs', 'OrangeToolsApp', 'qiubai',
+    '.git', '.workbuddy', 'assets', 'build', 'dist', 'docs', 'OrangeToolsApp', 'qiubai',
     'scripts', 'src', 'TEMP', 'tests', 'third_party'
 )
 $requiredFiles = @(
@@ -30,7 +30,7 @@ $requiredFiles = @(
 )
 $requiredDirs = @('src', 'assets', 'tests', 'scripts', 'docs', 'third_party', 'qiubai')
 $allowedUntrackedRoots = @(
-    'src', 'assets', 'tests', 'scripts', 'docs', 'third_party', 'qiubai',
+    '.workbuddy', 'src', 'assets', 'tests', 'scripts', 'docs', 'third_party', 'qiubai',
     'build', 'dist', 'OrangeToolsApp', 'TEMP'
 )
 

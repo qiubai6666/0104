@@ -11,6 +11,7 @@
 ├── OrangeTools.pro             # qmake 工程：模块、编译选项、源码和资源清单
 ├── README.md                   # 使用、源码导航和开发说明（本文）
 ├── AGENTS.md                   # 目录放置规则与 agent 工作约定
+├── .workbuddy/                 # WorkBuddy 代理记忆（仅本地保留，不提交）
 ├── deploy.ps1                  # 部署 Release、精简可选依赖，可选择 UPX
 ├── compress-release.ps1        # 只压缩未签名主程序/MinGW 运行库，并解压校验
 ├── package-release.ps1         # 保留的 7z 下载包入口
