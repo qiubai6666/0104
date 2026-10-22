@@ -1,6 +1,7 @@
 #include "processmanager.h"
 #include "ougaflashwindow.h"
 #include "xiaomiflashwindow.h"
+#include "visualflashwindow.h"
 #include "openlistwindow.h"
 #include "deviceoperationlease.h"
 #include <QCloseEvent>
@@ -76,14 +77,15 @@ void RepairWindow::setupUI()
         "安装模块",
         "欧加线刷",
         "小米线刷",
-        "Openlist"
+        "Openlist",
+        "可视刷写"
     };
 
     buttons = UIHelper::createDrawerButtons(this, mainLayout,
         QStringLiteral("修复工具"), QStringLiteral("秋白工作室"), buttonTexts,
         4, QStringLiteral("维护"), QStringLiteral("线刷与资源"),
         parentWidget() == nullptr,
-        QStringList{"usb", "folder", "package", "blocks", "cpu", "zap", "cloud"});
+        QStringList{"usb", "folder", "package", "blocks", "cpu", "zap", "cloud", "hard-drive"});
     for (QPushButton *button : buttons) {
         connect(button, &QPushButton::clicked, this, &RepairWindow::onButtonClicked);
     }
@@ -138,13 +140,20 @@ void RepairWindow::onButtonClicked()
         ougaWindow->raise();
         ougaWindow->activateWindow();
         break;
+    case VisualFlash:
+        if (!visualWindow) visualWindow = new VisualFlashWindow(this);
+        visualWindow->showNormal();
+        visualWindow->raise();
+        visualWindow->activateWindow();
+        break;
     }
 }
 
 bool RepairWindow::ownsToolWindow(const QWidget *window) const
 {
     // Tool windows intentionally have no native parent for their taskbar entry.
-    return window && (window == ougaWindow || window == xiaomiWindow || window == openListWindow);
+    return window && (window == ougaWindow || window == xiaomiWindow ||
+                      window == openListWindow || window == visualWindow);
 }
 
 bool RepairWindow::setButtonsEnabled(bool enabled)
@@ -985,11 +994,13 @@ module_finished:
 }
 
 bool RepairWindow::hasActiveOugaTask() const {
-    if ((xiaomiWindow && xiaomiWindow->isBusy()) || (ougaWindow && ougaWindow->isBusy())) return true;
+    if ((xiaomiWindow && xiaomiWindow->isBusy()) || (ougaWindow && ougaWindow->isBusy()) ||
+        (visualWindow && visualWindow->isBusy()))
+        return true;
     // Taskbar flash windows have no QObject parent: protect both launchers
     // explicitly, including read-only discovery and modal operations.
     for (QObject *owner = DeviceOperationLease::owner(); owner; owner = owner->parent())
-        if (owner == ougaWindow || owner == xiaomiWindow) return true;
+        if (owner == ougaWindow || owner == xiaomiWindow || owner == visualWindow) return true;
     return false;
 }
 void RepairWindow::closeEvent(QCloseEvent *event) {

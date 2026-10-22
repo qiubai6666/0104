@@ -1,0 +1,887 @@
+#include "visualflashwindow.h"
+
+#include "devicemanager.h"
+#include "partitiontablemodel.h"
+#include "visualflashservice.h"
+
+#include <QCheckBox>
+#include <QCloseEvent>
+#include <QDateTime>
+#include <QDialog>
+#include <QDialogButtonBox>
+#include <QFileDialog>
+#include <QFileInfo>
+#include <QFrame>
+#include <QHBoxLayout>
+#include <QHeaderView>
+#include <QLabel>
+#include <QLineEdit>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QProgressBar>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QScreen>
+#include <QScrollBar>
+#include <QShowEvent>
+#include <QSignalBlocker>
+#include <QSplitter>
+#include <QTableView>
+#include <QTextCursor>
+#include <QTimer>
+#include <QVBoxLayout>
+
+namespace {
+
+QString modeText(DeviceManager::DeviceMode mode)
+{
+    switch (mode) {
+    case DeviceManager::ADB:      return QStringLiteral("ADB");
+    case DeviceManager::Fastboot: return QStringLiteral("Fastboot");
+    case DeviceManager::None:     break;
+    }
+    return QStringLiteral("未连接");
+}
+
+QString modeBadgeStyle(DeviceManager::DeviceMode mode)
+{
+    const QString color = mode == DeviceManager::ADB       ? QStringLiteral("#2F80ED")
+                          : mode == DeviceManager::Fastboot ? QStringLiteral("#8B5CF6")
+                                                            : QStringLiteral("#94A3B8");
+    return QStringLiteral("QLabel { color:%1; border:1px solid %1; border-radius:9px;"
+                          " padding:1px 8px; font-size:11px; font-weight:600; }")
+        .arg(color);
+}
+
+QColor logColor(const QString &text)
+{
+    if (text.contains(QStringLiteral("失败")) || text.contains(QStringLiteral("错误")) ||
+        text.contains(QStringLiteral("Error")) || text.contains(QStringLiteral("超时")))
+        return QColor(QStringLiteral("#D64545"));
+    if (text.contains(QStringLiteral("完成")) || text.contains(QStringLiteral("成功")) ||
+        text.contains(QStringLiteral("已获得")))
+        return QColor(QStringLiteral("#1C9D5B"));
+    if (text.startsWith(QStringLiteral("提示")) || text.startsWith(QStringLiteral("警告")) ||
+        text.contains(QStringLiteral("请")))
+        return QColor(QStringLiteral("#B45309"));
+    return QColor(QStringLiteral("#475569"));
+}
+
+QString shortList(const QVector<VisualFlash::PartitionEntry> &items, int limit = 12)
+{
+    QStringList parts;
+    for (int i = 0; i < items.size() && i < limit; ++i) {
+        const VisualFlash::PartitionEntry &item = items.at(i);
+        const QString image = item.imagePath.isEmpty()
+                                  ? QString()
+                                  : QStringLiteral(" ← %1").arg(QFileInfo(item.imagePath).fileName());
+        parts << QStringLiteral("· %1（%2）%3")
+                     .arg(item.name, VisualFlash::formatBytes(item.bytes), image);
+    }
+    if (items.size() > limit)
+        parts << QStringLiteral("… 另有 %1 个分区").arg(items.size() - limit);
+    return parts.join(QLatin1Char('\n'));
+}
+
+}  // namespace
+
+VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
+    : QWidget(nullptr), m_launcher(launcher)
+{
+    // 独立任务栏入口：不挂到常驻置顶菜单的原生父链上。
+    setWindowFlags(Qt::Window);
+    if (launcher) connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
+    setWindowTitle(QStringLiteral("秋白工作室 · 可视刷写"));
+    setObjectName(QStringLiteral("VisualFlashView"));
+    const QSize initialSize(qRound(866 * 0.9), qRound(729 * 0.9));
+    setMinimumSize(initialSize);
+    resize(initialSize);
+    QFont font(QStringLiteral("Microsoft YaHei UI"));
+    font.setPixelSize(12);
+    setFont(font);
+
+    m_service = new VisualFlashService(this);
+    m_model = new PartitionTableModel(this);
+    m_proxy = new PartitionFilterProxy(this);
+    m_proxy->setSourceModel(m_model);
+
+    setupUi();
+    // RepairWindow 只监控 ADB；本窗口需要看到 Fastboot 与 FastbootD。
+    DeviceManager::instance()->ensureMonitoring();
+    updateDeviceCard();
+    updateSummary();
+    updateActions();
+
+    connect(m_service, &VisualFlashService::log, this, &VisualFlashWindow::appendLog);
+    connect(m_service, &VisualFlashService::tableReady, this, &VisualFlashWindow::applyTable);
+    connect(m_service, &VisualFlashService::itemStarted, this, &VisualFlashWindow::beginStep);
+    connect(m_service, &VisualFlashService::itemFinished, this,
+            [this](const QString &partition, bool success, const QString &detail) {
+        const bool skipped = detail == QStringLiteral("已跳过");
+        endStep(partition, success, detail);
+        m_model->setStatus(partition,
+                           skipped ? VisualFlash::RowStatus::Skipped
+                                   : success ? VisualFlash::RowStatus::Ok
+                                             : VisualFlash::RowStatus::Failed,
+                           detail);
+        updateActions();
+    });
+    connect(m_service, &VisualFlashService::progressChanged, this, [this](int percent) {
+        if (percent < 0) {
+            m_progress->setRange(0, 0);
+            m_progress->setFormat(QStringLiteral("处理中（无法估算进度）"));
+            return;
+        }
+        m_progress->setRange(0, 100);
+        m_progress->setValue(percent);
+        m_progress->setFormat(QStringLiteral("%p%"));
+    });
+    connect(m_service, &VisualFlashService::progressInfoChanged, m_progressInfo,
+            &QLabel::setText);
+    connect(m_service, &VisualFlashService::finished, this,
+            &VisualFlashWindow::onServiceFinished);
+
+    connect(DeviceManager::instance(), &DeviceManager::deviceModeChanged, this,
+            [this](DeviceManager::DeviceMode mode) {
+        updateDeviceCard();
+        if (m_service->isBusy()) return;
+        const bool wasAdb = m_snapshot.mode == QStringLiteral("ADB");
+        if (!m_snapshot.partitions.isEmpty() && wasAdb != (mode == DeviceManager::ADB))
+            resetTable(QStringLiteral("设备模式已变化，分区表已清空，请重新读取。"));
+        updateActions();
+    });
+    connect(DeviceManager::instance(), &DeviceManager::deviceListChanged, this,
+            [this] { updateDeviceCard(); });
+    connect(DeviceManager::instance(), &DeviceManager::deviceSelectionChanged, this,
+            [this](const QString &serial) {
+        updateDeviceCard();
+        if (!m_service->isBusy() && !m_snapshot.serial.isEmpty() &&
+            serial != m_snapshot.serial)
+            resetTable(QStringLiteral("目标设备已切换，分区表已清空，请重新读取。"));
+    });
+}
+
+VisualFlashWindow::~VisualFlashWindow()
+{
+    DeviceManager::instance()->releaseFullModeMonitoring();
+}
+
+bool VisualFlashWindow::isBusy() const
+{
+    return m_service && m_service->isBusy();
+}
+
+void VisualFlashWindow::setupUi()
+{
+    auto *root = new QVBoxLayout(this);
+    root->setContentsMargins(16, 14, 16, 14);
+    root->setSpacing(8);
+
+    auto *card = new QFrame(this);
+    card->setObjectName(QStringLiteral("DeviceCard"));
+    auto *cardLayout = new QHBoxLayout(card);
+    cardLayout->setContentsMargins(14, 10, 14, 10);
+    cardLayout->setSpacing(10);
+    m_modeBadge = new QLabel(QStringLiteral("未连接"), card);
+    m_deviceName = new QLabel(card);
+    m_deviceName->setStyleSheet(QStringLiteral("font-size:13px; font-weight:600; color:#263142;"));
+    m_slotLabel = new QLabel(card);
+    m_unlockLabel = new QLabel(card);
+    m_refresh = new QPushButton(QStringLiteral("刷新设备"), card);
+    m_refresh->setObjectName(QStringLiteral("VisualFlashRefreshButton"));
+    m_reload = new QPushButton(QStringLiteral("读取分区表"), card);
+    m_reload->setObjectName(QStringLiteral("VisualFlashReadTableButton"));
+    m_reload->setProperty("tone", QStringLiteral("primary"));
+    cardLayout->addWidget(m_modeBadge);
+    cardLayout->addWidget(m_deviceName, 1);
+    cardLayout->addWidget(m_slotLabel);
+    cardLayout->addWidget(m_unlockLabel);
+    cardLayout->addWidget(m_refresh);
+    cardLayout->addWidget(m_reload);
+    root->addWidget(card);
+
+    auto *toolRow = new QHBoxLayout;
+    toolRow->setSpacing(8);
+    m_search = new QLineEdit(this);
+    m_search->setObjectName(QStringLiteral("VisualFlashSearchEdit"));
+    m_search->setPlaceholderText(QStringLiteral("搜索分区名称或镜像"));
+    m_search->setClearButtonEnabled(true);
+    m_search->setMinimumWidth(150);
+    m_summary = new QLabel(this);
+    m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
+    m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
+    m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
+    m_protect->setObjectName(QStringLiteral("VisualFlashProtectCheckBox"));
+    m_protect->setChecked(true);
+    m_selectAll = new QPushButton(QStringLiteral("全选"), this);
+    m_selectAll->setObjectName(QStringLiteral("VisualFlashSelectAllButton"));
+    m_clearSelection = new QPushButton(QStringLiteral("清空选择"), this);
+    m_clearSelection->setObjectName(QStringLiteral("VisualFlashClearSelectionButton"));
+    toolRow->addWidget(m_search);
+    toolRow->addWidget(m_summary);
+    toolRow->addStretch(1);
+    toolRow->addWidget(m_protect);
+    toolRow->addWidget(m_selectAll);
+    toolRow->addWidget(m_clearSelection);
+    root->addLayout(toolRow);
+
+    auto *splitter = new QSplitter(Qt::Horizontal, this);
+    splitter->setChildrenCollapsible(false);
+    m_table = new QTableView(splitter);
+    m_table->setObjectName(QStringLiteral("VisualFlashPartitionTable"));
+    m_table->setModel(m_proxy);
+    m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
+    m_table->setSelectionMode(QAbstractItemView::SingleSelection);
+    m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    m_table->setAlternatingRowColors(true);
+    m_table->setSortingEnabled(true);
+    m_table->setShowGrid(false);
+    m_table->verticalHeader()->setVisible(false);
+    m_table->verticalHeader()->setDefaultSectionSize(28);
+    m_table->horizontalHeader()->setHighlightSections(false);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SelectColumn,
+                                                      QHeaderView::Fixed);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SelectColumn, 46);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::NameColumn,
+                                                      QHeaderView::Interactive);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::NameColumn, 132);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SizeColumn,
+                                                      QHeaderView::Fixed);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SizeColumn, 88);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::TypeColumn,
+                                                      QHeaderView::Fixed);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::TypeColumn, 58);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SlotColumn,
+                                                      QHeaderView::Fixed);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SlotColumn, 46);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::ImageColumn,
+                                                      QHeaderView::Stretch);
+    m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::StatusColumn,
+                                                      QHeaderView::Fixed);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::StatusColumn, 78);
+    m_table->sortByColumn(PartitionTableModel::NameColumn, Qt::AscendingOrder);
+
+    auto *logPanel = new QWidget(splitter);
+    auto *logLayout = new QVBoxLayout(logPanel);
+    logLayout->setContentsMargins(0, 0, 0, 0);
+    logLayout->setSpacing(4);
+    auto *logTitle = new QLabel(QStringLiteral("执行日志"), logPanel);
+    logTitle->setStyleSheet(QStringLiteral("color:#647585; font-size:11px;"));
+    m_log = new QPlainTextEdit(logPanel);
+    m_log->setObjectName(QStringLiteral("VisualFlashLogTextBox"));
+    m_log->setReadOnly(true);
+    m_log->setMaximumBlockCount(4000);
+    QFont mono(QStringLiteral("Cascadia Mono"));
+    mono.setStyleHint(QFont::Monospace);
+    mono.setPixelSize(11);
+    m_log->setFont(mono);
+    logLayout->addWidget(logTitle);
+    logLayout->addWidget(m_log, 1);
+    splitter->addWidget(m_table);
+    splitter->addWidget(logPanel);
+    splitter->setStretchFactor(0, 3);
+    splitter->setStretchFactor(1, 2);
+    splitter->setSizes({460, 300});
+    root->addWidget(splitter, 1);
+
+    m_warning = new QLabel(this);
+    m_warning->setObjectName(QStringLiteral("VisualFlashWarningLabel"));
+    m_warning->setWordWrap(true);
+    m_warning->setStyleSheet(QStringLiteral(
+        "color:#B45309; font-size:11px; background:#FEF6E7; border:1px solid #F5D9A8;"
+        " border-radius:6px; padding:6px 9px;"));
+    m_warning->hide();
+    root->addWidget(m_warning);
+
+    auto *progressRow = new QHBoxLayout;
+    progressRow->setSpacing(8);
+    m_progress = new QProgressBar(this);
+    m_progress->setObjectName(QStringLiteral("VisualFlashProgressBar"));
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    m_progress->setFormat(QStringLiteral("准备就绪"));
+    m_progressInfo = new QLabel(QStringLiteral("Time:0s"), this);
+    m_progressInfo->setStyleSheet(QStringLiteral("color:#647585;"));
+    progressRow->addWidget(m_progress, 1);
+    progressRow->addWidget(m_progressInfo);
+    root->addLayout(progressRow);
+
+    auto *actionRow = new QHBoxLayout;
+    actionRow->setSpacing(8);
+    m_write = new QPushButton(QStringLiteral("写入所选"), this);
+    m_write->setObjectName(QStringLiteral("VisualFlashWriteButton"));
+    m_write->setProperty("tone", QStringLiteral("primary"));
+    m_erase = new QPushButton(QStringLiteral("擦除所选"), this);
+    m_erase->setObjectName(QStringLiteral("VisualFlashEraseButton"));
+    m_erase->setProperty("tone", QStringLiteral("danger"));
+    m_readback = new QPushButton(QStringLiteral("回读所选"), this);
+    m_readback->setObjectName(QStringLiteral("VisualFlashReadbackButton"));
+    m_stop = new QPushButton(QStringLiteral("停止"), this);
+    m_stop->setObjectName(QStringLiteral("VisualFlashStopButton"));
+    m_status = new QLabel(this);
+    m_status->setObjectName(QStringLiteral("VisualFlashStatusLabel"));
+    m_status->setStyleSheet(QStringLiteral("color:#526579;"));
+    actionRow->addWidget(m_write);
+    actionRow->addWidget(m_erase);
+    actionRow->addWidget(m_readback);
+    actionRow->addWidget(m_stop);
+    actionRow->addStretch(1);
+    actionRow->addWidget(m_status);
+    root->addLayout(actionRow);
+
+    setStyleSheet(QStringLiteral(R"(
+        VisualFlashWindow { background:#F7F8FC; color:#334155; }
+        QFrame#DeviceCard { background:white; border:1px solid #E2E6ED; border-radius:12px; }
+        QLineEdit, QPlainTextEdit {
+            background:white; color:#475569; border:1px solid #DDE2EA; border-radius:6px; padding:5px; }
+        QTableView {
+            background:white; border:1px solid #E2E6ED; border-radius:10px;
+            alternate-background-color:#FAFBFD; selection-background-color:#E8F1FD;
+            selection-color:#22364a; }
+        QHeaderView::section {
+            background:#F5F7FA; border:none; border-bottom:1px solid #E2E6ED;
+            padding:6px 4px; color:#647585; font-size:11px; }
+        QPushButton {
+            border:1px solid #CBD7E2; border-radius:8px; padding:6px 14px;
+            background:white; color:#526579; }
+        QPushButton:hover { border-color:#2F80ED; color:#2F80ED; }
+        QPushButton:disabled { background:#E7EBF1; color:#9AA9B8; border-color:#E2E6ED; }
+        QPushButton[tone="primary"] {
+            background:#2F80ED; color:white; border-color:#2F80ED; font-weight:600; }
+        QPushButton[tone="primary"]:hover { background:#2A73D6; border-color:#2A73D6; }
+        QPushButton[tone="primary"]:disabled { background:#B9D4F6; border-color:#B9D4F6; color:white; }
+        QPushButton[tone="danger"] { color:#B42318; border-color:#F0C2BC; }
+        QPushButton[tone="danger"]:hover { background:#FDF3F2; border-color:#D92D20; }
+        QPushButton[tone="danger"]:disabled { background:#E7EBF1; color:#9AA9B8; border-color:#E2E6ED; }
+        QCheckBox { spacing:6px; color:#475569; }
+        QProgressBar {
+            background:white; border:1px solid #DDE2EA; border-radius:6px;
+            text-align:center; color:#475569; min-height:20px; }
+        QProgressBar::chunk { background:#2F80ED; border-radius:5px; }
+        QSplitter::handle { background:transparent; width:6px; }
+    )"));
+
+    connect(m_refresh, &QPushButton::clicked, this, [this] {
+        DeviceManager::instance()->refreshDevices();
+        updateDeviceCard();
+        appendLog(QStringLiteral("已请求刷新设备列表。"));
+    });
+    connect(m_reload, &QPushButton::clicked, this, &VisualFlashWindow::readTable);
+    connect(m_search, &QLineEdit::textChanged, this,
+            [this](const QString &text) { m_proxy->setSearchText(text); updateActions(); });
+    connect(m_protect, &QCheckBox::toggled, this, [this](bool checked) {
+        if (!checked) {
+            const auto reply = QMessageBox::warning(
+                this, QStringLiteral("关闭保护分区"),
+                QStringLiteral("关闭后 userdata、metadata、persist 与基带 NV 等分区将允许写入或擦除，"
+                               "误操作可能导致无法开机或基带丢失。\n\n确定关闭保护吗？"),
+                QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
+            if (reply != QMessageBox::Yes) {
+                const QSignalBlocker block(m_protect);
+                m_protect->setChecked(true);
+                return;
+            }
+        }
+        m_model->setProtectPartitions(checked);
+        updateActions();
+    });
+    connect(m_selectAll, &QPushButton::clicked, this, [this] {
+        m_model->setAllSelected(m_model->overallCheckState() != Qt::Checked);
+        updateActions();
+    });
+    connect(m_clearSelection, &QPushButton::clicked, this, [this] {
+        m_model->setAllSelected(false);
+        updateActions();
+    });
+    connect(m_model, &PartitionTableModel::selectionChanged, this, [this] {
+        updateSummary();
+        updateActions();
+    });
+    connect(m_table, &QTableView::doubleClicked, this, [this](const QModelIndex &index) {
+        if (index.column() != PartitionTableModel::ImageColumn || m_service->isBusy()) return;
+        const QModelIndex source = m_proxy->mapToSource(index);
+        pickImage(source.row());
+    });
+    connect(m_write, &QPushButton::clicked, this, &VisualFlashWindow::writeSelected);
+    connect(m_erase, &QPushButton::clicked, this, &VisualFlashWindow::eraseSelected);
+    connect(m_readback, &QPushButton::clicked, this, &VisualFlashWindow::readbackSelected);
+    connect(m_stop, &QPushButton::clicked, this, [this] {
+        m_service->stop();
+        m_status->setText(QStringLiteral("已请求停止…"));
+    });
+}
+
+QVector<VisualFlash::PartitionEntry> VisualFlashWindow::selectedItems() const
+{
+    return m_model->selectedEntries();
+}
+
+void VisualFlashWindow::updateDeviceCard()
+{
+    DeviceManager *manager = DeviceManager::instance();
+    const DeviceManager::DeviceMode mode = manager->currentMode();
+    m_modeBadge->setText(modeText(mode));
+    m_modeBadge->setStyleSheet(modeBadgeStyle(mode));
+
+    QString name = manager->deviceDisplayName();
+    if (name.isEmpty()) name = m_snapshot.product;
+    const QString serial = manager->deviceSerial();
+    if (name.isEmpty() && serial.isEmpty())
+        m_deviceName->setText(QStringLiteral("未检测到设备"));
+    else
+        m_deviceName->setText(serial.isEmpty() ? name
+                                               : QStringLiteral("%1 · %2").arg(name, serial));
+    m_slotLabel->setText(QStringLiteral("槽位 %1")
+                             .arg(m_snapshot.currentSlot.isEmpty()
+                                      ? QStringLiteral("-")
+                                      : m_snapshot.currentSlot));
+    m_unlockLabel->setText(m_snapshot.unlockKnown
+                               ? (m_snapshot.unlocked ? QStringLiteral("已解锁")
+                                                      : QStringLiteral("已上锁"))
+                               : QStringLiteral("解锁未知"));
+    m_unlockLabel->setStyleSheet(
+        m_snapshot.unlockKnown && !m_snapshot.unlocked
+            ? QStringLiteral("color:#B45309;")
+            : QStringLiteral("color:#647585;"));
+}
+
+void VisualFlashWindow::updateSummary()
+{
+    m_summary->setText(QStringLiteral("已选 %1 / %2 · 已绑定镜像 %3 · %4")
+                           .arg(m_model->selectedCount())
+                           .arg(m_model->rowCount())
+                           .arg(m_model->boundCount())
+                           .arg(VisualFlash::formatBytes(m_model->selectedBytes())));
+}
+
+void VisualFlashWindow::updateActions()
+{
+    const bool busy = m_service->isBusy();
+    const bool adb = DeviceManager::instance()->currentMode() == DeviceManager::ADB;
+    const auto items = selectedItems();
+    const bool hasSelection = !items.isEmpty();
+    bool allBound = hasSelection;
+    for (const auto &item : items)
+        if (item.imagePath.isEmpty()) allBound = false;
+    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+
+    m_search->setEnabled(!busy);
+    m_protect->setEnabled(!busy);
+    m_refresh->setEnabled(!busy);
+    m_reload->setEnabled(!busy);
+    m_selectAll->setEnabled(!busy && m_model->rowCount() > 0);
+    m_clearSelection->setEnabled(!busy && m_model->selectedCount() > 0);
+
+    m_write->setEnabled(!busy && allBound && reason.isEmpty());
+    m_erase->setEnabled(!busy && hasSelection && reason.isEmpty());
+    m_readback->setEnabled(!busy && hasSelection && adb);
+    m_stop->setEnabled(busy);
+
+    m_write->setToolTip(!hasSelection ? QStringLiteral("请先勾选要写入的分区。")
+                        : !allBound   ? QStringLiteral("请为每个已选分区选择本地镜像（双击「本地镜像」列）。")
+                        : !reason.isEmpty() ? reason
+                                            : QStringLiteral("把已绑定镜像写入所选分区。"));
+    m_erase->setToolTip(!hasSelection ? QStringLiteral("请先勾选要擦除的分区。")
+                         : !reason.isEmpty() ? reason
+                                             : QStringLiteral("擦除所选分区，不可恢复。"));
+    m_readback->setToolTip(adb ? QStringLiteral("把所选分区回读为本地 .img/.bin 裸块镜像。")
+                               : QStringLiteral("回读只支持开机 ADB 模式；Fastboot 没有读取分区的命令。"));
+    m_selectAll->setText(m_model->overallCheckState() == Qt::Checked
+                             ? QStringLiteral("取消全选")
+                             : QStringLiteral("全选"));
+}
+
+void VisualFlashWindow::readTable()
+{
+    if (m_service->isBusy()) return;
+    QString error;
+    if (!m_service->readTable(&error)) {
+        appendLog(error);
+        m_status->setText(error);
+        m_progress->setRange(0, 100);
+        m_progress->setValue(0);
+        m_progress->setFormat(QStringLiteral("准备就绪"));
+        return;
+    }
+    m_status->setText(QStringLiteral("正在读取分区表…"));
+    m_progress->setRange(0, 0);
+    m_progress->setFormat(QStringLiteral("读取分区表中"));
+    updateActions();
+}
+
+void VisualFlashWindow::autoReadTable()
+{
+    if (m_service->isBusy()) return;
+    // 刚打开时全模式监控可能还在首次探测，多等两次再判断是否真的没有设备。
+    if (DeviceManager::instance()->currentMode() != DeviceManager::None) {
+        readTable();
+        return;
+    }
+    if (++m_autoReadAttempts >= 3) {
+        appendLog(QStringLiteral("提示：未检测到设备，连接后点击「读取分区表」。"));
+        return;
+    }
+    QTimer::singleShot(600, this, &VisualFlashWindow::autoReadTable);
+}
+
+void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
+{
+    m_snapshot = table;
+    m_stepBlocks.clear();
+    m_model->setEntries(table.partitions);
+    m_model->setProtectPartitions(m_protect->isChecked());
+    updateDeviceCard();
+    updateSummary();
+    updateActions();
+
+    if (!table.warnings.isEmpty()) {
+        QStringList text;
+        for (const QString &warning : table.warnings) text << QStringLiteral("提示：") + warning;
+        m_warning->setText(text.join(QLatin1Char('\n')));
+        m_warning->setVisible(true);
+        for (const QString &line : text) appendLog(line);
+    } else {
+        m_warning->hide();
+    }
+    m_status->setText(QStringLiteral("已读取 %1 个分区（%2）")
+                          .arg(table.partitions.size())
+                          .arg(table.mode));
+}
+
+void VisualFlashWindow::resetTable(const QString &reason)
+{
+    m_model->clearEntries();
+    m_snapshot = VisualFlash::TableSnapshot();
+    m_stepBlocks.clear();
+    updateSummary();
+    updateActions();
+    if (!reason.isEmpty()) appendLog(reason);
+}
+
+void VisualFlashWindow::pickImage(int sourceRow)
+{
+    const VisualFlash::PartitionEntry entry = m_model->entryAt(sourceRow);
+    if (entry.name.isEmpty()) return;
+    QString start = entry.imagePath.isEmpty() ? QString() : QFileInfo(entry.imagePath).absolutePath();
+    const QString path = QFileDialog::getOpenFileName(
+        this, QStringLiteral("为 %1 选择镜像").arg(entry.name), start,
+        QStringLiteral("镜像文件 (*.img *.bin);;所有文件 (*)"));
+    if (path.isEmpty()) return;
+    m_model->setImage(sourceRow, path);
+    updateSummary();
+    updateActions();
+}
+
+bool VisualFlashWindow::confirmWrite(const QVector<VisualFlash::PartitionEntry> &items)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("确认写入分区"));
+    dialog.setMinimumWidth(460);
+    auto *layout = new QVBoxLayout(&dialog);
+    qint64 total = 0;
+    for (const auto &item : items) total += QFileInfo(item.imagePath).size();
+    auto *text = new QLabel(
+        QStringLiteral("即将向 %1 个分区写入镜像，共 %2：\n\n%3\n\n目标：%4 · 槽位 %5\n"
+                       "写入不可回滚；中途断开可能导致无法开机。")
+            .arg(items.size())
+            .arg(VisualFlash::formatBytes(total), shortList(items),
+                 modeText(DeviceManager::instance()->currentMode()),
+                 m_snapshot.currentSlot.isEmpty() ? QStringLiteral("-") : m_snapshot.currentSlot),
+        &dialog);
+    text->setWordWrap(true);
+    layout->addWidget(text);
+
+    bool hasLogical = false;
+    for (const auto &item : items)
+        if (item.logical) hasLogical = true;
+    if (hasLogical && DeviceManager::instance()->currentMode() == DeviceManager::ADB) {
+        auto *notice = new QLabel(
+            QStringLiteral("注意：所选包含逻辑分区。开机系统下写入逻辑分区可能导致系统崩溃，"
+                           "建议改用 FastbootD 模式。"),
+            &dialog);
+        notice->setWordWrap(true);
+        notice->setStyleSheet(QStringLiteral("color:#B45309;"));
+        layout->addWidget(notice);
+    }
+
+    auto *agree = new QCheckBox(
+        QStringLiteral("我已核对分区名称与镜像来源，并已备份重要数据"), &dialog);
+    layout->addWidget(agree);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始写入"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    layout->addWidget(buttons);
+    connect(agree, &QCheckBox::toggled, buttons->button(QDialogButtonBox::Ok),
+            &QWidget::setEnabled);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    return dialog.exec() == QDialog::Accepted;
+}
+
+bool VisualFlashWindow::confirmErase(const QVector<VisualFlash::PartitionEntry> &items)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("确认擦除分区"));
+    dialog.setMinimumWidth(440);
+    auto *layout = new QVBoxLayout(&dialog);
+    auto *text = new QLabel(
+        QStringLiteral("即将擦除 %1 个分区：\n\n%2\n\n擦除后原数据不可恢复，"
+                       "请确认已备份或不再需要这些数据。")
+            .arg(items.size()).arg(shortList(items)),
+        &dialog);
+    text->setWordWrap(true);
+    layout->addWidget(text);
+    auto *agree = new QCheckBox(QStringLiteral("我确认要擦除上述分区"), &dialog);
+    layout->addWidget(agree);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始擦除"));
+    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    layout->addWidget(buttons);
+    connect(agree, &QCheckBox::toggled, buttons->button(QDialogButtonBox::Ok),
+            &QWidget::setEnabled);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    return dialog.exec() == QDialog::Accepted;
+}
+
+bool VisualFlashWindow::chooseReadbackFormat(QString *extension)
+{
+    QDialog dialog(this);
+    dialog.setWindowTitle(QStringLiteral("回读格式"));
+    auto *layout = new QVBoxLayout(&dialog);
+    layout->addWidget(new QLabel(
+        QStringLiteral("回读结果是分区裸块快照，不含文件系统信息。\n"
+                       "生成的文件与分区字节一一对应，可用于编程器或后续写回。"),
+        &dialog));
+    auto *img = new QRadioButton(QStringLiteral(".img（常用镜像扩展名）"), &dialog);
+    auto *bin = new QRadioButton(QStringLiteral(".bin（编程器裸镜像扩展名）"), &dialog);
+    img->setChecked(true);
+    layout->addWidget(img);
+    layout->addWidget(bin);
+    auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
+                                         &dialog);
+    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("继续"));
+    buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
+    layout->addWidget(buttons);
+    connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
+    if (dialog.exec() != QDialog::Accepted) return false;
+    *extension = bin->isChecked() ? QStringLiteral(".bin") : QStringLiteral(".img");
+    return true;
+}
+
+void VisualFlashWindow::writeSelected()
+{
+    if (m_service->isBusy()) return;
+    const auto items = selectedItems();
+    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+    if (!reason.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("无法写入"), reason);
+        return;
+    }
+    for (const auto &item : items) {
+        if (item.imagePath.isEmpty()) {
+            QMessageBox::warning(this, QStringLiteral("缺少镜像"),
+                                 QStringLiteral("分区 %1 尚未选择镜像。").arg(item.name));
+            return;
+        }
+    }
+    if (!confirmWrite(items)) return;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Flash;
+    request.items = items;
+    request.protectPartitions = m_protect->isChecked();
+    m_model->resetStatuses();
+    m_stepBlocks.clear();
+    m_warning->hide();
+
+    QString error;
+    if (!m_service->start(request, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法开始写入"), error);
+        appendLog(error);
+        return;
+    }
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    updateActions();
+}
+
+void VisualFlashWindow::eraseSelected()
+{
+    if (m_service->isBusy()) return;
+    const auto items = selectedItems();
+    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+    if (!reason.isEmpty()) {
+        QMessageBox::warning(this, QStringLiteral("无法擦除"), reason);
+        return;
+    }
+    if (!confirmErase(items)) return;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Erase;
+    request.items = items;
+    request.protectPartitions = m_protect->isChecked();
+    m_model->resetStatuses();
+    m_stepBlocks.clear();
+    m_warning->hide();
+
+    QString error;
+    if (!m_service->start(request, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法开始擦除"), error);
+        appendLog(error);
+        return;
+    }
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    updateActions();
+}
+
+void VisualFlashWindow::readbackSelected()
+{
+    if (m_service->isBusy()) return;
+    if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
+        QMessageBox::warning(this, QStringLiteral("无法回读"),
+                             QStringLiteral("回读只能在开机 ADB 模式下进行，"
+                                            "且需要设备已 Root。"));
+        return;
+    }
+    const auto items = selectedItems();
+    if (items.isEmpty()) return;
+
+    QString extension;
+    if (!chooseReadbackFormat(&extension)) return;
+    const QString directory = QFileDialog::getExistingDirectory(
+        this, QStringLiteral("选择回读镜像的保存位置"),
+        m_readbackDirectory.isEmpty() ? QString() : m_readbackDirectory);
+    if (directory.isEmpty()) return;
+    m_readbackDirectory = directory;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Readback;
+    request.items = items;
+    request.outputDirectory = directory;
+    request.extension = extension;
+    m_model->resetStatuses();
+    m_stepBlocks.clear();
+    m_warning->hide();
+
+    QString error;
+    if (!m_service->start(request, &error)) {
+        QMessageBox::warning(this, QStringLiteral("无法开始回读"), error);
+        appendLog(error);
+        return;
+    }
+    appendLog(QStringLiteral("回读目录：%1").arg(directory));
+    m_progress->setRange(0, 100);
+    m_progress->setValue(0);
+    updateActions();
+}
+
+void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
+{
+    m_stepBlocks.clear();
+    m_progress->setRange(0, 100);
+    m_progress->setValue(success ? 100 : 0);
+    m_progress->setFormat(success ? QStringLiteral("已完成") : QStringLiteral("未完成"));
+    m_status->setText(summary);
+    appendLog(summary);
+    updateActions();
+    updateSummary();
+}
+
+void VisualFlashWindow::appendLog(const QString &text)
+{
+    const QString line = text.trimmed();
+    if (line.isEmpty()) return;
+    QTextCursor cursor(m_log->document());
+    cursor.movePosition(QTextCursor::End);
+    if (!m_log->document()->isEmpty()) cursor.insertBlock();
+    QTextCharFormat stamp;
+    stamp.setForeground(QColor(QStringLiteral("#94A3B8")));
+    cursor.insertText(QDateTime::currentDateTime().toString(QStringLiteral("[HH:mm:ss] ")),
+                      stamp);
+    QTextCharFormat content;
+    content.setForeground(logColor(line));
+    cursor.insertText(line, content);
+    m_log->setTextCursor(cursor);
+    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+}
+
+void VisualFlashWindow::beginStep(const QString &partition, const QString &action)
+{
+    QTextCursor cursor(m_log->document());
+    cursor.movePosition(QTextCursor::End);
+    if (!m_log->document()->isEmpty()) cursor.insertBlock();
+    QTextCharFormat stamp;
+    stamp.setForeground(QColor(QStringLiteral("#94A3B8")));
+    cursor.insertText(QDateTime::currentDateTime().toString(QStringLiteral("[HH:mm:ss] ")),
+                      stamp);
+    QTextCharFormat tag;
+    tag.setForeground(QColor(QStringLiteral("#7C3AED")));
+    tag.setFontWeight(QFont::Bold);
+    cursor.insertText(QStringLiteral("[%1] ").arg(action), tag);
+    QTextCharFormat body;
+    body.setForeground(QColor(QStringLiteral("#334155")));
+    cursor.insertText(partition + QStringLiteral(" ..."), body);
+    m_stepBlocks.insert(partition, m_log->document()->lastBlock());
+    m_log->setTextCursor(cursor);
+    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    m_model->setStatus(partition, VisualFlash::RowStatus::Running);
+    m_status->setText(QStringLiteral("%1 %2 …").arg(action, partition));
+    updateActions();
+}
+
+void VisualFlashWindow::endStep(const QString &partition, bool success,
+                                const QString &detail)
+{
+    const QTextBlock block = m_stepBlocks.take(partition);
+    if (block.isValid()) {
+        QTextCursor cursor(block);
+        cursor.movePosition(QTextCursor::EndOfBlock);
+        QTextCharFormat format;
+        format.setForeground(QColor(success ? QStringLiteral("#1C9D5B")
+                                            : QStringLiteral("#D64545")));
+        format.setFontWeight(QFont::Bold);
+        cursor.insertText(success ? QStringLiteral(" OK") : QStringLiteral(" Error"), format);
+        m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    }
+    if (!success && !detail.isEmpty() && detail != QStringLiteral("已跳过"))
+        appendLog(QStringLiteral("%1：%2").arg(partition, detail));
+}
+
+void VisualFlashWindow::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    if (event->spontaneous()) return;
+    QTimer::singleShot(0, this, [this] {
+        if (!isVisible() || isMinimized() || isMaximized()) return;
+        QScreen *targetScreen = m_launcher ? m_launcher->screen() : screen();
+        if (!targetScreen) return;
+        QRect frame = frameGeometry();
+        frame.moveCenter(targetScreen->availableGeometry().center());
+        move(frame.topLeft());
+    });
+    if (!m_autoReadDone) {
+        m_autoReadDone = true;
+        QTimer::singleShot(120, this, &VisualFlashWindow::autoReadTable);
+    }
+}
+
+void VisualFlashWindow::closeEvent(QCloseEvent *event)
+{
+    if (isBusy()) {
+        event->ignore();
+        QMessageBox::warning(
+            this, QStringLiteral("任务进行中"),
+            QStringLiteral("当前刷写任务尚未结束，不能关闭窗口；可以最小化。\n"
+                           "点击「停止」会在当前分区处理完成后结束后续分区，"
+                           "不会回滚已写入内容。"));
+        return;
+    }
+    QWidget::closeEvent(event);
+}

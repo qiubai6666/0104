@@ -26,6 +26,7 @@
 #include "shellcommand.h"
 #include "ougaflashwindow.h"
 #include "xiaomiflashwindow.h"
+#include "visualflashwindow.h"
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
 #include "deviceoperationlease.h"
@@ -106,6 +107,7 @@ private slots:
     void payloadShortcutHasNoBootFilters();
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
+    void visualFlashMenuAndSingleWindow();
     void openListMenuAndSingleWindow();
     void openListApplicationExit_data();
     void openListApplicationExit();
@@ -449,7 +451,7 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
 void DeviceOperationTests::xiaomiMenuAndSingleWindow()
 {
     RepairWindow repair;
-    QCOMPARE(repair.buttons.size(), 7);
+    QCOMPARE(repair.buttons.size(), 8);
     QCOMPARE(repair.buttons[RepairWindow::OpenList]->text(), QString("Openlist"));
     QCOMPARE(int(RepairWindow::OpenList), int(RepairWindow::XiaomiFlash) + 1);
     QCOMPARE(repair.buttons[RepairWindow::OugaFlash]->text(), QString("欧加线刷"));
@@ -477,6 +479,38 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
     QCOMPARE(repair.xiaomiWindow, first);
     QVERIFY(first->isVisible());
 }
+void DeviceOperationTests::visualFlashMenuAndSingleWindow()
+{
+    RepairWindow repair;
+    QCOMPARE(repair.buttons.size(), 8);
+    QCOMPARE(repair.buttons[RepairWindow::VisualFlash]->text(), QString("可视刷写"));
+    QCOMPARE(int(RepairWindow::VisualFlash), int(RepairWindow::OpenList) + 1);
+
+    repair.buttons[RepairWindow::VisualFlash]->click();
+    auto first = repair.visualWindow;
+    QVERIFY(first);
+    QVERIFY(!first->parentWidget());
+    QVERIFY(first->isVisible());
+    QCOMPARE(first->windowTitle(), QString("秋白工作室 · 可视刷写"));
+
+    repair.buttons[RepairWindow::VisualFlash]->click();
+    QCOMPARE(repair.visualWindow, first);
+
+    // operation 是 first 的子对象，必须在其作用域结束后再销毁窗口，
+    // 否则 deleteChildren 会重复释放栈上的 QObject。
+    {
+        QObject operation(first);
+        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(repair.hasActiveOugaTask());
+        QVERIFY(!first->close());
+        DeviceOperationLease::release(&operation);
+    }
+    QVERIFY(!repair.hasActiveOugaTask());
+    QVERIFY(first->close());
+    repair.visualWindow = nullptr;
+    delete first;
+}
+
 void DeviceOperationTests::openListMenuAndSingleWindow()
 {
     RepairWindow repair;

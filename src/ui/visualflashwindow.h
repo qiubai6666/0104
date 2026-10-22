@@ -1,0 +1,94 @@
+#ifndef VISUALFLASHWINDOW_H
+#define VISUALFLASHWINDOW_H
+
+#include "visualflashtypes.h"
+
+#include <QHash>
+#include <QPointer>
+#include <QTextBlock>
+#include <QWidget>
+
+class QCheckBox;
+class QLabel;
+class QLineEdit;
+class QPlainTextEdit;
+class QProgressBar;
+class QPushButton;
+class QTableView;
+class PartitionFilterProxy;
+class PartitionTableModel;
+class VisualFlashService;
+
+// 「秋白工作室 · 可视刷写」：独立任务栏窗口。
+// 分区表按行勾选，写入/擦除/回读共用一条串行设备通道。
+class VisualFlashWindow : public QWidget
+{
+    Q_OBJECT
+
+public:
+    explicit VisualFlashWindow(QWidget *launcher = nullptr);
+    ~VisualFlashWindow() override;
+
+    bool isBusy() const;
+
+protected:
+    void showEvent(QShowEvent *event) override;
+    void closeEvent(QCloseEvent *event) override;
+
+private:
+    void setupUi();
+    void updateDeviceCard();
+    void updateSummary();
+    void updateActions();
+    void readTable();
+    void autoReadTable();
+    void appendLog(const QString &text);
+    void beginStep(const QString &partition, const QString &action);
+    void endStep(const QString &partition, bool success, const QString &detail);
+    void pickImage(int sourceRow);
+    void writeSelected();
+    void eraseSelected();
+    void readbackSelected();
+    bool confirmWrite(const QVector<VisualFlash::PartitionEntry> &items);
+    bool confirmErase(const QVector<VisualFlash::PartitionEntry> &items);
+    bool chooseReadbackFormat(QString *extension);
+    void applyTable(const VisualFlash::TableSnapshot &table);
+    void resetTable(const QString &reason);
+    void onServiceFinished(bool success, const QString &summary);
+    QVector<VisualFlash::PartitionEntry> selectedItems() const;
+
+    VisualFlashService *m_service = nullptr;
+    PartitionTableModel *m_model = nullptr;
+    PartitionFilterProxy *m_proxy = nullptr;
+    QPointer<QWidget> m_launcher;
+
+    QTableView *m_table = nullptr;
+    QLineEdit *m_search = nullptr;
+    QCheckBox *m_protect = nullptr;
+    QPushButton *m_refresh = nullptr;
+    QPushButton *m_reload = nullptr;
+    QPushButton *m_selectAll = nullptr;
+    QPushButton *m_clearSelection = nullptr;
+    QPushButton *m_write = nullptr;
+    QPushButton *m_erase = nullptr;
+    QPushButton *m_readback = nullptr;
+    QPushButton *m_stop = nullptr;
+    QLabel *m_deviceName = nullptr;
+    QLabel *m_modeBadge = nullptr;
+    QLabel *m_slotLabel = nullptr;
+    QLabel *m_unlockLabel = nullptr;
+    QLabel *m_summary = nullptr;
+    QLabel *m_warning = nullptr;
+    QLabel *m_status = nullptr;
+    QLabel *m_progressInfo = nullptr;
+    QProgressBar *m_progress = nullptr;
+    QPlainTextEdit *m_log = nullptr;
+
+    QHash<QString, QTextBlock> m_stepBlocks;
+    VisualFlash::TableSnapshot m_snapshot;
+    QString m_readbackDirectory;
+    bool m_autoReadDone = false;
+    int m_autoReadAttempts = 0;
+};
+
+#endif  // VISUALFLASHWINDOW_H

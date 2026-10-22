@@ -67,3 +67,5 @@ HEADERS += $$PWD/src/app/encodedstring.h $$PWD/src/app/sensitivestrings.h
 include($$PWD/openlist.pri)
 
 include($$PWD/src/ui/floatingmenu.pri)
+
+include($$PWD/src/ui/visualflash.pri)

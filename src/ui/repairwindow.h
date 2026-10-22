@@ -12,6 +12,7 @@
 
 class OugaFlashWindow;
 class XiaomiFlashWindow;
+class VisualFlashWindow;
 class OpenListWindow;
 class OpenListService;
 
@@ -43,7 +44,7 @@ private slots:
 
 private:
     friend class DeviceOperationTests;
-    enum RepairAction { UsbFix, TmpFix, InstallApk, InstallModule, OugaFlash, XiaomiFlash, OpenList };
+    enum RepairAction { UsbFix, TmpFix, InstallApk, InstallModule, OugaFlash, XiaomiFlash, OpenList, VisualFlash };
     enum class ApkInstallStep { Push, InstallWithSuC, InstallWithSuS, DeleteTemporaryFile };
     enum class ModuleInstallStep { Push, Install, DeleteTemporaryFile };
     enum class UsbFixStep { Push, Execute, Cleanup };
@@ -75,6 +76,7 @@ private:
 
     OugaFlashWindow *ougaWindow = nullptr;
     XiaomiFlashWindow *xiaomiWindow = nullptr;
+    VisualFlashWindow *visualWindow = nullptr;
     OpenListWindow *openListWindow = nullptr;
     OpenListService *openListService = nullptr;
     QVBoxLayout *mainLayout;

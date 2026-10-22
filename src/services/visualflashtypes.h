@@ -1,0 +1,74 @@
+#ifndef VISUALFLASHTYPES_H
+#define VISUALFLASHTYPES_H
+
+#include <QMetaType>
+#include <QString>
+#include <QStringList>
+#include <QVector>
+
+// 「可视刷写」的共享数据模型与纯函数。
+// 保护规则只约束写/擦；回读永远允许，避免误操作同时保留取证能力。
+namespace VisualFlash {
+
+enum class JobKind { ReadTable, Flash, Erase, Readback };
+
+enum class RowStatus { Idle, Queued, Running, Ok, Failed, Skipped };
+
+struct PartitionEntry {
+  QString name;                 // boot_a
+  qint64 bytes = 0;             // 0 表示大小未知
+  QString type = QStringLiteral("raw");
+  QString slot;                 // a / b / -
+  QString blockPath;            // /dev/block/by-name/boot_a
+  QString imagePath;            // 本地镜像
+  QString note;                 // 最近一次状态补充说明
+  bool selected = false;
+  bool logical = false;
+  bool hardBlocked = false;     // 永久禁止写/擦
+  bool softProtected = false;   // 关闭「保护分区」后可写/擦
+  RowStatus status = RowStatus::Idle;
+};
+
+struct TableSnapshot {
+  QVector<PartitionEntry> partitions;
+  QString mode;                 // ADB / Fastboot / FastbootD
+  QString serial;
+  QString product;
+  QString currentSlot;
+  bool unlocked = false;
+  bool unlockKnown = false;
+  QStringList warnings;
+};
+
+struct Request {
+  JobKind kind = JobKind::ReadTable;
+  QVector<PartitionEntry> items;
+  QString outputDirectory;
+  QString extension = QStringLiteral(".img");
+  bool protectPartitions = true;
+};
+
+QString formatBytes(qint64 bytes);
+QString slotOf(const QString &name);
+QString rowStatusText(RowStatus status);
+
+// 分区名与块路径双重校验，避免把外部输入直接拼进 adb/fastboot 命令。
+bool validPartitionName(const QString &name);
+bool validBlockPath(const QString &path, const QString &name);
+
+bool hardBlockedPartition(const QString &name);
+bool softProtectedPartition(const QString &name);
+void applyProtection(PartitionEntry *entry);
+
+// 返回空串表示可以写入/擦除；否则给出面向用户的拒绝原因。
+// 回读不经过此判断，受保护分区仍然可以被读取。
+QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions);
+
+// Android sparse 镜像不能在 ADB 模式下直接 dd，判定同时看魔数与扩展名。
+bool isSparseImage(const QString &path);
+
+}  // namespace VisualFlash
+
+Q_DECLARE_METATYPE(VisualFlash::TableSnapshot)
+
+#endif  // VISUALFLASHTYPES_H
