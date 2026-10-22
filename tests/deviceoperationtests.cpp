@@ -563,7 +563,9 @@ void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
 
     QFile image(output.filePath(QStringLiteral("boot_a.img")));
     QVERIFY(image.open(QIODevice::ReadOnly));
+    // dd 的 "records in/out ... copied" 统计必须被丢弃，文件保持 16 字节。
     QCOMPARE(image.size(), qint64(16));
+    QCOMPARE(image.readAll(), QByteArray("VISUALFLASH0001!"));
 }
 
 void DeviceOperationTests::openListMenuAndSingleWindow()
@@ -1635,11 +1637,15 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (base == "adb" && args.value(0) == "exec-out") {
-        // 分区回读替身：固定 16 字节裸数据，不带换行，避免文本模式转换。
+        // 分区回读替身：16 字节裸数据 + dd 打到 stdout 的统计信息，
+        // 后者必须被接收端丢弃，不能进镜像。
         const char payload[16] = {'V', 'I', 'S', 'U', 'A', 'L', 'F', 'L',
                                   'A', 'S', 'H', '0', '0', '0', '1', '!'};
         std::fwrite(payload, 1, sizeof(payload), stdout);
         std::fflush(stdout);
+        std::puts("2+0 records in");
+        std::puts("2+0 records out");
+        std::puts("16 bytes (16 B) copied, 0.001 s, 16 kB/s");
         return 0;
     }
     if (args.value(0) == "shell") {

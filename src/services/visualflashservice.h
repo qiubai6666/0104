@@ -79,6 +79,7 @@ private:
     void finish(bool success, const QString &summary);
     void failStart(const QString &message);
     void updateProgress(double fraction);
+    void consumeReadback(const QByteArray &data);
     void applyFastbootLine(const QString &line);
     bool openInput(const Job &job);
     bool openOutput(const Job &job);
@@ -115,6 +116,7 @@ private:
     qint64 m_doneBytes = 0;
     qint64 m_totalBytes = 0;
     qint64 m_transferBytes = 0;
+    qint64 m_discardedBytes = 0;
     qint64 m_lastRateBytes = 0;
     qint64 m_lastRateMs = 0;
     QString m_outputDirectory;

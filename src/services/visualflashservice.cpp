@@ -235,9 +235,12 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
             }
             if (item.bytes > 0 && image.size() > item.bytes) {
                 if (error)
-                    *error = QStringLiteral("镜像 %1 大于分区 %2（%3），已拒绝写入。")
-                                 .arg(image.fileName(), item.name,
-                                      VisualFlash::formatBytes(item.bytes));
+                    *error = QStringLiteral("镜像 %1（%2 字节）大于分区 %3（%4 字节），"
+                                            "已拒绝写入。")
+                                 .arg(image.fileName())
+                                 .arg(image.size())
+                                 .arg(item.name)
+                                 .arg(item.bytes);
                 return false;
             }
             job.bytes = image.size();
@@ -363,6 +366,7 @@ void VisualFlashService::startNextItem()
     m_current = m_jobs.at(m_index);
     m_currentBytes = m_current.bytes;
     m_transferBytes = 0;
+    m_discardedBytes = 0;
     m_bytesFed = 0;
     m_writeClosed = false;
     m_eraseStage = EraseStage::Probe;
@@ -432,8 +436,17 @@ void VisualFlashService::startReadbackItem(const Job &job)
         completeItem(false, QStringLiteral("无法创建本地镜像文件。"));
         return;
     }
-    const QString command =
-        ShellCommand::asRoot(QStringLiteral("dd if=%1 bs=4M").arg(job.blockPath));
+    QString dd;
+    if (job.bytes > 0) {
+        // 按分区大小限定块数：设备端只读这么多，接收端再按同一长度截断 dd 统计。
+        const qint64 blockSize = 4LL * 1024 * 1024;
+        const qint64 blocks = (job.bytes + blockSize - 1) / blockSize;
+        dd = QStringLiteral("dd if=%1 bs=4M count=%2").arg(job.blockPath).arg(blocks);
+    } else {
+        // 长度未知时接收端无法裁剪，只能让 dd 不打印统计信息。
+        dd = QStringLiteral("dd if=%1 bs=4M status=none").arg(job.blockPath);
+    }
+    const QString command = ShellCommand::asRoot(dd);
     m_streaming = true;
     runAdb({QStringLiteral("exec-out"), command}, kIdleTimeoutMs);
 }
@@ -550,23 +563,43 @@ void VisualFlashService::onBytesWritten(qint64)
     pumpWrite();
 }
 
+void VisualFlashService::consumeReadback(const QByteArray &data)
+{
+    if (data.isEmpty()) return;
+    qint64 keep = data.size();
+    if (m_currentBytes > 0) {
+        const qint64 remaining = m_currentBytes - m_transferBytes;
+        if (remaining <= 0) {
+            // 设备端 dd 会把 "N+M records in/out ..." 打印到 stdout，
+            // 超过分区长度的部分不是镜像数据，直接丢弃。
+            m_discardedBytes += data.size();
+            return;
+        }
+        keep = qMin<qint64>(keep, remaining);
+    }
+    if (keep > 0 && m_output && m_output->isOpen()) {
+        const QByteArray chunk = data.left(int(keep));
+        if (m_output->write(chunk) != chunk.size()) {
+            m_failSeen = true;
+            m_resultDetail = QStringLiteral("写入本地文件失败，请检查磁盘空间。");
+            return;
+        }
+        m_transferBytes += keep;
+    }
+    if (keep < data.size()) m_discardedBytes += data.size() - keep;
+    m_watchdog->start(kIdleTimeoutMs);
+    updateProgress(m_currentBytes > 0
+                       ? double(m_transferBytes) / double(m_currentBytes)
+                       : 0.0);
+}
+
 void VisualFlashService::onStdout()
 {
     const QByteArray data = m_process->readAllStandardOutput();
     if (data.isEmpty()) return;
 
     if (m_task == Task::Readback && m_role == Role::Item) {
-        if (m_output && m_output->isOpen()) {
-            if (m_output->write(data) != data.size()) {
-                m_failSeen = true;
-                m_resultDetail = QStringLiteral("写入本地文件失败，请检查磁盘空间。");
-            }
-        }
-        m_transferBytes += data.size();
-        m_watchdog->start(kIdleTimeoutMs);
-        updateProgress(m_currentBytes > 0
-                           ? double(m_transferBytes) / double(m_currentBytes)
-                           : 0.0);
+        consumeReadback(data);
         return;
     }
 
@@ -640,14 +673,7 @@ void VisualFlashService::onProcessFinished(int code, QProcess::ExitStatus status
     if (!m_process) return;
     // 收尾时可能还有未通过 readyRead 送达的数据；二进制通道直接落盘。
     if (m_task == Task::Readback && m_role == Role::Item) {
-        const QByteArray tail = m_process->readAllStandardOutput();
-        if (!tail.isEmpty() && m_output && m_output->isOpen()) {
-            if (m_output->write(tail) != tail.size()) {
-                m_failSeen = true;
-                m_resultDetail = QStringLiteral("写入本地文件失败，请检查磁盘空间。");
-            }
-            m_transferBytes += tail.size();
-        }
+        consumeReadback(m_process->readAllStandardOutput());
     } else {
         m_stdout.append(m_process->readAllStandardOutput());
     }
@@ -792,6 +818,9 @@ void VisualFlashService::handleItemResult(int code, bool normal)
         } else if (success) {
             detail = QStringLiteral("已保存 %1")
                          .arg(VisualFlash::formatBytes(m_transferBytes));
+            if (m_discardedBytes > 0)
+                detail += QStringLiteral("，已忽略 dd 统计输出 %1 字节")
+                              .arg(m_discardedBytes);
         }
     } else if (!m_fastbootMode && (m_task == Task::Flash || m_eraseStage == EraseStage::Fill)) {
         if (success && m_bytesFed != m_currentBytes) {
