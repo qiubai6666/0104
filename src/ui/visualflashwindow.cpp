@@ -227,13 +227,28 @@ void VisualFlashWindow::setupUi()
 
     auto *splitter = new QSplitter(Qt::Horizontal, this);
     splitter->setChildrenCollapsible(false);
-    m_table = new QTableView(splitter);
+    // 表格外观由外层卡片承担：给 QTableView 写 background 的样式表会覆盖
+    // 勾选态 indicator，导致勾选后只显示一块空白。
+    auto *tableCard = new QFrame(splitter);
+    tableCard->setObjectName(QStringLiteral("TableCard"));
+    auto *tableLayout = new QVBoxLayout(tableCard);
+    tableLayout->setContentsMargins(1, 1, 1, 1);
+    tableLayout->setSpacing(0);
+    m_table = new QTableView(tableCard);
+    m_table->setFrameShape(QFrame::NoFrame);
+    tableLayout->addWidget(m_table);
     m_table->setObjectName(QStringLiteral("VisualFlashPartitionTable"));
     m_table->setModel(m_proxy);
     m_table->setSelectionBehavior(QAbstractItemView::SelectRows);
     m_table->setSelectionMode(QAbstractItemView::SingleSelection);
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setAlternatingRowColors(true);
+    QPalette tablePalette = m_table->palette();
+    tablePalette.setColor(QPalette::Base, QColor(QStringLiteral("#FFFFFF")));
+    tablePalette.setColor(QPalette::AlternateBase, QColor(QStringLiteral("#FAFBFD")));
+    tablePalette.setColor(QPalette::Highlight, QColor(QStringLiteral("#E8F1FD")));
+    tablePalette.setColor(QPalette::HighlightedText, QColor(QStringLiteral("#22364a")));
+    m_table->setPalette(tablePalette);
     m_table->setSortingEnabled(true);
     m_table->setShowGrid(false);
     m_table->setWordWrap(false);
@@ -286,7 +301,7 @@ void VisualFlashWindow::setupUi()
     m_log->setFont(mono);
     logLayout->addWidget(logTitle);
     logLayout->addWidget(m_log, 1);
-    splitter->addWidget(m_table);
+    splitter->addWidget(tableCard);
     splitter->addWidget(logPanel);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
@@ -344,10 +359,7 @@ void VisualFlashWindow::setupUi()
         QFrame#DeviceCard { background:white; border:1px solid #E2E6ED; border-radius:12px; }
         QLineEdit, QPlainTextEdit {
             background:white; color:#475569; border:1px solid #DDE2EA; border-radius:6px; padding:5px; }
-        QTableView {
-            background:white; border:1px solid #E2E6ED; border-radius:10px;
-            alternate-background-color:#FAFBFD; selection-background-color:#E8F1FD;
-            selection-color:#22364a; }
+        QFrame#TableCard { background:white; border:1px solid #E2E6ED; border-radius:10px; }
         QHeaderView::section {
             background:#F5F7FA; border:none; border-bottom:1px solid #E2E6ED;
             padding:2px 6px; color:#647585; font-size:11px; }
@@ -517,6 +529,7 @@ void VisualFlashWindow::readTable()
         m_progress->setFormat(QStringLiteral("准备就绪"));
         return;
     }
+    m_tableRead = true;
     m_status->setText(QStringLiteral("正在读取分区表…"));
     m_progress->setRange(0, 0);
     m_progress->setFormat(QStringLiteral("读取分区表中"));
@@ -848,8 +861,15 @@ void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
 {
     m_stepBlocks.clear();
     m_progress->setRange(0, 100);
-    m_progress->setValue(success ? 100 : 0);
-    m_progress->setFormat(success ? QStringLiteral("已完成") : QStringLiteral("未完成"));
+    if (m_tableRead) {
+        // 读表不是刷写任务，进度条留在 100% 会误导。
+        m_progress->setValue(0);
+        m_progress->setFormat(QStringLiteral("准备就绪"));
+        m_tableRead = false;
+    } else {
+        m_progress->setValue(success ? 100 : 0);
+        m_progress->setFormat(success ? QStringLiteral("已完成") : QStringLiteral("未完成"));
+    }
     m_status->setText(summary);
     appendLog(summary);
     updateActions();

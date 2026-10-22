@@ -88,6 +88,7 @@ private:
     VisualFlash::TableSnapshot m_snapshot;
     QString m_readbackDirectory;
     bool m_autoReadDone = false;
+    bool m_tableRead = false;
     int m_autoReadAttempts = 0;
 };
 

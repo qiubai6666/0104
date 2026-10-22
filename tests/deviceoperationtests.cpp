@@ -28,6 +28,7 @@
 #include "xiaomiflashwindow.h"
 #include "visualflashwindow.h"
 #include "visualflashservice.h"
+#include "partitiontablemodel.h"
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
 #include "deviceoperationlease.h"
@@ -485,6 +486,7 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
 }
 void DeviceOperationTests::visualFlashMenuAndSingleWindow()
 {
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     RepairWindow repair;
     QCOMPARE(repair.buttons.size(), 8);
     QCOMPARE(repair.buttons[RepairWindow::VisualFlash]->text(), QString("可视刷写"));
@@ -506,6 +508,13 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
              qPrintable(QStringLiteral("表头宽度 %1 超出视口 %2")
                             .arg(table->horizontalHeader()->length())
                             .arg(table->viewport()->width())));
+
+    // 自动读表走伪 adb 的分区表输出；勾选后模型必须能读回 Checked。
+    QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 2, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
+    const QModelIndex checkIndex = table->model()->index(0, PartitionTableModel::SelectColumn);
+    QVERIFY(table->model()->setData(checkIndex, Qt::Checked, Qt::CheckStateRole));
+    QCOMPARE(table->model()->data(checkIndex, Qt::CheckStateRole).toInt(), int(Qt::Checked));
 
     // operation 是 first 的子对象，必须在其作用域结束后再销毁窗口，
     // 否则 deleteChildren 会重复释放栈上的 QObject。
@@ -1634,11 +1643,21 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (args.value(0) == "shell") {
+        const QString shellCommand = args.join(QLatin1Char(' '));
         // Root 探测必须返回 0，否则 ADB 写入/擦除/回读会在预检阶段终止。
-        if (args.join(QLatin1Char(' ')).contains(QStringLiteral("id -u")))
+        if (shellCommand.contains(QStringLiteral("id -u"))) {
             std::puts("0");
-        else
+        } else if (shellCommand.contains(QStringLiteral("__QF_SLOT__"))) {
+            std::puts("__QF_SLOT__\na\n__QF_PRODUCT__\nmock\n__QF_LOCKED__\n0");
+            std::puts("__QF_LS__\n__QF_ROOT=/dev/block/by-name");
+            std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 abl_a -> /dev/block/sde1");
+            std::puts("lrwxrwxrwx 1 root root 16 1970-01-01 00:00 boot_a -> /dev/block/sde2");
+            std::puts("__QF_PROC__\nmajor minor  #blocks  name");
+            std::puts(" 259        1     1024 sde1");
+            std::puts(" 259        2     2048 sde2");
+        } else {
             std::puts("Success");
+        }
     }
     return 0;
 }
