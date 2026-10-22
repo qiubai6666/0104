@@ -915,21 +915,24 @@ void VisualFlashWindow::backupAllPartitions()
         return;
     }
 
-    QVector<VisualFlash::PartitionEntry> items;
-    QStringList skipped;
-    qint64 total = 0;
+    // 备份范围跟随「仅物理分区」开关（与参考的「网格里有什么就备份什么」一致），
+    // 但不受搜索框影响，避免残留关键字悄悄缩小备份范围。
+    const bool physicalOnly = m_physicalOnly->isChecked();
+    QVector<VisualFlash::PartitionEntry> visible;
+    visible.reserve(m_model->entries().size());
     for (const VisualFlash::PartitionEntry &entry : m_model->entries()) {
-        // 与参考实现一致：userdata 体积大且属于用户数据，不纳入字库备份。
-        if (entry.name.compare(QStringLiteral("userdata"), Qt::CaseInsensitive) == 0) {
-            skipped << entry.name;
-            continue;
-        }
-        items.append(entry);
-        total += entry.bytes;
+        if (physicalOnly && !VisualFlash::physicalPartition(entry)) continue;
+        visible.append(entry);
     }
+    QStringList skipped;
+    const QVector<VisualFlash::PartitionEntry> items = VisualFlash::backupItems(visible, &skipped);
+    qint64 total = 0;
+    for (const VisualFlash::PartitionEntry &entry : items) total += entry.bytes;
     if (items.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法备份字库"),
-                             QStringLiteral("除 userdata 外没有可备份的分区。"));
+                             QStringLiteral("当前范围（%1）内除 userdata 外没有可备份的分区。")
+                                 .arg(physicalOnly ? QStringLiteral("仅物理分区")
+                                                   : QStringLiteral("全部")));
         return;
     }
 
@@ -956,12 +959,14 @@ void VisualFlashWindow::backupAllPartitions()
     auto *layout = new QVBoxLayout(&dialog);
     auto *text = new QLabel(
         QStringLiteral("将备份 %1 个分区（共 %2）到：\n%3\n\n"
-                       "· 已跳过 userdata\n"
+                       "· 范围：%4（共 %5 个分区，已跳过 userdata）\n"
                        "· super 等大分区耗时较长，请确保电脑剩余空间足够\n"
                        "· 备份期间请保持数据线连接")
             .arg(items.size())
             .arg(total > 0 ? VisualFlash::formatBytes(total) : QStringLiteral("大小未知"))
-            .arg(QDir::toNativeSeparators(directory)),
+            .arg(QDir::toNativeSeparators(directory))
+            .arg(physicalOnly ? QStringLiteral("仅物理分区") : QStringLiteral("全部"))
+            .arg(visible.size()),
         &dialog);
     text->setWordWrap(true);
     layout->addWidget(text);
@@ -998,6 +1003,9 @@ void VisualFlashWindow::backupAllPartitions()
     }
     m_backupDirectory = directory;
     appendLog(QStringLiteral("备份字库目录：%1").arg(QDir::toNativeSeparators(directory)));
+    appendLog(QStringLiteral("备份范围：%1，共 %2 个分区")
+                  .arg(physicalOnly ? QStringLiteral("仅物理分区") : QStringLiteral("全部"))
+                  .arg(items.size()));
     if (!skipped.isEmpty())
         appendLog(QStringLiteral("已跳过：%1").arg(skipped.join(QStringLiteral("、"))));
     m_progress->setRange(0, 100);

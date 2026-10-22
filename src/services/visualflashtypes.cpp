@@ -85,6 +85,34 @@ void applyProtection(PartitionEntry *entry) {
     entry->slot = slotOf(entry->name);
 }
 
+bool wholeDiskNode(const QString &name)
+{
+  static const QRegularExpression pattern(
+      QStringLiteral("^(sd[a-z]+|mmcblk\\d+|nvme\\d+n\\d+|vd[a-z]+|loop\\d+)$"),
+      QRegularExpression::CaseInsensitiveOption);
+  return pattern.match(name).hasMatch();
+}
+
+bool physicalPartition(const PartitionEntry &entry)
+{
+  return !entry.logical && !wholeDiskNode(entry.name);
+}
+
+QVector<PartitionEntry> backupItems(const QVector<PartitionEntry> &visible,
+                                    QStringList *skipped)
+{
+  QVector<PartitionEntry> result;
+  result.reserve(visible.size());
+  for (const PartitionEntry &entry : visible) {
+    if (entry.name.compare(QStringLiteral("userdata"), Qt::CaseInsensitive) == 0) {
+      if (skipped) skipped->append(entry.name);
+      continue;
+    }
+    result.append(entry);
+  }
+  return result;
+}
+
 QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions) {
   if (items.isEmpty()) return QStringLiteral("请先勾选要操作的分区。");
   QStringList hard, soft, invalid;

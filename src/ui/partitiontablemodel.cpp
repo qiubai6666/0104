@@ -4,7 +4,6 @@
 #include <QColor>
 #include <QFileInfo>
 #include <QFont>
-#include <QRegularExpression>
 
 namespace {
 
@@ -113,6 +112,8 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         return QVariant();
     case LogicalRole:
         return entry.logical;
+    case PhysicalRole:
+        return VisualFlash::physicalPartition(entry);
     case Qt::UserRole:
         if (index.column() == SizeColumn) return entry.bytes;
         if (index.column() == StatusColumn) return int(entry.status);
@@ -327,10 +328,7 @@ bool PartitionFilterProxy::filterAcceptsRow(int sourceRow, const QModelIndex &so
     if (m_physicalOnly) {
         const QModelIndex nameIndex =
             model->index(sourceRow, PartitionTableModel::NameColumn, sourceParent);
-        if (nameIndex.data(PartitionTableModel::LogicalRole).toBool()) return false;
-        static const QRegularExpression wholeDisk(
-            QStringLiteral("^(sd[a-z]+|mmcblk\\d+|nvme\\d+n\\d+|vd[a-z]+|loop\\d+)$"));
-        if (wholeDisk.match(nameIndex.data(Qt::DisplayRole).toString()).hasMatch()) return false;
+        if (!nameIndex.data(PartitionTableModel::PhysicalRole).toBool()) return false;
     }
     if (m_search.isEmpty()) return true;
     for (int column : {int(PartitionTableModel::NameColumn),

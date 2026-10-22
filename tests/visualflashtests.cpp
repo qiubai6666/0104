@@ -22,6 +22,7 @@ private slots:
     void rejectsIncompleteAdbOutput();
     void parsesFastbootProgressLines();
     void computesWeightedPercent();
+    void physicalAndBackupScope();
     void modelTracksSelectionAndStatus();
     void proxyFiltersByNameAndImage();
 };
@@ -283,6 +284,36 @@ void VisualFlashTests::computesWeightedPercent()
     QCOMPARE(VisualFlash::weightedPercent(100, 100, 100, 1.0), 99);  // 只在成功后由界面置 100
     QCOMPARE(VisualFlash::weightedPercent(50, 100, 100, 0.0), 50);
     QCOMPARE(VisualFlash::weightedPercent(0, 0, 0, 0.5), -1);
+}
+
+void VisualFlashTests::physicalAndBackupScope()
+{
+    VisualFlash::PartitionEntry boot;
+    boot.name = QStringLiteral("boot_a");
+    QVERIFY(VisualFlash::physicalPartition(boot));
+
+    VisualFlash::PartitionEntry logical;
+    logical.name = QStringLiteral("system");
+    logical.logical = true;
+    QVERIFY(!VisualFlash::physicalPartition(logical));
+
+    VisualFlash::PartitionEntry disk;
+    disk.name = QStringLiteral("sda");
+    QVERIFY(!VisualFlash::physicalPartition(disk));
+    QVERIFY(VisualFlash::wholeDiskNode(QStringLiteral("mmcblk0")));
+    QVERIFY(!VisualFlash::wholeDiskNode(QStringLiteral("mmcblk0p1")));
+    QVERIFY(VisualFlash::wholeDiskNode(QStringLiteral("nvme0n1")));
+    QVERIFY(!VisualFlash::wholeDiskNode(QStringLiteral("nvme0n1p1")));
+
+    // backupItems 只负责剔除 userdata，物理过滤由调用方先做。
+    VisualFlash::PartitionEntry userdata;
+    userdata.name = QStringLiteral("UserData");
+    QStringList skipped;
+    const QVector<VisualFlash::PartitionEntry> items =
+        VisualFlash::backupItems({boot, logical, disk, userdata}, &skipped);
+    QCOMPARE(items.size(), 3);
+    QCOMPARE(skipped, QStringList{QStringLiteral("UserData")});
+    QCOMPARE(items.first().name, QStringLiteral("boot_a"));
 }
 
 void VisualFlashTests::modelTracksSelectionAndStatus()

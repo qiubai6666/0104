@@ -25,6 +25,7 @@ public:
 
     enum Role {
         LogicalRole = Qt::UserRole + 1,
+        PhysicalRole,
     };
 
     explicit PartitionTableModel(QObject *parent = nullptr);
