@@ -27,6 +27,7 @@
 #include "ougaflashwindow.h"
 #include "xiaomiflashwindow.h"
 #include "visualflashwindow.h"
+#include "visualflashservice.h"
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
 #include "deviceoperationlease.h"
@@ -108,6 +109,7 @@ private slots:
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
     void visualFlashMenuAndSingleWindow();
+    void visualFlashReadbackRunsAndFinishes();
     void openListMenuAndSingleWindow();
     void openListApplicationExit_data();
     void openListApplicationExit();
@@ -509,6 +511,41 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     QVERIFY(first->close());
     repair.visualWindow = nullptr;
     delete first;
+}
+
+void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    DeviceManager *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("boot_a");
+    entry.bytes = 16;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/boot_a");
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Readback;
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+    request.outputDirectory = output.path();
+    request.extension = QStringLiteral(".img");
+
+    QString error;
+    // 修复前的索引从 -1 开始，会在这里越界崩溃。
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() == 1, 5000);
+    QVERIFY(finished.first().value(0).toBool());
+
+    QFile image(output.filePath(QStringLiteral("boot_a.img")));
+    QVERIFY(image.open(QIODevice::ReadOnly));
+    QCOMPARE(image.size(), qint64(16));
 }
 
 void DeviceOperationTests::openListMenuAndSingleWindow()
@@ -1579,7 +1616,21 @@ int helperMain(QCoreApplication &application)
         std::fprintf(stderr, "product: mock\ncurrent-slot: a\nunlocked: yes\n");
         return 0;
     }
-    if (args.value(0) == "shell") std::puts("Success");
+    if (base == "adb" && args.value(0) == "exec-out") {
+        // 分区回读替身：固定 16 字节裸数据，不带换行，避免文本模式转换。
+        const char payload[16] = {'V', 'I', 'S', 'U', 'A', 'L', 'F', 'L',
+                                  'A', 'S', 'H', '0', '0', '0', '1', '!'};
+        std::fwrite(payload, 1, sizeof(payload), stdout);
+        std::fflush(stdout);
+        return 0;
+    }
+    if (args.value(0) == "shell") {
+        // Root 探测必须返回 0，否则 ADB 写入/擦除/回读会在预检阶段终止。
+        if (args.join(QLatin1Char(' ')).contains(QStringLiteral("id -u")))
+            std::puts("0");
+        else
+            std::puts("Success");
+    }
     return 0;
 }
 

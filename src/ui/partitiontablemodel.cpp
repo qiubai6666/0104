@@ -63,8 +63,9 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         case TypeColumn:   return typeText(entry);
         case SlotColumn:   return entry.slot.isEmpty() ? QStringLiteral("-") : entry.slot;
         case ImageColumn:
-            return entry.imagePath.isEmpty() ? QString()
-                                             : QFileInfo(entry.imagePath).fileName();
+            return entry.imagePath.isEmpty()
+                       ? QStringLiteral("双击选择镜像")
+                       : QFileInfo(entry.imagePath).fileName();
         case StatusColumn: return VisualFlash::rowStatusText(entry.status);
         default: break;
         }

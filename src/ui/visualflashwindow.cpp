@@ -398,9 +398,9 @@ void VisualFlashWindow::setupUi()
         updateActions();
     });
     connect(m_table, &QTableView::doubleClicked, this, [this](const QModelIndex &index) {
-        if (index.column() != PartitionTableModel::ImageColumn || m_service->isBusy()) return;
-        const QModelIndex source = m_proxy->mapToSource(index);
-        pickImage(source.row());
+        if (m_service->isBusy() || !index.isValid()) return;
+        // 双击行内任意单元格都进入镜像选择，避免用户只盯着「本地镜像」列。
+        pickImage(m_proxy->mapToSource(index).row());
     });
     connect(m_write, &QPushButton::clicked, this, &VisualFlashWindow::writeSelected);
     connect(m_erase, &QPushButton::clicked, this, &VisualFlashWindow::eraseSelected);
@@ -472,13 +472,16 @@ void VisualFlashWindow::updateActions()
     m_selectAll->setEnabled(!busy && m_model->rowCount() > 0);
     m_clearSelection->setEnabled(!busy && m_model->selectedCount() > 0);
 
-    m_write->setEnabled(!busy && allBound && reason.isEmpty());
-    m_erase->setEnabled(!busy && hasSelection && reason.isEmpty());
-    m_readback->setEnabled(!busy && hasSelection && adb);
+    // 只要勾选了分区就允许点击：缺少镜像、保护分区、模式不支持等原因
+    // 都由点击后的对话框说明，避免按钮灰掉后"点了没反应"。
+    m_write->setEnabled(!busy && hasSelection);
+    m_erase->setEnabled(!busy && hasSelection);
+    m_readback->setEnabled(!busy && hasSelection);
     m_stop->setEnabled(busy);
 
     m_write->setToolTip(!hasSelection ? QStringLiteral("请先勾选要写入的分区。")
-                        : !allBound   ? QStringLiteral("请为每个已选分区选择本地镜像（双击「本地镜像」列）。")
+                        : !allBound ? QStringLiteral("%1 个已选分区还没有镜像，点击后可直接选择。")
+                                          .arg(m_model->selectedCount() - m_model->boundCount())
                         : !reason.isEmpty() ? reason
                                             : QStringLiteral("把已绑定镜像写入所选分区。"));
     m_erase->setToolTip(!hasSelection ? QStringLiteral("请先勾选要擦除的分区。")
@@ -606,7 +609,13 @@ bool VisualFlashWindow::confirmWrite(const QVector<VisualFlash::PartitionEntry> 
 
     auto *agree = new QCheckBox(
         QStringLiteral("我已核对分区名称与镜像来源，并已备份重要数据"), &dialog);
+    agree->setFocus();
     layout->addWidget(agree);
+    auto *hint = new QLabel(QStringLiteral("勾选上面的确认项后，「开始写入」才可用"), &dialog);
+    hint->setStyleSheet(QStringLiteral("color:#94A3B8; font-size:11px;"));
+    layout->addWidget(hint);
+    connect(agree, &QCheckBox::toggled, hint,
+            [hint](bool checked) { hint->setVisible(!checked); });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始写入"));
@@ -634,7 +643,13 @@ bool VisualFlashWindow::confirmErase(const QVector<VisualFlash::PartitionEntry> 
     text->setWordWrap(true);
     layout->addWidget(text);
     auto *agree = new QCheckBox(QStringLiteral("我确认要擦除上述分区"), &dialog);
+    agree->setFocus();
     layout->addWidget(agree);
+    auto *hint = new QLabel(QStringLiteral("勾选上面的确认项后，「开始擦除」才可用"), &dialog);
+    hint->setStyleSheet(QStringLiteral("color:#94A3B8; font-size:11px;"));
+    layout->addWidget(hint);
+    connect(agree, &QCheckBox::toggled, hint,
+            [hint](bool checked) { hint->setVisible(!checked); });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          &dialog);
     buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始擦除"));
@@ -677,19 +692,55 @@ bool VisualFlashWindow::chooseReadbackFormat(QString *extension)
 void VisualFlashWindow::writeSelected()
 {
     if (m_service->isBusy()) return;
-    const auto items = selectedItems();
+    if (m_model->rowCount() == 0) {
+        QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
+                                 QStringLiteral("请先点击「读取分区表」，再勾选要写入的分区。"));
+        return;
+    }
+    QVector<VisualFlash::PartitionEntry> items = selectedItems();
+    if (items.isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("未选择分区"),
+                                 QStringLiteral("请先勾选要写入的分区（表格第一列的复选框）。"));
+        return;
+    }
     const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法写入"), reason);
         return;
     }
-    for (const auto &item : items) {
-        if (item.imagePath.isEmpty()) {
-            QMessageBox::warning(this, QStringLiteral("缺少镜像"),
-                                 QStringLiteral("分区 %1 尚未选择镜像。").arg(item.name));
+
+    QStringList missing;
+    for (const auto &item : items)
+        if (item.imagePath.isEmpty()) missing << item.name;
+    if (!missing.isEmpty()) {
+        const QString preview = missing.mid(0, 10).join(QStringLiteral("、")) +
+                                (missing.size() > 10 ? QStringLiteral(" 等") : QString());
+        const auto reply = QMessageBox::question(
+            this, QStringLiteral("尚未选择镜像"),
+            QStringLiteral("%1 个已选分区还没有本地镜像：\n%2\n\n现在逐个选择吗？")
+                .arg(missing.size())
+                .arg(preview),
+            QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
+        if (reply != QMessageBox::Yes) return;
+        for (const QString &name : missing) {
+            const int row = m_model->rowOf(name);
+            if (row < 0) continue;
+            pickImage(row);
+            if (m_model->entryAt(row).imagePath.isEmpty()) break;  // 用户取消，停止继续追问
+        }
+        items = selectedItems();
+        QStringList still;
+        for (const auto &item : items)
+            if (item.imagePath.isEmpty()) still << item.name;
+        if (!still.isEmpty()) {
+            QMessageBox::warning(
+                this, QStringLiteral("仍缺少镜像"),
+                QStringLiteral("以下分区还没有镜像，已取消写入：\n%1")
+                    .arg(still.join(QStringLiteral("、"))));
             return;
         }
     }
+
     if (!confirmWrite(items)) return;
 
     VisualFlash::Request request;

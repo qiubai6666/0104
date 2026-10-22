@@ -266,6 +266,9 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
     if (!begin(task, serial, mode, error)) return false;
 
     m_jobs = jobs;
+    // resetState() 用 -1 表示"没有当前作业"，进入执行前必须显式归零，
+    // 否则 startNextItem() 会按 -1 取作业并越界。
+    m_index = 0;
     m_totalBytes = total;
     m_outputDirectory = request.outputDirectory;
     m_extension = request.extension.isEmpty() ? QStringLiteral(".img") : request.extension;
@@ -351,7 +354,7 @@ void VisualFlashService::startNextItem()
         finish(false, summaryText(false));
         return;
     }
-    if (m_index >= m_jobs.size()) {
+    if (m_index < 0 || m_index >= m_jobs.size()) {
         const bool success = m_failCount == 0;
         finish(success, summaryText(success));
         return;
