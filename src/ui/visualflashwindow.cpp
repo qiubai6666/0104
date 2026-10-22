@@ -1,6 +1,7 @@
 #include "visualflashwindow.h"
 
 #include "devicemanager.h"
+#include "elidedlabel.h"
 #include "partitiontablemodel.h"
 #include "visualflashservice.h"
 
@@ -183,7 +184,7 @@ void VisualFlashWindow::setupUi()
     cardLayout->setContentsMargins(14, 10, 14, 10);
     cardLayout->setSpacing(10);
     m_modeBadge = new QLabel(QStringLiteral("未连接"), card);
-    m_deviceName = new QLabel(card);
+    m_deviceName = new ElidedLabel(card);
     m_deviceName->setStyleSheet(QStringLiteral("font-size:13px; font-weight:600; color:#263142;"));
     m_slotLabel = new QLabel(card);
     m_unlockLabel = new QLabel(card);
@@ -207,7 +208,7 @@ void VisualFlashWindow::setupUi()
     m_search->setPlaceholderText(QStringLiteral("搜索分区名称或镜像"));
     m_search->setClearButtonEnabled(true);
     m_search->setMinimumWidth(150);
-    m_summary = new QLabel(this);
+    m_summary = new ElidedLabel(this);
     m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
     m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
     m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
@@ -218,8 +219,7 @@ void VisualFlashWindow::setupUi()
     m_clearSelection = new QPushButton(QStringLiteral("清空选择"), this);
     m_clearSelection->setObjectName(QStringLiteral("VisualFlashClearSelectionButton"));
     toolRow->addWidget(m_search);
-    toolRow->addWidget(m_summary);
-    toolRow->addStretch(1);
+    toolRow->addWidget(m_summary, 1);
     toolRow->addWidget(m_protect);
     toolRow->addWidget(m_selectAll);
     toolRow->addWidget(m_clearSelection);
@@ -236,32 +236,41 @@ void VisualFlashWindow::setupUi()
     m_table->setAlternatingRowColors(true);
     m_table->setSortingEnabled(true);
     m_table->setShowGrid(false);
+    m_table->setWordWrap(false);
     m_table->verticalHeader()->setVisible(false);
     m_table->verticalHeader()->setDefaultSectionSize(28);
     m_table->horizontalHeader()->setHighlightSections(false);
+    // 表头固定高度并允许尾部省略，列宽不足时显示「本地镜…」而不是半个字。
+    m_table->horizontalHeader()->setFixedHeight(32);
+    m_table->horizontalHeader()->setMinimumSectionSize(36);
+    m_table->horizontalHeader()->setTextElideMode(Qt::ElideRight);
+    // 排序仍可点击表头触发，但不画排序箭头：默认样式会把箭头挤到表头边框外。
+    m_table->horizontalHeader()->setSortIndicatorShown(false);
+    // 固定列合计约 392px，剩余宽度留给「本地镜像」，避免把最后两列挤出视口。
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SelectColumn,
                                                       QHeaderView::Fixed);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SelectColumn, 46);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SelectColumn, 40);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::NameColumn,
                                                       QHeaderView::Interactive);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::NameColumn, 132);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::NameColumn, 116);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SizeColumn,
                                                       QHeaderView::Fixed);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SizeColumn, 88);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SizeColumn, 80);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::TypeColumn,
                                                       QHeaderView::Fixed);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::TypeColumn, 58);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::TypeColumn, 54);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::SlotColumn,
                                                       QHeaderView::Fixed);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SlotColumn, 46);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::SlotColumn, 42);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::ImageColumn,
                                                       QHeaderView::Stretch);
     m_table->horizontalHeader()->setSectionResizeMode(PartitionTableModel::StatusColumn,
                                                       QHeaderView::Fixed);
-    m_table->horizontalHeader()->resizeSection(PartitionTableModel::StatusColumn, 78);
+    m_table->horizontalHeader()->resizeSection(PartitionTableModel::StatusColumn, 64);
     m_table->sortByColumn(PartitionTableModel::NameColumn, Qt::AscendingOrder);
 
     auto *logPanel = new QWidget(splitter);
+    logPanel->setMinimumWidth(200);
     auto *logLayout = new QVBoxLayout(logPanel);
     logLayout->setContentsMargins(0, 0, 0, 0);
     logLayout->setSpacing(4);
@@ -281,7 +290,7 @@ void VisualFlashWindow::setupUi()
     splitter->addWidget(logPanel);
     splitter->setStretchFactor(0, 3);
     splitter->setStretchFactor(1, 2);
-    splitter->setSizes({460, 300});
+    splitter->setSizes({540, 240});
     root->addWidget(splitter, 1);
 
     m_warning = new QLabel(this);
@@ -301,6 +310,7 @@ void VisualFlashWindow::setupUi()
     m_progress->setValue(0);
     m_progress->setFormat(QStringLiteral("准备就绪"));
     m_progressInfo = new QLabel(QStringLiteral("Time:0s"), this);
+    m_progressInfo->setMinimumWidth(120);
     m_progressInfo->setStyleSheet(QStringLiteral("color:#647585;"));
     progressRow->addWidget(m_progress, 1);
     progressRow->addWidget(m_progressInfo);
@@ -318,15 +328,15 @@ void VisualFlashWindow::setupUi()
     m_readback->setObjectName(QStringLiteral("VisualFlashReadbackButton"));
     m_stop = new QPushButton(QStringLiteral("停止"), this);
     m_stop->setObjectName(QStringLiteral("VisualFlashStopButton"));
-    m_status = new QLabel(this);
+    m_status = new ElidedLabel(this);
     m_status->setObjectName(QStringLiteral("VisualFlashStatusLabel"));
     m_status->setStyleSheet(QStringLiteral("color:#526579;"));
+    m_status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     actionRow->addWidget(m_write);
     actionRow->addWidget(m_erase);
     actionRow->addWidget(m_readback);
     actionRow->addWidget(m_stop);
-    actionRow->addStretch(1);
-    actionRow->addWidget(m_status);
+    actionRow->addWidget(m_status, 1);
     root->addLayout(actionRow);
 
     setStyleSheet(QStringLiteral(R"(
@@ -340,7 +350,7 @@ void VisualFlashWindow::setupUi()
             selection-color:#22364a; }
         QHeaderView::section {
             background:#F5F7FA; border:none; border-bottom:1px solid #E2E6ED;
-            padding:6px 4px; color:#647585; font-size:11px; }
+            padding:2px 6px; color:#647585; font-size:11px; }
         QPushButton {
             border:1px solid #CBD7E2; border-radius:8px; padding:6px 14px;
             background:white; color:#526579; }
@@ -431,6 +441,7 @@ void VisualFlashWindow::updateDeviceCard()
     else
         m_deviceName->setText(serial.isEmpty() ? name
                                                : QStringLiteral("%1 · %2").arg(name, serial));
+    m_deviceName->setToolTip(m_deviceName->text());
     m_slotLabel->setText(QStringLiteral("槽位 %1")
                              .arg(m_snapshot.currentSlot.isEmpty()
                                       ? QStringLiteral("-")

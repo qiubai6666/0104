@@ -38,6 +38,8 @@
 #include <QDropEvent>
 #include <QNetworkProxy>
 #include <QPushButton>
+#include <QHeaderView>
+#include <QTableView>
 
 namespace {
 QString fixturePath;
@@ -497,6 +499,13 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
 
     repair.buttons[RepairWindow::VisualFlash]->click();
     QCOMPARE(repair.visualWindow, first);
+    // 表头必须完整落在视口内：固定列 + 拉伸列不能把「本地镜像 / 状态」挤出可见区域。
+    auto *table = first->findChild<QTableView *>(QStringLiteral("VisualFlashPartitionTable"));
+    QVERIFY(table);
+    QVERIFY2(table->horizontalHeader()->length() <= table->viewport()->width() + 1,
+             qPrintable(QStringLiteral("表头宽度 %1 超出视口 %2")
+                            .arg(table->horizontalHeader()->length())
+                            .arg(table->viewport()->width())));
 
     // operation 是 first 的子对象，必须在其作用域结束后再销毁窗口，
     // 否则 deleteChildren 会重复释放栈上的 QObject。
