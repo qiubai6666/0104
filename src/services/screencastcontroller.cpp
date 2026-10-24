@@ -16,7 +16,9 @@ ScreenCastController::ScreenCastController(QObject *parent) : QObject(parent)
     m_startTimer.setInterval(10000);
     connect(&m_startTimer, &QTimer::timeout, this, [this] {
         if (m_state == Starting) {
-            m_stopStatus = QStringLiteral("投屏启动超时，将自动重试；再次点击取消自动投屏");
+            if (m_wireless) emit wirelessStartFailed(QStringLiteral("投屏启动超时"));
+            m_stopStatus = m_wireless ? QString() :
+                QStringLiteral("投屏启动超时，将自动重试；再次点击取消自动投屏");
             stopCurrentProcess();
         }
     });
@@ -76,7 +78,40 @@ void ScreenCastController::tryStart()
     }
     if (manager->currentMode() != DeviceManager::ADB || manager->deviceSerial().isEmpty()) return;
 
+    m_wireless = false;
     m_serial = manager->deviceSerial();
+    startScrcpyProcess();
+}
+
+bool ScreenCastController::startWireless(const QString &serial, QString *error)
+{
+    if (m_state != Idle) {
+        if (error) *error = QStringLiteral("请先停止当前投屏");
+        return false;
+    }
+    const QString target = serial.trimmed();
+    if (target.isEmpty()) {
+        if (error) *error = QStringLiteral("无线调试地址为空");
+        return false;
+    }
+    m_autoCastEnabled = false;
+    m_retryTimer.stop();
+    m_startTimer.stop();
+    m_stopStatus.clear();
+    m_wireless = true;
+    m_serial = target;
+    if (!startScrcpyProcess()) {
+        m_wireless = false;
+        m_serial.clear();
+        if (error) *error = QStringLiteral("无法启动投屏进程");
+        return false;
+    }
+    return true;
+}
+
+bool ScreenCastController::startScrcpyProcess()
+{
+    if (m_process) return false;
     QProcess *process = ProcessManager::createProcess(this);
     m_process = process;
     process->setProperty("orangeNonBlockingTool", true);
@@ -88,26 +123,40 @@ void ScreenCastController::tryStart()
         if (process != m_process) return;
         if (m_state == Stopping) { process->kill(); return; }
         m_startTimer.stop();
-        setState(Streaming, QStringLiteral("正在投屏；断开后自动重连，再次点击取消自动投屏"));
+        setState(Streaming, m_wireless
+                 ? QStringLiteral("无线投屏中；重新打开无线投屏页可管理会话")
+                 : QStringLiteral("正在投屏；断开后自动重连，再次点击取消自动投屏"));
         emit sessionWindowAppeared(process->processId());
     });
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            finish(process, m_state == Stopping ? QStringLiteral("点击开始投屏") :
-                   QStringLiteral("无法启动投屏，将自动重试；请检查 scrcpy 文件，再次点击取消自动投屏"));
+        if (error != QProcess::FailedToStart) return;
+        if (m_wireless) {
+            emit wirelessStartFailed(QStringLiteral("无法启动投屏，请检查 scrcpy 文件"));
+            finish(process, QStringLiteral("无线投屏启动失败"));
+            return;
+        }
+        finish(process, m_state == Stopping ? QStringLiteral("点击开始投屏") :
+               QStringLiteral("无法启动投屏，将自动重试；请检查 scrcpy 文件，再次点击取消自动投屏"));
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process](int code, QProcess::ExitStatus exit) {
         const bool normalExit = code == 0 && exit == QProcess::NormalExit;
+        if (m_wireless) {
+            finish(process, normalExit ? QStringLiteral("无线投屏已结束") :
+                                        QStringLiteral("无线投屏异常结束"));
+            return;
+        }
         finish(process, normalExit ?
                QStringLiteral("投屏窗口已关闭，正在自动恢复；再次点击取消自动投屏") :
                QStringLiteral("投屏已结束或启动失败，将自动重试；再次点击取消自动投屏"), normalExit);
     });
-    setState(Starting, QStringLiteral("正在启动投屏；再次点击取消自动投屏"));
-    if (m_process != process || m_state != Starting) return;
+    setState(Starting, m_wireless ? QStringLiteral("正在启动无线投屏…") :
+                                  QStringLiteral("正在启动投屏；再次点击取消自动投屏"));
+    if (m_process != process || m_state != Starting) return false;
     m_startTimer.start();
     process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"),
                    {"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial});
+    return true;
 }
 
 void ScreenCastController::finish(QProcess *process, const QString &status, bool normalExit)
@@ -120,6 +169,7 @@ void ScreenCastController::finish(QProcess *process, const QString &status, bool
     disconnect(process, nullptr, this, nullptr);
     m_process = nullptr;
     m_serial.clear();
+    m_wireless = false;
     process->deleteLater();
     const QString finalStatus = m_stopStatus.isEmpty() ? status : m_stopStatus;
     m_stopStatus.clear();
@@ -140,7 +190,7 @@ void ScreenCastController::sendNavigationKey(int keyCode)
 {
     if (m_state != Streaming || m_serial.isEmpty()) return;
     auto *manager = DeviceManager::instance();
-    if (manager->currentMode() != DeviceManager::ADB) return;
+    if (!m_wireless && manager->currentMode() != DeviceManager::ADB) return;
     QProcess *process = ProcessManager::createProcess(this);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     connect(process, &QProcess::readyReadStandardOutput, process, [process] { process->readAllStandardOutput(); });
@@ -170,6 +220,7 @@ void ScreenCastController::stopCurrentProcess()
     m_startTimer.stop();
     if (!m_process) {
         m_serial.clear();
+        m_wireless = false;
         setState(Idle, QStringLiteral("点击开始投屏"));
         return;
     }
@@ -183,6 +234,8 @@ void ScreenCastController::stopCurrentProcess()
 
 void ScreenCastController::checkDevice()
 {
+    // 无线会话绑定 IP:端口串号，不随 DeviceManager 的当前 USB 目标切换而停止。
+    if (m_wireless) return;
     if (m_state == WaitingForDevice) { tryStart(); return; }
     if (m_state != Starting && m_state != Streaming) return;
     auto *manager = DeviceManager::instance();

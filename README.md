@@ -34,6 +34,7 @@
 │   │   ├── passworddialog.cpp/.h
 │   │   ├── deviceinfowindow.cpp/.h
 │   │   ├── devicecheckwindow.cpp/.h
+│   │   ├── wirelesscastwindow.cpp/.h
 │   │   ├── repairwindow.cpp/.h
 │   │   ├── payloadwindow.cpp/.h
 │   │   ├── configwindow.cpp/.h
@@ -68,7 +69,8 @@
 | `src/app/version.h` | 应用名称、版本、默认密码、资源目录名和监控间隔等常量 | 修改配置前先看使用位置；并非每个常量都已被使用 |
 | `src/ui/menuwidget.cpp/.h` | 屏幕右侧主菜单；开关各功能窗口；提取 IMG；退出清理 | `setupUI()`、`onButtonClicked()`、`extractImg()`、`cleanupAndExit()` |
 | `src/ui/passworddialog.cpp/.h` | 启动密码框、错误提示、三次错误后的延迟退出 | `onOkClicked()`；界面构建在 `setupUI()` |
-| `src/services/screencastcontroller.cpp/.h` | 主菜单投屏按钮的等待、启动、停止和异常恢复；绑定设备序列号启动 scrcpy | `toggle()`、`tryStart()`、`stop()`；不再打开旧设备信息投屏窗口 |
+| `src/services/screencastcontroller.cpp/.h` | 主菜单投屏按钮的等待、启动、停止和异常恢复；USB 自动投屏与无线串号投屏共用同一个 scrcpy 会话 | `toggle()`、`tryStart()`、`startWireless()`、`stop()`；不再打开旧设备信息投屏窗口 |
+| `src/ui/wirelesscastwindow.cpp/.h` | 无线投屏页：mDNS 自动发现、IP:端口直连、首次配对、错误与自动恢复；连接成功后复用 `ScreenCastController` 启动 scrcpy | `startConnect()`、`startPair()`、`handleCastStateChanged()` |
 | `src/ui/devicecheckwindow.cpp/.h` | 显示 ADB/Fastboot 状态；重启/切换模式；打开命令行；刷写 boot/init_boot | `flashPartition()` → `waitForFastbootMode()` → `performFlash()` |
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
@@ -144,7 +146,7 @@ app/main
 - 信息查询绑定当前设备序列号；同一设备的慢查询不会被 1000 ms 轮询打断，每个属性最多等待 5 秒。设备断开、切换或监控暂停后，旧回调失效，完整快照才会更新界面。
 - 槽位仅在 ADB 属性读取成功且为空时显示“无”；查询失败显示“未知”。投屏入口不再查询型号/Android 版本或展示旧信息卡片。
 - `tests/deviceinformationtests.pro` 使用临时目录中的假 ADB/Fastboot，覆盖慢查询、失败、超时、设备替换和信息显示（含旧窗口回归夹具）；不连接真实设备。
-- `tests/screencasttests.pro` 使用假 ADB/scrcpy 验证等待授权、转圈动画、取消等待、投屏启停、启动失败/超时、进程退出、设备替换及设备操作互斥；不连接真实设备。
+- `tests/screencasttests.pro` 使用假 ADB/scrcpy 验证等待授权、转圈动画、取消等待、投屏启停、启动失败/超时、进程退出、设备替换及设备操作互斥；无线用例同时覆盖 mDNS 预填、直连与停止、配对失败/成功、连接失败重试和画面窗口关闭后的自动恢复；不连接真实设备。
 - 刷写分区时暂停监控，完成/失败后恢复，避免 Fastboot 操作冲突。
 - `isDeviceConnected()` 返回**缓存的设备模式**，不主动运行新的检测。主菜单本身持续监控，不需要先打开其他窗口才能使用修复或提取 IMG。
 
@@ -154,6 +156,14 @@ app/main
 - scrcpy 启动后恢复“投屏”文字，悬浮提示说明再次点击停止投屏。
 - 关闭手机画面窗口、设备恢复后自动重启投屏；设备操作锁（例如 OpenList 安装）期间等待，释放后立即重试，并保留低频兜底重试以防释放信号遗漏；不会抢占另一台设备。再次点击按钮可取消自动重连。
 - 仅停止该按钮拥有的 scrcpy 进程，不终止其他工具或共享 ADB Server。旧信息卡片不再作为主程序入口编译；手机画面窗口保留。
+
+### 无线调试投屏
+
+- 投屏卡右侧的「无线」按钮进入无线投屏页；整卡点击仍保持原来的一键 USB 投屏。USB 投屏进行中时该入口只提示先停止，不打开第二个会话。
+- 页面打开时通过 `adb mdns services` 尝试发现无线调试服务，并优先带入当前地址；未发现时使用上次成功连接的 IP/端口。已授权设备只需确认端口后 `adb connect` 并启动 scrcpy。
+- 首次连接或重新授权时使用「配对新设备」：输入手机显示的配对地址和 6 位配对码，执行 `adb pair`；配对只做一次，配对成功后返回直连页。
+- 无线会话同样复用 `ScreenCastController` 和投屏导航条。关闭画面窗口后会尝试自动恢复；「停止投屏」保留无线 ADB 连接，「断开无线连接」额外执行 `adb disconnect`。
+- 主菜单投屏卡在无线会话中显示“投屏中”；再次点击整卡会停止无线会话，无线页同步回到直连状态。
 
 ### 投屏导航条
 
@@ -181,7 +191,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 
 | 菜单 | 实际行为 | 使用前提 |
 | --- | --- | --- |
-| 投屏 | 点击后按钮显示圆圈旋转，等待已授权的 ADB 设备后启动 scrcpy；启动后恢复“投屏”，再次点击停止。等待期间再次点击可取消，不再打开旧设备信息卡片 | USB 调试已开启，设备已授权；未授权/离线/Fastboot 时继续等待 |
+| 投屏 | 点击后按钮显示圆圈旋转，等待已授权的 ADB 设备后启动 scrcpy；启动后恢复“投屏”，再次点击停止。等待期间再次点击可取消。右侧「无线」按钮进入无线投屏页：自动发现或带入 192.168 网段的上次 IP，确认端口后直连；未授权设备用配对码配对一次 | USB 调试已开启，设备已授权；无线模式还需手机开启无线调试并与电脑处于同一局域网 |
 | 秋白工作室 | 打开修复菜单：USB 修复、修复 TMP、安装 APK、安装模块（全部成功后自动重启）、欧加线刷、小米线刷、可视刷写 | 多数操作使用 `su`，依赖 Root 权限及相应管理器 |
 | PAYLOAD | 输入本地 payload.bin/OTA ZIP 路径，或支持 HTTP Range 的 HTTPS OTA 直链，提取到桌面 IMG | 本地路径用 payload-dumper-go.exe；远程直链按需读取、不落盘整包；魅族固件直链自动携带官方 Referer，欧加 OTA CDN 使用中性 UA；其他跳转/整包下载仍拒绝 |
 | 提取IMG | 从手机 `/sdcard/Download/*.img` 中拉取按时间排序的最新一个到桌面 IMG | 已检测到连接设备且目录可读；不是直接读取手机分区 |

@@ -17,8 +17,13 @@ public:
     ~ScreenCastController() override;
     State state() const { return m_state; }
     QString statusText() const { return m_statusText; }
+    bool isWireless() const { return m_wireless; }
+    QString currentSerial() const { return m_serial; }
     void toggle();
     void stop();
+    // 无线投屏：ADB 无线串号（IP:端口）已连接后，直接启动 scrcpy。
+    // 不复用 USB 自动重连，也不要求该串号成为 DeviceManager 的当前目标。
+    bool startWireless(const QString &serial, QString *error = nullptr);
     // 导航条按键：向当前会话设备发送 adb input keyevent；
     // 仅在流式会话中有效，其余状态静默忽略。
     void sendNavigationKey(int keyCode);
@@ -28,6 +33,8 @@ signals:
     // 会话窗口（scrcpy 进程）出现/结束，供投屏导航条跟随显示与隐藏。
     void sessionWindowAppeared(qint64 pid);
     void sessionEnded();
+    // 无线会话启动失败（进程未启动、立即退出或超时），供投屏页显示原因。
+    void wirelessStartFailed(const QString &message);
 
 private:
     friend class ScreenCastTests;
@@ -36,7 +43,9 @@ private:
     void stopCurrentProcess();
     void setState(State state, const QString &status);
     void finish(QProcess *process, const QString &status, bool normalExit = false);
+    bool startScrcpyProcess();
     bool m_autoCastEnabled = false;
+    bool m_wireless = false;
     State m_state = Idle;
     QString m_statusText = QStringLiteral("点击开始投屏");
     QString m_serial;

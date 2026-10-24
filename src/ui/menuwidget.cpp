@@ -13,6 +13,7 @@
 #include "resourceextractor.h"
 #include "devicemanager.h"
 #include "uihelper.h"
+#include "wirelesscastwindow.h"
 #include "version.h"
 
 #include <QApplication>
@@ -518,7 +519,13 @@ void MenuWidget::setupUI()
     headerLayout->addWidget(pageTitle);
     headerLayout->addStretch(1);
     mainLayout->addWidget(header);
-    connect(backButton, &QPushButton::clicked, this, &MenuWidget::showHome);
+    connect(backButton, &QPushButton::clicked, this, [this] {
+        if (wirelessCastWindow && pages->currentWidget() == wirelessCastWindow &&
+            wirelessCastWindow->dismissOverlay()) {
+            return;
+        }
+        showHome();
+    });
 
     pages = new QStackedWidget(this);
     mainLayout->addWidget(pages, 1);
@@ -624,15 +631,45 @@ QWidget *MenuWidget::buildHomePage()
     screenCastPill->setObjectName("statusPill");
     screenCastPill->setProperty("state", "off");
     screenCastPill->setText(QStringLiteral("未投屏"));
+
+    wirelessCastEntry = new QPushButton(castButton);
+    wirelessCastEntry->setObjectName(QStringLiteral("wirelessCastEntry"));
+    wirelessCastEntry->setAccessibleName(QStringLiteral("无线调试投屏"));
+    wirelessCastEntry->setToolTip(QStringLiteral("无线调试投屏"));
+    wirelessCastEntry->setCursor(Qt::PointingHandCursor);
+    wirelessCastEntry->setFixedSize(42, 24);
+    wirelessCastEntry->setIcon(UIHelper::menuIcon(QStringLiteral("wifi"),
+        QColor(dark ? "#8fc0f5" : "#1F63C7"), devicePixelRatioF()));
+    wirelessCastEntry->setIconSize(QSize(10, 10));
+    wirelessCastEntry->setText(QStringLiteral("无线"));
+    wirelessCastEntry->setStyleSheet(dark
+        ? QStringLiteral(
+            "QPushButton { border:1px solid rgba(63,140,242,72); border-radius:7px;"
+            " background:rgba(63,140,242,34); color:#8fc0f5; font-size:8px; font-weight:600; padding:0 3px; }"
+            "QPushButton:hover { background:rgba(63,140,242,58); border-color:rgba(63,140,242,117); }"
+            "QPushButton:pressed { background:rgba(63,140,242,82); }")
+        : QStringLiteral(
+            "QPushButton { border:1px solid rgba(47,128,237,61); border-radius:7px;"
+            " background:rgba(47,128,237,26); color:#1F63C7; font-size:8px; font-weight:600; padding:0 3px; }"
+            "QPushButton:hover { background:rgba(47,128,237,44); border-color:rgba(47,128,237,107); }"
+            "QPushButton:pressed { background:rgba(47,128,237,66); }"));
+    connect(wirelessCastEntry, &QPushButton::clicked, this, &MenuWidget::openWirelessCast);
+
     auto *castTexts = new QVBoxLayout;
     castTexts->setContentsMargins(0, 0, 0, 0);
     castTexts->setSpacing(1);
     castTexts->addWidget(castTitle);
     castTexts->addWidget(screenCastSubtitle);
+    auto *castRight = new QWidget(castButton);
+    auto *castRightLayout = new QHBoxLayout(castRight);
+    castRightLayout->setContentsMargins(0, 0, 0, 0);
+    castRightLayout->setSpacing(5);
+    castRightLayout->addWidget(screenCastPill, 0, Qt::AlignVCenter);
+    castRightLayout->addWidget(wirelessCastEntry, 0, Qt::AlignVCenter);
     castGrid->addWidget(screenCastIconLabel, 0, 0, Qt::AlignVCenter);
     castGrid->addLayout(castTexts, 0, 1, Qt::AlignVCenter);
     castGrid->setColumnStretch(1, 1);
-    castGrid->addWidget(screenCastPill, 0, 2, Qt::AlignVCenter | Qt::AlignRight);
+    castGrid->addWidget(castRight, 0, 2, Qt::AlignVCenter | Qt::AlignRight);
     layout->addWidget(castButton);
     layout->addSpacing(8);
     buttons.append(castButton);
@@ -981,6 +1018,26 @@ ConfigWindow *MenuWidget::ensureConfigWindow()
     return configWindow;
 }
 
+WirelessCastWindow *MenuWidget::ensureWirelessCastWindow()
+{
+    if (!wirelessCastWindow) {
+        wirelessCastWindow = new WirelessCastWindow(pages, screenCastController);
+        pages->addWidget(wirelessCastWindow);
+        pageTitles.insert(wirelessCastWindow, QStringLiteral("无线投屏"));
+    }
+    return wirelessCastWindow;
+}
+
+void MenuWidget::openWirelessCast()
+{
+    if (screenCastController->state() != ScreenCastController::Idle &&
+        !screenCastController->isWireless()) {
+        showDeviceToast(QStringLiteral("请先停止当前投屏"), true);
+        return;
+    }
+    showSubmenu(WirelessCast, ensureWirelessCastWindow());
+}
+
 void MenuWidget::updateMenuSelection()
 {
     const QList<QPair<MenuAction, QWidget *>> windows = {
@@ -1095,6 +1152,9 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
         auto *widget = qobject_cast<QWidget *>(watched);
         if (widget && isVisible() && widget->window() == this &&
             static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+            if (wirelessCastWindow && pages->currentWidget() == wirelessCastWindow &&
+                wirelessCastWindow->dismissOverlay())
+                return true;
             if (deviceCheckWindow && deviceCheckWindow->isVisible() &&
                 deviceCheckWindow->dismissOverlay())
                 return true;
@@ -1547,7 +1607,14 @@ void MenuWidget::onButtonClicked()
 
     switch (static_cast<MenuAction>(index)) {
     case ScreenCast:
+        if (wirelessCastWindow && screenCastController->isWireless() &&
+            screenCastController->state() != ScreenCastController::Idle) {
+            wirelessCastWindow->notifyExternalCastStop();
+        }
         screenCastController->toggle();
+        break;
+    case WirelessCast:
+        openWirelessCast();
         break;
     case RepairTools:
         showSubmenu(RepairTools, ensureRepairWindow());

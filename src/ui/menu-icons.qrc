@@ -33,5 +33,13 @@
     <file alias="terminal.svg">../../assets/menu/terminal.svg</file>
     <file alias="check.svg">../../assets/menu/check.svg</file>
     <file alias="x.svg">../../assets/menu/x.svg</file>
+    <file alias="wifi.svg">../../assets/menu/wifi.svg</file>
+    <file alias="key.svg">../../assets/menu/key.svg</file>
+    <file alias="help-circle.svg">../../assets/menu/help-circle.svg</file>
+    <file alias="info.svg">../../assets/menu/info.svg</file>
+    <file alias="book-open.svg">../../assets/menu/book-open.svg</file>
+    <file alias="alert-triangle.svg">../../assets/menu/alert-triangle.svg</file>
+    <file alias="unplug.svg">../../assets/menu/unplug.svg</file>
+    <file alias="square.svg">../../assets/menu/square.svg</file>
   </qresource>
 </RCC>

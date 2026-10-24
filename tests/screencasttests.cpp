@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include "menuwidget.h"
 #include <QFocusEvent>
+#include <QStackedWidget>
 #include "repairwindow.h"
 #include "payloadwindow.h"
 #include "configwindow.h"
@@ -27,6 +28,7 @@
 #include "devicecheckwindow.h"
 #include "devicepicker.h"
 #include "elidedlabel.h"
+#include "wirelesscastwindow.h"
 #include "screencastcontroller.h"
 #include "screencastnavbar.h"
 #include "devicemanager.h"
@@ -120,6 +122,7 @@ private slots:
         for (const QString name : {"adb", "fastboot", "scrcpy"})
             QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), fixturePath + "/" + name + ".exe"));
         QVERIFY(writeFile(fixturePath + "/devices.txt", ""));
+        QSettings().clear();
         auto *manager = DeviceManager::instance();
         manager->stopMonitoring();
         manager->setDetectedDevice(DeviceManager::None, {});
@@ -1131,7 +1134,177 @@ private slots:
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Streaming);
         QVERIFY(menu.grab().save(output + "/streaming.png"));
     }
+    void wirelessEntryConnectsAndStops() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/mdns.txt",
+            "adb-test-device _adb-tls-connect._tcp. 192.168.1.23:37099\n"));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        QVERIFY(menu.wirelessCastEntry);
+        QCOMPARE(menu.wirelessCastEntry->accessibleName(), QStringLiteral("无线调试投屏"));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-home-entry.png")));
+        QTest::mouseClick(menu.wirelessCastEntry, Qt::LeftButton);
+        QCOMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
+        QVERIFY(menu.wirelessCastWindow);
+        auto *page = menu.wirelessCastWindow;
+        QCOMPARE(menu.pages->currentWidget(), page);
+        QCOMPARE(menu.pageTitle->text(), QStringLiteral("无线投屏"));
+        QCOMPARE(page->size(), QSize(296, 406));
+        QVERIFY(page->m_view == WirelessCastWindow::View::Direct);
+        QTRY_COMPARE_WITH_TIMEOUT(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"), 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(page->m_portEdit->text(), QStringLiteral("37099"), 5000);
+        QVERIFY(page->m_directHelper->text().contains(QStringLiteral("自动发现")));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-direct.png")));
+        page->m_helpEntryButton->click();
+        QVERIFY(page->m_helpOverlay->isVisible());
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-help.png")));
+        page->dismissOverlay();
+        QVERIFY(!page->hasOpenOverlay());
+
+        page->m_connectButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!adbCommands(QStringLiteral("connect")).isEmpty(), 4000);
+        QCOMPARE(adbCommands(QStringLiteral("connect")).first(),
+                 QJsonArray({"adb", "connect", "192.168.1.23:37099"}));
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Streaming, 4000);
+        QVERIFY(menu.screenCastController->isWireless());
+        QVERIFY(page->m_view == WirelessCastWindow::View::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QCOMPARE(scrcpyCommands().first(),
+                 QJsonArray({"scrcpy", "--max-size", "1024", "--video-bit-rate", "4M",
+                             "--serial", "192.168.1.23:37099"}));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-stream.png")));
+
+        page->m_stopButton->click();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Idle, 4000);
+        QVERIFY(page->m_view == WirelessCastWindow::View::Direct);
+        QVERIFY(!page->hasOpenOverlay());
+        QTest::qWait(300);
+        QCOMPARE(adbCommands(QStringLiteral("connect")).size(), 1);
+    }
+    void wirelessEntryBlockedByUsbCast() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/devices.txt", "PHONE_A\tdevice\n"));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, QStringLiteral("PHONE_A"));
+        auto *controller = menu.screenCastController;
+        controller->toggle();
+        QTRY_COMPARE(controller->state(), ScreenCastController::Streaming);
+        QTest::mouseClick(menu.wirelessCastEntry, Qt::LeftButton);
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        QVERIFY(menu.deviceToast->isVisible());
+        QVERIFY(menu.deviceToast->text().contains(QStringLiteral("请先停止当前投屏")));
+        QVERIFY(!menu.wirelessCastWindow);
+        controller->toggle();
+        QTRY_COMPARE(controller->state(), ScreenCastController::Idle);
+    }
+    void wirelessPairingFlow() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/mdns.txt",
+            "adb-test-device _adb-tls-connect._tcp. 192.168.1.23:37099\n"));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        menu.wirelessCastEntry->click();
+        auto *page = menu.wirelessCastWindow;
+        QVERIFY(page);
+        QTRY_COMPARE_WITH_TIMEOUT(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"), 5000);
+
+        page->m_pairEntryButton->click();
+        QVERIFY(page->m_pairOverlay->isVisible());
+        QVERIFY(page->m_pairAddressEdit->text().startsWith(QStringLiteral("192.168.1.23:")));
+        page->m_pairAddressEdit->setText(QStringLiteral("192.168.1.23:37105"));
+        page->m_pairCodeEdit->setText(QStringLiteral("000000"));
+        page->m_pairButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(page->m_pairError->isVisible(), 4000);
+        QVERIFY(page->m_pairError->text().contains(QStringLiteral("配对码")));
+        QVERIFY(page->m_pairOverlay->isVisible());
+
+        page->m_pairCodeEdit->setText(QStringLiteral("482913"));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-pair.png")));
+        page->m_pairButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!page->m_pairOverlay->isVisible(), 4000);
+        QCOMPARE(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"));
+        QTRY_VERIFY_WITH_TIMEOUT(page->m_directHelper->text().contains(QStringLiteral("自动发现")),
+                                 4000);
+        const auto pairCommands = adbCommands(QStringLiteral("pair"));
+        QCOMPARE(pairCommands.size(), 2);
+        QVERIFY(pairCommands.contains(QJsonArray({"adb", "pair", "192.168.1.23:37105", "000000"})));
+        QVERIFY(pairCommands.contains(QJsonArray({"adb", "pair", "192.168.1.23:37105", "482913"})));
+        QVERIFY(menu.screenCastController->state() == ScreenCastController::Idle);
+    }
+    void wirelessConnectFailureRetries() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/mdns.txt",
+            "adb-test-device _adb-tls-connect._tcp. 192.168.1.23:37099\n"));
+        QVERIFY(writeFile(fixturePath + "/connect-fail.txt", "yes"));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        menu.wirelessCastEntry->click();
+        auto *page = menu.wirelessCastWindow;
+        QVERIFY(page);
+        QTRY_COMPARE_WITH_TIMEOUT(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"), 5000);
+        page->m_userEditedAddress = true;
+        page->m_portEdit->setText(QStringLiteral("37099"));
+        page->m_connectButton->click();
+        QTRY_VERIFY_WITH_TIMEOUT(page->m_view == WirelessCastWindow::View::Error, 4000);
+        QVERIFY(page->m_errorTitle->text().contains(QStringLiteral("不可达")));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-error.png")));
+        QVERIFY(QFile::remove(fixturePath + "/connect-fail.txt"));
+        page->m_retryButton->click();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Streaming, 5000);
+        QVERIFY(page->m_view == WirelessCastWindow::View::Streaming);
+        page->m_stopButton->click();
+        QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
+    }
+    void wirelessSessionRecoversWhenWindowCloses() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/mdns.txt",
+            "adb-test-device _adb-tls-connect._tcp. 192.168.1.23:37099\n"));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        menu.wirelessCastEntry->click();
+        auto *page = menu.wirelessCastWindow;
+        QVERIFY(page);
+        QTRY_COMPARE_WITH_TIMEOUT(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"), 5000);
+        page->m_connectButton->click();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Streaming, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 1, 2000);
+        QVERIFY(writeFile(fixturePath + "/close-request.txt", "yes"));
+        QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 2, 7000);
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Streaming, 4000);
+        QVERIFY(page->m_view == WirelessCastWindow::View::Streaming);
+        QCOMPARE(adbCommands(QStringLiteral("connect")).size(), 2);
+        page->m_stopButton->click();
+        QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
+    }
 private:
+    bool saveSnapshot(QWidget *widget, const QString &name) const {
+        const QString dir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+        if (dir.isEmpty()) return true;
+        if (!QDir().mkpath(dir)) return false;
+        QCoreApplication::processEvents();
+        return widget->grab().save(dir + "/" + name);
+    }
     void freeze(MenuWidget &) { DeviceManager::instance()->stopMonitoring(); }
     QList<QJsonArray> scrcpyCommands() const {
         QList<QJsonArray> commands;
@@ -1147,6 +1320,15 @@ private:
             auto array = QJsonDocument::fromJson(readFile(file.absoluteFilePath())).array();
             if (!array.isEmpty() && array.at(0).toString() == "adb" &&
                 array.contains(QStringLiteral("keyevent"))) commands.append(array);
+        }
+        return commands;
+    }
+    QList<QJsonArray> adbCommands(const QString &verb) const {
+        QList<QJsonArray> commands;
+        for (const QFileInfo &file : QDir(fixturePath).entryInfoList({"command-*.json"}, QDir::Files)) {
+            auto array = QJsonDocument::fromJson(readFile(file.absoluteFilePath())).array();
+            if (!array.isEmpty() && array.at(0).toString() == "adb" &&
+                array.contains(verb)) commands.append(array);
         }
         return commands;
     }
@@ -1175,6 +1357,37 @@ int helperMain(QCoreApplication &application) {
             QTimer::singleShot(300, &application, [&application] { application.exit(1); });
         } else if (behavior == "crash") QTimer::singleShot(300, &application, [] { std::abort(); });
         return application.exec();
+    }
+    if (args.value(0) == "mdns" && args.value(1) == "services") {
+        std::fputs("List of discovered mdns services\n", stdout);
+        const QByteArray services = readFile(directory + "/mdns.txt");
+        std::fwrite(services.constData(), 1, services.size(), stdout);
+        return 0;
+    }
+    if (args.value(0) == "pair") {
+        if (args.value(2) == "000000") {
+            std::fputs("Failed: Wrong password\n", stdout);
+            return 1;
+        }
+        std::fputs(qPrintable(QStringLiteral("Successfully paired to %1 [guid=adb-test]\n")
+                                  .arg(args.value(1))), stdout);
+        return 0;
+    }
+    if (args.value(0) == "connect") {
+        const QString address = args.value(1);
+        const bool fail = readFile(directory + "/connect-fail.txt").trimmed() == "yes" ||
+                          address.endsWith(QStringLiteral(":1"));
+        if (fail) {
+            std::fputs(qPrintable(QStringLiteral("failed to connect to '%1': cannot connect\n")
+                                      .arg(address)), stdout);
+            return 1;
+        }
+        std::fputs(qPrintable(QStringLiteral("connected to %1\n").arg(address)), stdout);
+        return 0;
+    }
+    if (args.value(0) == "disconnect") {
+        std::fputs(qPrintable(QStringLiteral("disconnected %1\n").arg(args.value(1))), stdout);
+        return 0;
     }
     if (args.value(0) == "devices") {
         if (base == "fastboot") return 0;

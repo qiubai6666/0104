@@ -21,6 +21,7 @@ class ConfigWindow;
 class FloatingBall;
 class ScreenCastNavBar;
 class OpenListService;
+class WirelessCastWindow;
 
 // 控制中心面板：平时隐藏，由悬浮球（FloatingBall）唤起。
 // 主页提供投屏开关行、设备行与六个功能 tile；四个子窗口以嵌入页方式翻页展示。
@@ -53,7 +54,7 @@ private:
     // 与 setupUI() 中按钮顺序对应，避免在业务代码中直接使用数字索引。
     enum MenuAction {
         ScreenCast, RepairTools, Payload, ExtractImg, DeviceCheck,
-        Configuration, ContactAuthor, Exit, Minimize
+        Configuration, ContactAuthor, Exit, Minimize, WirelessCast
     };
 
     void updateScreenCastButton();
@@ -88,6 +89,8 @@ private:
     PayloadWindow *ensurePayloadWindow();
     DeviceCheckWindow *ensureDeviceCheckWindow();
     ConfigWindow *ensureConfigWindow();
+    WirelessCastWindow *ensureWirelessCastWindow();
+    void openWirelessCast();
 
     QVBoxLayout *mainLayout;
     QStackedWidget *pages = nullptr;
@@ -97,6 +100,7 @@ private:
     QLabel *pageTitle = nullptr;
     ElidedLabel *screenCastSubtitle = nullptr;
     QLabel *screenCastPill = nullptr;
+    QPushButton *wirelessCastEntry = nullptr;
     QLabel *screenCastIconLabel = nullptr;
     QLabel *devicePill = nullptr;
     QPushButton *deviceRowButton = nullptr;
@@ -121,6 +125,7 @@ private:
     PayloadWindow *payloadWindow;
     DeviceCheckWindow *deviceCheckWindow;
     ConfigWindow *configWindow;
+    WirelessCastWindow *wirelessCastWindow = nullptr;
     OpenListService *openListService;
 
     QProcess *imgProcess;
