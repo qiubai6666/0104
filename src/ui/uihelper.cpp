@@ -112,6 +112,19 @@ QIcon UIHelper::menuIcon(const QString &name, const QColor &color, qreal ratio)
     painter.end();
     return QIcon(pixmap);
 }
+
+QFont UIHelper::uiFont(int pixelSize, QFont::Weight weight)
+{
+    QFont font;
+    font.setFamilies(QStringList() << QStringLiteral("Microsoft YaHei UI")
+                                   << QStringLiteral("Microsoft YaHei")
+                                   << QStringLiteral("Segoe UI"));
+    font.setStyleHint(QFont::SansSerif);
+    font.setPixelSize(pixelSize);
+    font.setWeight(weight);
+    return font;
+}
+
 QString UIHelper::textButtonStyle()
 {
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;

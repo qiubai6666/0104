@@ -7,6 +7,7 @@
 #include <QMessageBox>
 #include <QWidget>
 #include <QIcon>
+#include <QFont>
 
 class QPushButton;
 class QVBoxLayout;
@@ -41,6 +42,8 @@ public:
     static QIcon menuIcon(const QString &name, qreal devicePixelRatio = 1.0);
     // 控制中心内的强调色图标：按预览稿使用主题 accent 而非墨色。
     static QIcon menuIcon(const QString &name, const QColor &color, qreal devicePixelRatio = 1.0);
+    // 控制中心内嵌页的统一字体；字号只在此处决定，QSS 不再写 font-family/font-size。
+    static QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal);
     static QString textButtonStyle();
     static QVector<QPushButton *> createDrawerButtons(QWidget *parent, QVBoxLayout *layout,
         const QString &title, const QString &subtitle, const QStringList &texts,

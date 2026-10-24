@@ -12,6 +12,7 @@
 #include <QDir>
 #include <QFontMetrics>
 #include <QPainter>
+#include <QPainterPath>
 #include <QPalette>
 #include <QEvent>
 #include <QFocusEvent>
@@ -65,29 +66,14 @@ QColor withAlpha(const QColor &color, int alpha)
     return result;
 }
 
-QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal)
-{
-    QFont font;
-    font.setFamilies(QStringList() << QStringLiteral("Microsoft YaHei UI")
-                                   << QStringLiteral("Microsoft YaHei")
-                                   << QStringLiteral("Segoe UI"));
-    font.setStyleHint(QFont::SansSerif);
-    font.setPixelSize(pixelSize);
-    font.setWeight(weight);
-    return font;
-}
-
-QFont monoFont(int pixelSize, QFont::Weight weight = QFont::Normal)
-{
-    QFont font;
-    font.setFamilies(QStringList() << QStringLiteral("Consolas")
-                                   << QStringLiteral("Cascadia Mono")
-                                   << QStringLiteral("Courier New"));
-    font.setStyleHint(QFont::Monospace);
-    font.setPixelSize(pixelSize);
-    font.setWeight(weight);
-    return font;
-}
+// 无线投屏页只允许这五档字号，避免再次出现 7/8/10 混排。
+enum : int {
+    kFontCaption = 9,     // 辅助说明、meta、角标、foot
+    kFontBody = 11,       // 正文、字段标签、输入框
+    kFontEmphasis = 12,   // 区块标题、卡片标题、按钮
+    kFontTitle = 13,      // hero 标题、会话名
+    kFontSheet = 14       // 弹层标题
+};
 
 void setTextColor(QWidget *widget, const QColor &color)
 {
@@ -106,7 +92,6 @@ QString primaryButtonStyle()
 {
     return QStringLiteral(
         "QPushButton { border:0; border-radius:10px; color:#ffffff;"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
         " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8bf2,stop:1 #2f80ed); }"
         "QPushButton:hover:enabled { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2f80ed,stop:1 #2872d6); }"
         "QPushButton:pressed:enabled { background:#2465b8; }"
@@ -119,7 +104,6 @@ QString outlineButtonStyle()
     return QStringLiteral(
         "QPushButton { border:1px solid #d7e3ec; border-radius:10px;"
         " background:rgba(255,255,255,148); color:#2c4356;"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
         " padding:0 6px; }"
         "QPushButton:hover:enabled { background:rgba(47,128,237,26); border-color:rgba(47,128,237,97); color:#1f63c7; }"
         "QPushButton:pressed:enabled { background:rgba(47,128,237,44); }"
@@ -130,8 +114,7 @@ QString outlineButtonStyle()
 QString ghostButtonStyle()
 {
     return QStringLiteral(
-        "QPushButton { border:0; background:transparent; color:#647585;"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:11px; font-weight:600; }"
+        "QPushButton { border:0; background:transparent; color:#647585; }"
         "QPushButton:hover { color:#1f63c7; }"
         "QPushButton:disabled { color:#8fa0ae; }");
 }
@@ -149,7 +132,7 @@ QString portEditStyle()
 {
     return QStringLiteral(
         "QLineEdit { background:#f7fafd; border:1px solid #d7e3ec; border-radius:10px;"
-        " padding:0 5px; color:#22364a; font-family:Consolas; font-size:11px; }"
+        " padding:0 5px; color:#22364a; }"
         "QLineEdit:hover { background:#ffffff; border-color:rgba(47,128,237,71); }"
         "QLineEdit:focus { background:#ffffff; border-color:rgba(47,128,237,133); }"
         "QLineEdit[invalid=\"true\"] { border-color:rgba(210,139,34,153); background:rgba(251,243,227,97); }");
@@ -160,7 +143,7 @@ QLabel *makeLabel(QWidget *parent, const QString &text, int pixelSize,
                   const QString &objectName = QString())
 {
     auto *label = new QLabel(text, parent);
-    label->setFont(uiFont(pixelSize, weight));
+    label->setFont(UIHelper::uiFont(pixelSize, weight));
     setTextColor(label, color);
     if (!objectName.isEmpty()) label->setObjectName(objectName);
     return label;
@@ -186,12 +169,12 @@ QLabel *makeIconLabel(QWidget *parent, const QString &iconName, const QColor &co
 QWidget *makeSectionHead(QWidget *parent, const QString &titleText, const QString &noteText)
 {
     auto *head = new QWidget(parent);
-    head->setFixedHeight(16);
+    head->setFixedHeight(18);
     auto *layout = new QHBoxLayout(head);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
-    auto *title = makeLabel(head, titleText, 11, QFont::DemiBold, kInk);
-    auto *note = makeLabel(head, noteText, 8, QFont::Normal, kFaint);
+    auto *title = makeLabel(head, titleText, kFontEmphasis, QFont::DemiBold, kInk);
+    auto *note = makeLabel(head, noteText, kFontCaption, QFont::Normal, kFaint);
     layout->addWidget(title);
     layout->addStretch(1);
     layout->addWidget(note, 0, Qt::AlignRight | Qt::AlignVCenter);
@@ -204,7 +187,7 @@ QPushButton *makePrimaryButton(QWidget *parent, const QString &text, const QStri
     button->setObjectName(objectName);
     button->setFixedHeight(38);
     button->setCursor(Qt::PointingHandCursor);
-    button->setFont(uiFont(12, QFont::DemiBold));
+    button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     button->setStyleSheet(primaryButtonStyle());
     return button;
 }
@@ -215,7 +198,7 @@ QPushButton *makeOutlineButton(QWidget *parent, const QString &text, const QStri
     button->setObjectName(objectName);
     button->setFixedHeight(36);
     button->setCursor(Qt::PointingHandCursor);
-    button->setFont(uiFont(11, QFont::DemiBold));
+    button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     button->setStyleSheet(outlineButtonStyle());
     return button;
 }
@@ -224,9 +207,9 @@ QPushButton *makeGhostButton(QWidget *parent, const QString &text, const QString
 {
     auto *button = new QPushButton(text, parent);
     button->setObjectName(objectName);
-    button->setFixedHeight(20);
+    button->setFixedHeight(22);
     button->setCursor(Qt::PointingHandCursor);
-    button->setFont(uiFont(10, QFont::DemiBold));
+    button->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
     button->setStyleSheet(ghostButtonStyle());
     return button;
 }
@@ -277,10 +260,10 @@ QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     auto *copyLayout = new QVBoxLayout(copy);
     copyLayout->setContentsMargins(0, 0, 0, 0);
     copyLayout->setSpacing(1);
-    auto *title = makeLabel(copy, titleText, 10, QFont::DemiBold, kInk);
-    auto *sub = makeLabel(copy, subText, 8, QFont::Normal, helpCard ? kSub : kSub);
-    title->setFixedHeight(14);
-    sub->setFixedHeight(12);
+    auto *title = makeLabel(copy, titleText, kFontEmphasis, QFont::DemiBold, kInk);
+    auto *sub = makeLabel(copy, subText, kFontCaption, QFont::Normal, kSub);
+    title->setFixedHeight(16);
+    sub->setFixedHeight(13);
     makeTransparent(title);
     makeTransparent(sub);
     copyLayout->addWidget(title);
@@ -300,7 +283,7 @@ class StatusPill final : public QWidget
 public:
     explicit StatusPill(QWidget *parent = nullptr) : QWidget(parent)
     {
-        setFont(uiFont(9, QFont::DemiBold));
+        setFont(UIHelper::uiFont(kFontCaption, QFont::DemiBold));
         setFixedHeight(20);
         setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
         setAttribute(Qt::WA_TransparentForMouseEvents);
@@ -416,7 +399,7 @@ public:
 
         m_edit = new QLineEdit(this);
         m_edit->setFrame(false);
-        m_edit->setFont(monoFont(11));
+        m_edit->setFont(UIHelper::uiFont(kFontBody));
         m_edit->setAttribute(Qt::WA_MacShowFocusRect, false);
         QPalette palette = m_edit->palette();
         palette.setColor(QPalette::PlaceholderText, kFaint);
@@ -431,7 +414,7 @@ public:
             m_action = new QPushButton(actionText, this);
             m_action->setFixedSize(34, 24);
             m_action->setCursor(Qt::PointingHandCursor);
-            m_action->setFont(uiFont(9, QFont::DemiBold));
+            m_action->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
             m_action->setStyleSheet(QStringLiteral(
                 "QPushButton { border:0; border-radius:6px; background:transparent; color:#647585; }"
                 "QPushButton:hover { background:rgba(47,128,237,26); color:#1f63c7; }"
@@ -488,6 +471,32 @@ FieldBox *fieldBoxFor(QLineEdit *edit)
     return edit ? static_cast<FieldBox *>(edit->parentWidget()) : nullptr;
 }
 
+// 面板 / 独立窗口的玻璃半径：嵌入控制中心为 24，独立窗口为 28。
+qreal surfaceRadius(const QWidget *widget)
+{
+    for (const QWidget *w = widget; w; w = w->parentWidget()) {
+        const QVariant value = w->property("surfaceRadius");
+        if (value.isValid() && value.toReal() > 0) return value.toReal();
+    }
+    return 24.0;
+}
+
+// 遮罩顶边贴着 46px 页头下沿，只需跟着面板圆掉底部两角。
+QPainterPath bottomRoundedPath(const QRectF &rect, qreal radius)
+{
+    QPainterPath path;
+    path.moveTo(rect.left(), rect.top());
+    path.lineTo(rect.right(), rect.top());
+    path.lineTo(rect.right(), rect.bottom() - radius);
+    path.arcTo(QRectF(rect.right() - radius * 2, rect.bottom() - radius * 2,
+                      radius * 2, radius * 2), 0, -90);
+    path.lineTo(rect.left() + radius, rect.bottom());
+    path.arcTo(QRectF(rect.left(), rect.bottom() - radius * 2,
+                      radius * 2, radius * 2), 270, -90);
+    path.closeSubpath();
+    return path;
+}
+
 class SheetOverlay final : public QWidget
 {
 public:
@@ -495,7 +504,8 @@ public:
     {
         setAttribute(Qt::WA_NoSystemBackground);
         m_layout = new QVBoxLayout(this);
-        m_layout->setContentsMargins(0, 0, 0, 0);
+        // 内缩 1px，弹层打开时面板 1.5px 玻璃描边与 24px 圆角仍然可见。
+        m_layout->setContentsMargins(1, 0, 1, 1);
         m_layout->setSpacing(0);
         m_layout->addStretch(1);
         hide();
@@ -513,7 +523,10 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), QColor(22, 38, 52, 77));
+        painter.setRenderHint(QPainter::Antialiasing);
+        // 直角遮罩会涂到面板圆角之外，把窗口底部画成方的。
+        const QRectF glass = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
+        painter.fillPath(bottomRoundedPath(glass, surfaceRadius(this)), QColor(22, 38, 52, 77));
     }
 
     void mousePressEvent(QMouseEvent *event) override
@@ -563,7 +576,7 @@ WirelessCastWindow::~WirelessCastWindow()
 
 void WirelessCastWindow::setupUI()
 {
-    setFont(uiFont(12));
+    setFont(UIHelper::uiFont(kFontEmphasis));
     auto *root = new QVBoxLayout(this);
     root->setContentsMargins(14, 7, 14, 10);
     root->setSpacing(0);
@@ -587,11 +600,11 @@ void WirelessCastWindow::setupUI()
     m_toast = new QLabel(this);
     m_toast->setObjectName(QStringLiteral("wirelessToast"));
     m_toast->setAlignment(Qt::AlignCenter);
-    m_toast->setFont(uiFont(10, QFont::DemiBold));
+    m_toast->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
     m_toast->setStyleSheet(QStringLiteral(
         "QLabel#wirelessToast { background:rgba(28,48,64,242); color:#ffffff;"
         " border-radius:10px; padding:0 12px; }"));
-    m_toast->setFixedHeight(28);
+    m_toast->setFixedHeight(30);
     m_toast->hide();
 
     m_toastTimer.setSingleShot(true);
@@ -657,14 +670,14 @@ QWidget *WirelessCastWindow::buildHero()
     auto *copyLayout = new QVBoxLayout(copy);
     copyLayout->setContentsMargins(0, 0, 0, 0);
     copyLayout->setSpacing(1);
-    m_heroTitle = makeLabel(copy, QString(), 13, QFont::DemiBold, kInk,
+    m_heroTitle = makeLabel(copy, QString(), kFontTitle, QFont::DemiBold, kInk,
                             QStringLiteral("wirelessHeroTitle"));
-    m_heroTitle->setFixedHeight(17);
+    m_heroTitle->setFixedHeight(19);
     m_heroSub = new ElidedLabel(copy);
     m_heroSub->setObjectName(QStringLiteral("wirelessHeroSub"));
-    m_heroSub->setFont(uiFont(10));
+    m_heroSub->setFont(UIHelper::uiFont(kFontBody));
     setTextColor(m_heroSub, kSub);
-    m_heroSub->setFixedHeight(13);
+    m_heroSub->setFixedHeight(15);
     copyLayout->addWidget(m_heroTitle);
     copyLayout->addWidget(m_heroSub);
     layout->addWidget(copy, 1);
@@ -677,7 +690,7 @@ QWidget *WirelessCastWindow::buildHero()
     m_hero = hero;
     updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), kAccent,
                    QStringLiteral("无线调试投屏"),
-                   QStringLiteral("IP 已带入 · 确认端口即可连接"),
+                   QStringLiteral("IP 已带入 · 确认端口"),
                    QStringLiteral("待连接"), QStringLiteral("info"));
     return hero;
 }
@@ -699,24 +712,24 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     grid->setColumnMinimumWidth(2, 74);
 
     auto *ipLabels = new QWidget(wrapper);
-    ipLabels->setFixedHeight(14);
+    ipLabels->setFixedHeight(17);
     auto *labelLayout = new QHBoxLayout(ipLabels);
     labelLayout->setContentsMargins(0, 0, 0, 0);
     labelLayout->setSpacing(4);
-    auto *ipLabel = makeLabel(ipLabels, QStringLiteral("手机 IP"), 9, QFont::DemiBold, kSub);
+    auto *ipLabel = makeLabel(ipLabels, QStringLiteral("手机 IP"), kFontBody, QFont::DemiBold, kSub);
     auto *autoTag = new QLabel(QStringLiteral("自动"), ipLabels);
     autoTag->setObjectName(objectPrefix + QStringLiteral("AutoTag"));
-    autoTag->setFont(uiFont(7, QFont::Bold));
-    autoTag->setFixedHeight(12);
+    autoTag->setFont(UIHelper::uiFont(kFontCaption, QFont::DemiBold));
+    autoTag->setFixedHeight(15);
     autoTag->setStyleSheet(QStringLiteral(
-        "QLabel { background:rgba(47,128,237,26); color:#1f63c7; border-radius:4px; padding:0 4px; }"));
+        "QLabel { background:rgba(47,128,237,26); color:#1f63c7; border-radius:5px; padding:0 5px; }"));
     autoTag->setToolTip(QStringLiteral("自动使用无线调试发现或上次连接的地址"));
     labelLayout->addWidget(ipLabel);
     labelLayout->addWidget(autoTag);
     labelLayout->addStretch(1);
     grid->addWidget(ipLabels, 0, 0);
-    auto *portLabel = makeLabel(wrapper, QStringLiteral("端口"), 9, QFont::DemiBold, kSub);
-    portLabel->setFixedHeight(14);
+    auto *portLabel = makeLabel(wrapper, QStringLiteral("端口"), kFontBody, QFont::DemiBold, kSub);
+    portLabel->setFixedHeight(17);
     grid->addWidget(portLabel, 0, 2, Qt::AlignLeft | Qt::AlignVCenter);
 
     auto *ipField = new FieldBox(wrapper, QStringLiteral("wifi"));
@@ -726,7 +739,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     grid->addWidget(ipField, 1, 0);
 
     auto *colon = new QLabel(QStringLiteral(":"), wrapper);
-    colon->setFont(monoFont(12, QFont::DemiBold));
+    colon->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     setTextColor(colon, kFaint);
     colon->setAlignment(Qt::AlignCenter);
     grid->addWidget(colon, 1, 1);
@@ -737,7 +750,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     port->setPlaceholderText(QStringLiteral("端口"));
     port->setFixedHeight(36);
     port->setAlignment(Qt::AlignCenter);
-    port->setFont(monoFont(11));
+    port->setFont(UIHelper::uiFont(kFontEmphasis));
     port->setMaxLength(5);
     port->setValidator(new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("\\d{0,5}")), port));
@@ -750,9 +763,9 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     layout->addLayout(grid);
     const QString defaultHelper = objectPrefix == QStringLiteral("wireless")
         ? QString::fromUtf8(kDefaultHelper) : QString::fromUtf8(kErrorHelper);
-    auto *helper = makeLabel(wrapper, defaultHelper, 8, QFont::Normal, kFaint);
+    auto *helper = makeLabel(wrapper, defaultHelper, kFontCaption, QFont::Normal, kFaint);
     helper->setObjectName(objectPrefix + QStringLiteral("Helper"));
-    helper->setFixedHeight(13);
+    helper->setFixedHeight(14);
     helper->setWordWrap(false);
     layout->addSpacing(4);
     layout->addWidget(helper);
@@ -772,7 +785,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
         }
         helper->setText(defaultHelper);
         helper->setStyleSheet(QString());
-        helper->setFont(uiFont(8));
+        helper->setFont(UIHelper::uiFont(kFontCaption));
         setTextColor(helper, kFaint);
     });
     QObject::connect(port, &QLineEdit::textEdited, this,
@@ -786,7 +799,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
         }
         helper->setText(defaultHelper);
         helper->setStyleSheet(QString());
-        helper->setFont(uiFont(8));
+        helper->setFont(UIHelper::uiFont(kFontCaption));
         setTextColor(helper, kFaint);
     });
     return wrapper;
@@ -850,11 +863,11 @@ QWidget *WirelessCastWindow::buildConnectingView()
     auto *spinner = new Spinner(card);
     cardLayout->addWidget(spinner, 0, Qt::AlignHCenter);
     cardLayout->addSpacing(9);
-    m_connectingTitle = makeLabel(card, QStringLiteral("正在连接手机"), 12,
+    m_connectingTitle = makeLabel(card, QStringLiteral("正在连接手机"), kFontEmphasis,
                                   QFont::DemiBold, kInk);
     m_connectingTitle->setAlignment(Qt::AlignCenter);
     cardLayout->addWidget(m_connectingTitle);
-    m_connectingSub = makeLabel(card, QString(), 9, QFont::Normal, kSub);
+    m_connectingSub = makeLabel(card, QString(), kFontBody, QFont::Normal, kSub);
     m_connectingSub->setAlignment(Qt::AlignCenter);
     m_connectingSub->setWordWrap(true);
     cardLayout->addSpacing(3);
@@ -874,11 +887,11 @@ QWidget *WirelessCastWindow::buildConnectingView()
     auto addStep = [page, layout](int number, const QString &text, const QString &meta,
                                   bool active) {
         auto *row = new QWidget(page);
-        row->setFixedHeight(26);
+        row->setFixedHeight(28);
         auto *rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(1, 0, 1, 0);
         rowLayout->setSpacing(8);
-        auto *node = makeLabel(row, QString::number(number), 8, QFont::Bold,
+        auto *node = makeLabel(row, QString::number(number), kFontCaption, QFont::DemiBold,
                                active ? kAccentStrong : kFaint);
         node->setFixedSize(17, 17);
         node->setAlignment(Qt::AlignCenter);
@@ -887,9 +900,9 @@ QWidget *WirelessCastWindow::buildConnectingView()
                              " border-radius:8px; color:#1f63c7; }")
             : QStringLiteral("QLabel { background:rgba(255,255,255,184); border:1px solid rgba(120,150,170,66);"
                              " border-radius:8px; color:#8b9ba8; }"));
-        auto *label = makeLabel(row, text, 10, active ? QFont::DemiBold : QFont::Normal,
+        auto *label = makeLabel(row, text, kFontBody, active ? QFont::DemiBold : QFont::Normal,
                                 active ? kInk : kSub);
-        auto *metaLabel = makeLabel(row, meta, 8, QFont::Normal, kFaint);
+        auto *metaLabel = makeLabel(row, meta, kFontCaption, QFont::Normal, kFaint);
         rowLayout->addWidget(node);
         rowLayout->addWidget(label);
         rowLayout->addStretch(1);
@@ -946,21 +959,21 @@ QWidget *WirelessCastWindow::buildStreamingView()
     copyLayout->setSpacing(1);
     m_sessionName = new ElidedLabel(copy);
     m_sessionName->setObjectName(QStringLiteral("wirelessSessionName"));
-    m_sessionName->setFont(uiFont(12, QFont::DemiBold));
+    m_sessionName->setFont(UIHelper::uiFont(kFontTitle, QFont::DemiBold));
     setTextColor(m_sessionName, kInk);
-    m_sessionName->setFixedHeight(16);
+    m_sessionName->setFixedHeight(18);
     m_sessionAddress = new ElidedLabel(copy);
     m_sessionAddress->setObjectName(QStringLiteral("wirelessSessionAddress"));
-    m_sessionAddress->setFont(monoFont(8));
+    m_sessionAddress->setFont(UIHelper::uiFont(kFontCaption));
     setTextColor(m_sessionAddress, kFaint);
-    m_sessionAddress->setFixedHeight(11);
+    m_sessionAddress->setFixedHeight(12);
     copyLayout->addWidget(m_sessionName);
     copyLayout->addWidget(m_sessionAddress);
     topLayout->addWidget(copy, 1);
     auto *tag = new QLabel(QStringLiteral("无线"), top);
     tag->setObjectName(QStringLiteral("wirelessSessionTag"));
-    tag->setFont(uiFont(8, QFont::DemiBold));
-    tag->setFixedHeight(19);
+    tag->setFont(UIHelper::uiFont(kFontCaption, QFont::DemiBold));
+    tag->setFixedHeight(20);
     tag->setStyleSheet(QStringLiteral(
         "QLabel { background:#eaf7f0; color:#127645; border:1px solid rgba(28,157,91,36);"
         " border-radius:9px; padding:0 7px; }"));
@@ -984,10 +997,10 @@ QWidget *WirelessCastWindow::buildStreamingView()
         auto *cellLayout = new QVBoxLayout(cell);
         cellLayout->setContentsMargins(0, 0, 0, 0);
         cellLayout->setSpacing(2);
-        auto *label = makeLabel(cell, labelText, 8, QFont::DemiBold, kFaint);
-        auto *value = makeLabel(cell, valueText, 10, QFont::DemiBold, kInk);
-        label->setFixedHeight(10);
-        value->setFixedHeight(14);
+        auto *label = makeLabel(cell, labelText, kFontCaption, QFont::DemiBold, kFaint);
+        auto *value = makeLabel(cell, valueText, kFontBody, QFont::DemiBold, kInk);
+        label->setFixedHeight(12);
+        value->setFixedHeight(16);
         cellLayout->addWidget(label);
         cellLayout->addWidget(value);
         statsLayout->addWidget(cell, 1);
@@ -1041,7 +1054,7 @@ QWidget *WirelessCastWindow::buildStreamingView()
     tipLayout->addWidget(tipIcon, 0, Qt::AlignVCenter);
     auto *tipText = makeLabel(tip,
         QStringLiteral("关闭画面窗口后会尝试恢复；停止投屏不会断开无线调试连接。"),
-        8, QFont::Normal, kSub);
+        kFontCaption, QFont::Normal, kSub);
     tipText->setWordWrap(true);
     tipLayout->addWidget(tipText, 1);
     layout->addWidget(tip);
@@ -1058,7 +1071,7 @@ QWidget *WirelessCastWindow::buildErrorView()
     auto *banner = new QFrame(page);
     banner->setObjectName(QStringLiteral("wirelessErrorBanner"));
     banner->setAttribute(Qt::WA_StyledBackground, true);
-    banner->setFixedHeight(54);
+    banner->setFixedHeight(60);
     banner->setStyleSheet(QStringLiteral(
         "QFrame#wirelessErrorBanner { background:#fbf3e3; border:1px solid rgba(210,139,34,51);"
         " border-radius:11px; }"));
@@ -1074,10 +1087,10 @@ QWidget *WirelessCastWindow::buildErrorView()
     copyLayout->setContentsMargins(0, 0, 0, 0);
     copyLayout->setSpacing(1);
     m_errorTitle = makeLabel(copy, QStringLiteral("连接失败：地址或端口不可达"),
-                             9, QFont::DemiBold, kAmberInk);
-    m_errorTitle->setFixedHeight(13);
+                             kFontBody, QFont::DemiBold, kAmberInk);
+    m_errorTitle->setFixedHeight(16);
     m_errorDesc = makeLabel(copy, QStringLiteral("请以手机当前显示为准，端口可能会变化"),
-                            8, QFont::Normal, kSub);
+                            kFontCaption, QFont::Normal, kSub);
     m_errorDesc->setWordWrap(true);
     copyLayout->addWidget(m_errorTitle);
     copyLayout->addWidget(m_errorDesc);
@@ -1142,7 +1155,7 @@ QWidget *WirelessCastWindow::buildErrorView()
 QWidget *WirelessCastWindow::buildFoot()
 {
     auto *foot = new QWidget(this);
-    foot->setFixedHeight(12);
+    foot->setFixedHeight(14);
     auto *layout = new QHBoxLayout(foot);
     layout->setContentsMargins(2, 0, 0, 0);
     layout->setSpacing(5);
@@ -1153,9 +1166,9 @@ QWidget *WirelessCastWindow::buildFoot()
     layout->addWidget(dot, 0, Qt::AlignVCenter);
     auto *text = new ElidedLabel(foot);
     text->setObjectName(QStringLiteral("wirelessFootText"));
-    text->setFont(uiFont(8));
+    text->setFont(UIHelper::uiFont(kFontCaption));
     setTextColor(text, kFaint);
-    text->setFixedHeight(12);
+    text->setFixedHeight(13);
     m_footText = text;
     layout->addWidget(text, 1);
     m_foot = foot;
@@ -1172,11 +1185,14 @@ void WirelessCastWindow::buildPairSheet()
     auto *sheet = new QFrame(overlay);
     sheet->setObjectName(QStringLiteral("wirelessPairSheet"));
     sheet->setAttribute(Qt::WA_StyledBackground, true);
+    // 底部半径跟着面板玻璃走（内缩 1px 后取 -1），圆角才不会在窗口边缘溢出。
+    const int sheetBottomRadius = qRound(surfaceRadius(this)) - 1;
     sheet->setStyleSheet(QStringLiteral(
         "QFrame#wirelessPairSheet { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
         " stop:0 #fdfeff, stop:1 #f7fbfd); border-top:1px solid rgba(255,255,255,217);"
         " border-top-left-radius:20px; border-top-right-radius:20px;"
-        " border-bottom-left-radius:24px; border-bottom-right-radius:24px; }"));
+        " border-bottom-left-radius:%1px; border-bottom-right-radius:%1px; }")
+        .arg(sheetBottomRadius));
     sheet->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
     m_pairSheet = sheet;
     auto *layout = new QVBoxLayout(sheet);
@@ -1198,19 +1214,19 @@ void WirelessCastWindow::buildPairSheet()
     layout->addWidget(gripRow);
 
     auto *head = new QWidget(sheet);
-    head->setFixedHeight(46);
+    head->setFixedHeight(48);
     auto *headLayout = new QHBoxLayout(head);
-    headLayout->setContentsMargins(16, 5, 12, 8);
+    headLayout->setContentsMargins(16, 4, 12, 8);
     headLayout->setSpacing(10);
     auto *titleCopy = new QWidget(head);
     auto *titleLayout = new QVBoxLayout(titleCopy);
     titleLayout->setContentsMargins(0, 0, 0, 0);
-    titleLayout->setSpacing(2);
-    auto *title = makeLabel(titleCopy, QStringLiteral("配对新设备"), 14, QFont::DemiBold, kInk);
-    title->setFixedHeight(18);
+    titleLayout->setSpacing(1);
+    auto *title = makeLabel(titleCopy, QStringLiteral("配对新设备"), kFontSheet, QFont::DemiBold, kInk);
+    title->setFixedHeight(20);
     auto *sub = makeLabel(titleCopy, QStringLiteral("设备未授权或重新授权时使用，只需一次"),
-                          8, QFont::Normal, kFaint);
-    sub->setFixedHeight(12);
+                          kFontCaption, QFont::Normal, kFaint);
+    sub->setFixedHeight(13);
     titleLayout->addWidget(title);
     titleLayout->addWidget(sub);
     headLayout->addWidget(titleCopy, 1);
@@ -1233,7 +1249,7 @@ void WirelessCastWindow::buildPairSheet()
     bodyLayout->setSpacing(0);
     auto *lede = makeLabel(body,
         QStringLiteral("已经授权过这台电脑？不需要配对码，关闭本页直接输入无线调试地址即可。"),
-        9, QFont::Normal, kSub);
+        kFontBody, QFont::Normal, kSub);
     lede->setWordWrap(true);
     lede->setAttribute(Qt::WA_TransparentForMouseEvents);
     bodyLayout->addWidget(lede);
@@ -1241,12 +1257,12 @@ void WirelessCastWindow::buildPairSheet()
 
     auto addLabelRow = [body, bodyLayout](const QString &labelText, const QString &hintText) {
         auto *row = new QWidget(body);
-        row->setFixedHeight(15);
+        row->setFixedHeight(18);
         auto *rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 0, 0, 0);
         rowLayout->setSpacing(8);
-        auto *label = makeLabel(row, labelText, 9, QFont::DemiBold, kSub);
-        auto *hint = makeLabel(row, hintText, 8, QFont::Normal, kFaint);
+        auto *label = makeLabel(row, labelText, kFontBody, QFont::DemiBold, kSub);
+        auto *hint = makeLabel(row, hintText, kFontCaption, QFont::Normal, kFaint);
         rowLayout->addWidget(label);
         rowLayout->addStretch(1);
         rowLayout->addWidget(hint);
@@ -1271,14 +1287,12 @@ void WirelessCastWindow::buildPairSheet()
     codeField->edit()->setMaxLength(6);
     codeField->edit()->setValidator(new QRegularExpressionValidator(
         QRegularExpression(QStringLiteral("\\d{0,6}")), codeField->edit()));
-    QFont codeFont = monoFont(12, QFont::DemiBold);
-    codeFont.setLetterSpacing(QFont::AbsoluteSpacing, 1.5);
-    codeField->edit()->setFont(codeFont);
+    codeField->edit()->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     m_pairCodeEdit = codeField->edit();
     bodyLayout->addWidget(codeField);
     bodyLayout->addSpacing(3);
 
-    m_pairError = makeLabel(body, QString(), 8, QFont::Normal, kAmberInk);
+    m_pairError = makeLabel(body, QString(), kFontCaption, QFont::Normal, kAmberInk);
     m_pairError->setObjectName(QStringLiteral("wirelessPairError"));
     m_pairError->setWordWrap(true);
     m_pairError->hide();
@@ -1330,10 +1344,10 @@ void WirelessCastWindow::buildPairSheet()
     noteCopyLayout->setContentsMargins(0, 0, 0, 0);
     noteCopyLayout->setSpacing(1);
     auto *noteTitle = makeLabel(noteCopy, QStringLiteral("配对后返回连接页"),
-                                9, QFont::DemiBold, kAmberInk);
+                                kFontBody, QFont::DemiBold, kAmberInk);
     auto *noteDesc = makeLabel(noteCopy,
         QStringLiteral("配对端口和调试端口不同；请在无线调试主页查看新的 IP:端口。"),
-        8, QFont::Normal, kSub);
+        kFontCaption, QFont::Normal, kSub);
     noteDesc->setWordWrap(true);
     noteCopyLayout->addWidget(noteTitle);
     noteCopyLayout->addWidget(noteDesc);
@@ -1360,11 +1374,13 @@ void WirelessCastWindow::buildHelpSheet()
     auto *sheet = new QFrame(overlay);
     sheet->setObjectName(QStringLiteral("wirelessHelpSheet"));
     sheet->setAttribute(Qt::WA_StyledBackground, true);
+    const int sheetBottomRadius = qRound(surfaceRadius(this)) - 1;
     sheet->setStyleSheet(QStringLiteral(
         "QFrame#wirelessHelpSheet { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,"
         " stop:0 #fdfeff, stop:1 #f7fbfd); border-top:1px solid rgba(255,255,255,217);"
         " border-top-left-radius:20px; border-top-right-radius:20px;"
-        " border-bottom-left-radius:24px; border-bottom-right-radius:24px; }"));
+        " border-bottom-left-radius:%1px; border-bottom-right-radius:%1px; }")
+        .arg(sheetBottomRadius));
     sheet->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_helpSheet = sheet;
     auto *layout = new QVBoxLayout(sheet);
@@ -1386,18 +1402,18 @@ void WirelessCastWindow::buildHelpSheet()
     layout->addWidget(gripRow);
 
     auto *head = new QWidget(sheet);
-    head->setFixedHeight(46);
+    head->setFixedHeight(48);
     auto *headLayout = new QHBoxLayout(head);
-    headLayout->setContentsMargins(16, 5, 12, 8);
+    headLayout->setContentsMargins(16, 4, 12, 8);
     headLayout->setSpacing(10);
     auto *titleCopy = new QWidget(head);
     auto *titleLayout = new QVBoxLayout(titleCopy);
     titleLayout->setContentsMargins(0, 0, 0, 0);
-    titleLayout->setSpacing(2);
-    auto *title = makeLabel(titleCopy, QStringLiteral("连接无线调试"), 14, QFont::DemiBold, kInk);
-    title->setFixedHeight(18);
+    titleLayout->setSpacing(1);
+    auto *title = makeLabel(titleCopy, QStringLiteral("连接无线调试"), kFontSheet, QFont::DemiBold, kInk);
+    title->setFixedHeight(20);
     auto *sub = makeLabel(titleCopy, QStringLiteral("已授权直接连接 · 未授权先配对"),
-                          8, QFont::Normal, kFaint);
+                          kFontCaption, QFont::Normal, kFaint);
     titleLayout->addWidget(title);
     titleLayout->addWidget(sub);
     headLayout->addWidget(titleCopy, 1);
@@ -1447,7 +1463,7 @@ void WirelessCastWindow::buildHelpSheet()
     readyLayout->addWidget(check, 0, Qt::AlignTop);
     auto *readyText = makeLabel(ready,
         QStringLiteral("已配对过？直接输入无线调试主页的 IP:端口，无需重复配对。"),
-        9, QFont::Normal, kGreenInk);
+        kFontBody, QFont::Normal, kGreenInk);
     readyText->setWordWrap(true);
     readyLayout->addWidget(readyText, 1);
     contentLayout->addWidget(ready);
@@ -1459,7 +1475,7 @@ void WirelessCastWindow::buildHelpSheet()
         auto *rowLayout = new QHBoxLayout(row);
         rowLayout->setContentsMargins(0, 8, 0, 8);
         rowLayout->setSpacing(9);
-        auto *badge = makeLabel(row, QString::number(number), 8, QFont::Bold, kAccentStrong);
+        auto *badge = makeLabel(row, QString::number(number), kFontCaption, QFont::DemiBold, kAccentStrong);
         badge->setFixedSize(18, 18);
         badge->setAlignment(Qt::AlignCenter);
         badge->setStyleSheet(QStringLiteral(
@@ -1469,8 +1485,8 @@ void WirelessCastWindow::buildHelpSheet()
         auto *copyLayout = new QVBoxLayout(copy);
         copyLayout->setContentsMargins(0, 0, 0, 0);
         copyLayout->setSpacing(2);
-        auto *title = makeLabel(copy, stepTitle, 10, QFont::DemiBold, kInk);
-        auto *desc = makeLabel(copy, stepDesc, 9, QFont::Normal, kSub);
+        auto *title = makeLabel(copy, stepTitle, kFontEmphasis, QFont::DemiBold, kInk);
+        auto *desc = makeLabel(copy, stepDesc, kFontBody, QFont::Normal, kSub);
         desc->setWordWrap(true);
         copyLayout->addWidget(title);
         copyLayout->addWidget(desc);
@@ -1503,10 +1519,10 @@ void WirelessCastWindow::buildHelpSheet()
     noteCopyLayout->setContentsMargins(0, 0, 0, 0);
     noteCopyLayout->setSpacing(1);
     auto *noteTitle = makeLabel(noteCopy, QStringLiteral("配对端口 ≠ 调试端口"),
-                                9, QFont::DemiBold, kAmberInk);
+                                kFontBody, QFont::DemiBold, kAmberInk);
     auto *noteDesc = makeLabel(noteCopy,
         QStringLiteral("配对完成后，以无线调试主页顶部的 IP:端口 为准。"),
-        8, QFont::Normal, kSub);
+        kFontCaption, QFont::Normal, kSub);
     noteDesc->setWordWrap(true);
     noteCopyLayout->addWidget(noteTitle);
     noteCopyLayout->addWidget(noteDesc);
@@ -1524,14 +1540,14 @@ void WirelessCastWindow::buildHelpSheet()
     footer->setStyleSheet(QStringLiteral(
         "QFrame#wirelessHelpFooter { background:rgba(255,255,255,168);"
         " border-top:1px solid rgba(120,150,170,41);"
-        " border-bottom-left-radius:24px; border-bottom-right-radius:24px; }"));
+        " border-bottom-left-radius:%1px; border-bottom-right-radius:%1px; }")
+        .arg(sheetBottomRadius));
     auto *footerLayout = new QHBoxLayout(footer);
     footerLayout->setContentsMargins(16, 10, 16, 12);
     m_helpDoneButton = makePrimaryButton(footer, QStringLiteral("知道了"),
                                          QStringLiteral("wirelessHelpDone"));
     m_helpDoneButton->setAccessibleName(QStringLiteral("知道了"));
     m_helpDoneButton->setFixedHeight(36);
-    m_helpDoneButton->setFont(uiFont(11, QFont::DemiBold));
     connect(m_helpDoneButton, &QPushButton::clicked, this, &WirelessCastWindow::closeHelpSheet);
     footerLayout->addWidget(m_helpDoneButton);
     layout->addWidget(footer);
@@ -1556,8 +1572,7 @@ void WirelessCastWindow::setView(View view)
             (m_sessionSerial.isEmpty() ? QStringLiteral("正在建立无线调试连接") : m_sessionSerial);
         updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), kAccent,
                        restoring ? QStringLiteral("正在恢复投屏") : QStringLiteral("正在连接手机"),
-                       sub, QStringLiteral("连接中"), QStringLiteral("info"),
-                       !restoring && !m_sessionSerial.isEmpty());
+                       sub, QStringLiteral("连接中"), QStringLiteral("info"));
         if (m_connectingTitle)
             m_connectingTitle->setText(restoring ? QStringLiteral("正在恢复投屏")
                                                  : QStringLiteral("正在连接手机"));
@@ -1571,7 +1586,7 @@ void WirelessCastWindow::setView(View view)
     } else if (view == View::Streaming) {
         updateHeroTone(QStringLiteral("green"), QStringLiteral("monitor-smartphone"), kGreenInk,
                        QStringLiteral("无线投屏中"), m_sessionSerial,
-                       QStringLiteral("投屏中"), QStringLiteral("ok"), true);
+                       QStringLiteral("投屏中"), QStringLiteral("ok"));
         updateStreamAddress();
         setFootText(QStringLiteral("关闭画面窗口后会尝试恢复投屏"), QStringLiteral("green"));
     } else if (view == View::Error) {
@@ -1583,8 +1598,8 @@ void WirelessCastWindow::setView(View view)
         const bool hasAddress = validIp(m_ipEdit ? m_ipEdit->text().trimmed() : QString());
         updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), kAccent,
                        QStringLiteral("无线调试投屏"),
-                       hasAddress ? QStringLiteral("IP 已带入 · 确认端口即可连接")
-                                  : QStringLiteral("输入手机无线调试主页的地址"),
+                       hasAddress ? QStringLiteral("IP 已带入 · 确认端口")
+                                  : QStringLiteral("填写手机无线调试地址"),
                        QStringLiteral("待连接"), QStringLiteral("info"));
         setFootText(QStringLiteral("无线调试关闭或重启后，端口会变化"), QStringLiteral("blue"));
     }
@@ -1593,7 +1608,7 @@ void WirelessCastWindow::setView(View view)
 void WirelessCastWindow::updateHeroTone(const QString &tone, const QString &iconName,
                                         const QColor &iconColor, const QString &title,
                                         const QString &subtitle, const QString &pill,
-                                        const QString &pillTone, bool monoSub)
+                                        const QString &pillTone)
 {
     if (!m_hero) return;
     QString top = QStringLiteral("#FEFFFF");
@@ -1624,7 +1639,7 @@ void WirelessCastWindow::updateHeroTone(const QString &tone, const QString &icon
     }
     m_heroTitle->setText(title);
     m_heroSub->setText(subtitle);
-    m_heroSub->setFont(monoSub ? monoFont(9) : uiFont(10));
+    m_heroSub->setFont(UIHelper::uiFont(kFontBody));
     setTextColor(m_heroSub, kSub);
     auto *statusPill = static_cast<StatusPill *>(m_heroPill);
     if (statusPill) statusPill->setState(pillTone, pill);
@@ -1656,7 +1671,7 @@ void WirelessCastWindow::setDirectHelper(const QString &text, const QString &ton
 {
     if (!m_directHelper) return;
     m_directHelper->setText(text);
-    m_directHelper->setFont(uiFont(8));
+    m_directHelper->setFont(UIHelper::uiFont(kFontCaption));
     m_directHelper->setStyleSheet(QString());
     setTextColor(m_directHelper, tone == QStringLiteral("is-error") ? kAmberInk :
                                  tone == QStringLiteral("ok") ? kGreenInk : kFaint);
@@ -1666,7 +1681,7 @@ void WirelessCastWindow::setErrorHelper(const QString &text, const QString &tone
 {
     if (!m_errorHelper) return;
     m_errorHelper->setText(text);
-    m_errorHelper->setFont(uiFont(8));
+    m_errorHelper->setFont(UIHelper::uiFont(kFontCaption));
     m_errorHelper->setStyleSheet(QString());
     setTextColor(m_errorHelper, tone == QStringLiteral("is-error") ? kAmberInk :
                                  tone == QStringLiteral("ok") ? kGreenInk : kFaint);

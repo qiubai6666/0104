@@ -64,7 +64,7 @@ private:
     void updateHeroTone(const QString &tone, const QString &iconName,
                         const QColor &iconColor, const QString &title,
                         const QString &subtitle, const QString &pill,
-                        const QString &pillTone, bool monoSub = false);
+                        const QString &pillTone);
     void setFootText(const QString &text, const QString &tone);
     void setFieldsEnabled(bool enabled);
     void setDirectHelper(const QString &text, const QString &tone = QString());

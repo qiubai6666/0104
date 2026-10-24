@@ -301,6 +301,21 @@ QString castWellStyle(const QString &tone, bool dark)
                  .arg(border.blue()).arg(border.alpha()));
 }
 
+// 控制中心各页的默认标签样式。原先挂在面板上，会连同子页一起改写颜色与字族，
+// 使内嵌页 setPalette/setFont 设置的颜色层次失效；改为只挂到需要它的页面。
+void applyPanelLabelStyle(QWidget *page, bool dark)
+{
+    if (!page) return;
+    page->setStyleSheet(QStringLiteral(
+        "QLabel {background:transparent; color:%1; font-family:'Segoe UI','Microsoft YaHei';}")
+        .arg(dark ? QStringLiteral("#e9edf3") : QStringLiteral("#2c3e50")));
+}
+
+bool panelIsDark()
+{
+    return QApplication::palette().color(QPalette::Window).lightness() < 128;
+}
+
 } // namespace
 
 // 主入口悬浮球：浅玻璃外壳内常驻播放 Gengar 动画；悬停加内圈蓝环，
@@ -487,8 +502,6 @@ void MenuWidget::setupUI()
     setFixedSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight);
     UIHelper::applyControlCenterSurface(this);
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    setStyleSheet(QString("QLabel {background:transparent; color:%1; font-family:'Segoe UI','Microsoft YaHei';}")
-                  .arg(dark ? "#e9edf3" : "#2c3e50"));
 
     mainLayout = new QVBoxLayout(this);
     mainLayout->setContentsMargins(0, 0, 0, 0);
@@ -514,7 +527,8 @@ void MenuWidget::setupUI()
                               "QPushButton:pressed { background:rgba(47,128,237,50); }");
     headerLayout->addWidget(backButton);
     pageTitle = new QLabel(header);
-    pageTitle->setStyleSheet(QString("background:transparent; font-size:15px; font-weight:600; color:%1;")
+    pageTitle->setFont(UIHelper::uiFont(15, QFont::DemiBold));
+    pageTitle->setStyleSheet(QString("background:transparent; color:%1;")
                              .arg(dark ? "#e9edf3" : "#22364a"));
     headerLayout->addWidget(pageTitle);
     headerLayout->addStretch(1);
@@ -531,6 +545,7 @@ void MenuWidget::setupUI()
     mainLayout->addWidget(pages, 1);
 
     homePage = buildHomePage();
+    applyPanelLabelStyle(homePage, dark);
     pages->addWidget(homePage);
     pageTitles.insert(homePage, QString());
 
@@ -980,6 +995,7 @@ RepairWindow *MenuWidget::ensureRepairWindow()
 {
     if (!repairWindow) {
         repairWindow = new RepairWindow(pages, openListService);
+        applyPanelLabelStyle(repairWindow, panelIsDark());
         pages->addWidget(repairWindow);
         pageTitles.insert(repairWindow, QStringLiteral("秋白工作室"));
     }
@@ -990,6 +1006,7 @@ PayloadWindow *MenuWidget::ensurePayloadWindow()
 {
     if (!payloadWindow) {
         payloadWindow = new PayloadWindow(pages);
+        applyPanelLabelStyle(payloadWindow, panelIsDark());
         pages->addWidget(payloadWindow);
         pageTitles.insert(payloadWindow, QStringLiteral("Payload 分区提取"));
         connect(payloadWindow, &QDialog::finished, this, [this](int) { showHome(); });
@@ -1001,6 +1018,7 @@ DeviceCheckWindow *MenuWidget::ensureDeviceCheckWindow()
 {
     if (!deviceCheckWindow) {
         deviceCheckWindow = new DeviceCheckWindow(pages);
+        applyPanelLabelStyle(deviceCheckWindow, panelIsDark());
         pages->addWidget(deviceCheckWindow);
         pageTitles.insert(deviceCheckWindow, QStringLiteral("设备检测"));
         deviceCheckWindow->setAcceptDrops(true);
@@ -1012,6 +1030,7 @@ ConfigWindow *MenuWidget::ensureConfigWindow()
 {
     if (!configWindow) {
         configWindow = new ConfigWindow(pages);
+        applyPanelLabelStyle(configWindow, panelIsDark());
         pages->addWidget(configWindow);
         pageTitles.insert(configWindow, QStringLiteral("配置与工具"));
     }
