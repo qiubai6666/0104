@@ -95,6 +95,9 @@
 
 ```text
 QApplication
+  → applyLightAppearance()
+      锁定浅色配色（Windows 深色主题下 Qt 会下发深色调色板，
+      而全部窗口按浅色绘制，未显式设色的控件会白底白字）
   → 设置应用名称 / 组织 / 版本
   → IntegrityChecker::verifyIntegrity()
       检测到调试器，或关键嵌入资源缺失/为空：报错退出

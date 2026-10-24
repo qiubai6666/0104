@@ -250,6 +250,10 @@ void VisualFlashWindow::setupUi()
     tablePalette.setColor(QPalette::AlternateBase, QColor(QStringLiteral("#FAFBFD")));
     tablePalette.setColor(QPalette::Highlight, QColor(QStringLiteral("#E8F1FD")));
     tablePalette.setColor(QPalette::HighlightedText, QColor(QStringLiteral("#22364a")));
+    // 表格底色被固定为白色，文字色必须一起固定，否则深色主题下会白底白字。
+    tablePalette.setColor(QPalette::Text, QColor(QStringLiteral("#334155")));
+    tablePalette.setColor(QPalette::Disabled, QPalette::Text,
+                          QColor(QStringLiteral("#9AA5B1")));
     m_table->setPalette(tablePalette);
     m_table->setSortingEnabled(true);
     m_table->setShowGrid(false);

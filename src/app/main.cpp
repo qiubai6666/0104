@@ -9,10 +9,13 @@
 #include "resourceextractor.h"
 #include "integritychecker.h"
 #include "version.h"
+#include "apptheme.h"
 
 int main(int argc, char *argv[])
 {
     QApplication application(argc, argv);
+    // 必须在任何窗口创建前锁定浅色外观，否则深色主题下会出现白底白字。
+    applyLightAppearance(application);
 
     // 设置应用程序信息
     application.setApplicationName(APP_NAME);

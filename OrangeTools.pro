@@ -22,6 +22,7 @@ include(resources.pri)
 
 SOURCES += \
     src/app/main.cpp \
+    src/app/apptheme.cpp \
     src/ui/passworddialog.cpp \
     src/ui/menuwidget.cpp \
     src/ui/devicepicker.cpp \
@@ -40,6 +41,7 @@ SOURCES += \
     src/services/externallauncher.cpp
 
 HEADERS += \
+    src/app/apptheme.h \
     src/ui/menuwidget.h \
     src/ui/devicepicker.h \
     src/ui/elidedlabel.h \

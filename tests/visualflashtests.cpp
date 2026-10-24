@@ -1,9 +1,12 @@
+#include "apptheme.h"
 #include "partitiontablemodel.h"
 #include "visualflashtable.h"
 #include "visualflashtypes.h"
 
+#include <QApplication>
 #include <QFile>
 #include <QSignalSpy>
+#include <QStyleHints>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -25,6 +28,7 @@ private slots:
     void ignoredNamesAndBackupScope();
     void modelTracksSelectionAndStatus();
     void proxyFiltersByNameAndImage();
+    void lightAppearanceIsReadable();
 };
 
 void VisualFlashTests::formatsBytes()
@@ -412,6 +416,21 @@ void VisualFlashTests::proxyFiltersByNameAndImage()
     QCOMPARE(proxy.rowCount(), 1);
     proxy.setSearchText(QString());
     QCOMPARE(proxy.rowCount(), 3);
+}
+
+void VisualFlashTests::lightAppearanceIsReadable()
+{
+    // 深色主题下 Qt 会下发深色调色板；本项目界面按浅色设计，必须显式锁回浅色，
+    // 否则未设色的表格/日志/输入框会出现白底白字。
+    applyLightAppearance(*qApp);
+    const QPalette palette = QApplication::palette();
+    QVERIFY(palette.color(QPalette::Base).lightness() > 200);
+    QVERIFY(palette.color(QPalette::Text).lightness() < 128);
+    QVERIFY(palette.color(QPalette::WindowText).lightness() < 128);
+    QVERIFY(palette.color(QPalette::ButtonText).lightness() < 128);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    QVERIFY(QGuiApplication::styleHints()->colorScheme() == Qt::ColorScheme::Light);
+#endif
 }
 
 QTEST_MAIN(VisualFlashTests)
