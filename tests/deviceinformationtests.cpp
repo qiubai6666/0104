@@ -15,6 +15,8 @@
 #include <QScopeGuard>
 #include <QTemporaryDir>
 #include <QScrollArea>
+#include <QScrollBar>
+#include <QStackedWidget>
 #include <QFontDatabase>
 #include <QTextEdit>
 #include <QTextBlock>
@@ -141,7 +143,10 @@ private slots:
         DeviceCheckWindow window;
         QSignalSpy spy(manager, &DeviceManager::deviceInfoUpdated);
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
-        QTRY_COMPARE(window.infoLabel->text(), details());
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
+        QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("first"));
         QCOMPARE(manager->deviceSerial(), QString("first"));
         QCOMPARE(queryCount("ro.product.device"), 1);
         for (const auto &args : spy) QVERIFY(!args.at(0).toString().contains("代号:orange"));
@@ -154,7 +159,9 @@ private slots:
         setting("mode", "fastboot"); setting("current-slot.delay", 1300);
         DeviceCheckWindow window;
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
-        QTRY_COMPARE(window.infoLabel->text(), details(QStringLiteral("未知"), "alpha", QStringLiteral("未知")));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QCOMPARE(queryCount("product"), 1);
     }
     void slotFailuresAndEmptyValues_data() {
@@ -377,58 +384,118 @@ private slots:
         window.onDeviceInfoUpdated(details());
         window.show();
         QCoreApplication::processEvents();
-        QCOMPARE(window.size(), QSize(UIHelper::DrawerWidth, UIHelper::DrawerHeight));
+
+        const int height = 406;
+        QCOMPARE(window.size(), QSize(UIHelper::DrawerWidth, height));
         const QRect menuRect(500, 100, UIHelper::MainMenuWidth, menuHeight);
         QCOMPARE(window.pos(), QPoint(menuRect.left() - UIHelper::DrawerWidth - 12,
-                                      menuRect.center().y() - UIHelper::DrawerHeight / 2));
-        QCOMPARE(window.infoLabel->font().pixelSize(), 12);
-        QCOMPARE(window.infoLabel->palette().color(QPalette::WindowText), QColor("#555"));
-        QCOMPARE(window.statusLabel->font().pixelSize(), 13);
-        QCOMPARE(window.statusLabel->palette().color(QPalette::WindowText), QColor("#2c3e50"));
-        QCOMPARE(window.infoLabel->alignment(), Qt::AlignLeft | Qt::AlignTop);
-        QVERIFY(window.findChildren<QScrollArea *>().isEmpty());
-        QVERIFY2(window.infoLabel->height() >= window.infoLabel->heightForWidth(window.infoLabel->width()),
-                 qPrintable(QString("information height %1, required %2").arg(window.infoLabel->height()).arg(window.infoLabel->heightForWidth(window.infoLabel->width()))));
-        QVERIFY(window.statusLabel->mapTo(&window, QPoint()).y() < window.infoLabel->mapTo(&window, QPoint()).y());
-        QVERIFY(window.infoLabel->mapTo(&window, window.infoLabel->rect().bottomRight()).y() < window.rebootComboBox->mapTo(&window, QPoint()).y());
-        QVector<QPushButton *> buttons{window.executeButton, window.cmdButton, window.bootButton, window.initBootButton};
-        const QStringList texts{"执行重启", "打开CMD", "刷入Boot", "刷入Init_Boot"};
+                                      menuRect.center().y() - height / 2));
+        QCOMPARE(window.property("surfaceRadius").toInt(), 28);
+        QCOMPARE(window.property("surfaceOpacity").toDouble(), .72);
+        const QMargins margins = window.mainLayout->contentsMargins();
+        QCOMPARE(margins.left(), 14); QCOMPARE(margins.top(), 7);
+        QCOMPARE(margins.right(), 14); QCOMPARE(margins.bottom(), 10);
+
+        const bool connected = mode != DeviceManager::None;
+        QCOMPARE(window.deviceCard->geometry(), QRect(14, 7, 268, 138));
+        QCOMPARE(window.connectedState->isVisible(), connected);
+        QCOMPARE(window.emptyState->isVisible(), !connected);
+        QCOMPARE(window.detailsButton->isVisible(), connected);
+        QCOMPARE(window.modePillLabel->height(), 20);
+        QCOMPARE(window.modePillLabel->font().pixelSize(), 10);
+        QCOMPARE(window.modePillLabel->text(), !connected ? QStringLiteral("未连接")
+            : mode == int(DeviceManager::Fastboot) ? QStringLiteral("Fastboot 模式")
+            : QStringLiteral("ADB 模式"));
+        QCOMPARE(window.deviceNameLabel->font().pixelSize(), 14);
+        if (connected) {
+            QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("alpha"));
+            QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("—"));
+            QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+            QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+            QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
+            QCOMPARE(window.deviceLinkLabel->text(),
+                     mode == int(DeviceManager::Fastboot) ? QStringLiteral("Fastboot · USB")
+                                                         : QStringLiteral("USB · 在线"));
+        } else {
+            QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("未检测到设备"));
+            QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("等待接入"));
+            QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+        }
+
+        auto *rebootSection = window.findChild<QWidget *>(QStringLiteral("deviceRebootSection"));
+        auto *flashSection = window.findChild<QWidget *>(QStringLiteral("deviceFlashSection"));
+        QVERIFY(rebootSection);
+        QVERIFY(flashSection);
+        QCOMPARE(rebootSection->geometry(), QRect(14, 155, 268, 62));
+        QCOMPARE(flashSection->geometry(), QRect(14, 227, 268, 62));
+        QCOMPARE(window.slotStack->geometry(), QRect(14, 321, 268, 56));
+        QCOMPARE(window.footLabel->parentWidget()->geometry(), QRect(14, 384, 268, 12));
+
+        QVector<QPushButton *> buttons{window.executeButton, window.cmdButton,
+                                       window.bootButton, window.initBootButton};
+        const QStringList texts{"执行重启", "打开 CMD", "刷入 Boot", "刷入 Init_Boot"};
         for (int i = 0; i < buttons.size(); ++i) {
             QCOMPARE(buttons[i]->text(), texts[i]);
-            QCOMPARE(buttons[i]->height(), 34);
-            QCOMPARE(buttons[i]->font().pixelSize(), 13);
-            const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-            QCOMPARE(buttons[i]->palette().color(QPalette::Active, QPalette::ButtonText),
-                     i < 2 ? QColor(Qt::white) : QColor(dark ? "#e9edf3" : "#2c3e50"));
-            QVERIFY(window.rect().contains(QRect(buttons[i]->mapTo(&window, QPoint()), buttons[i]->size())));
+            QVERIFY(window.rect().contains(QRect(buttons[i]->mapTo(&window, QPoint()),
+                                                buttons[i]->size())));
         }
-        const int footerY = window.bootButton->mapTo(&window, QPoint()).y();
-        QCOMPARE(footerY, window.initBootButton->mapTo(&window, QPoint()).y());
-        QCOMPARE(window.height() - (footerY + window.bootButton->height()), UIHelper::DrawerVerticalMargin);
-        QVERIFY(window.executeButton->mapTo(&window, QPoint()).y() > window.rebootComboBox->mapTo(&window, window.rebootComboBox->rect().bottomRight()).y());
-        QCOMPARE(window.cmdButton->mapTo(&window, QPoint()).y(), window.executeButton->mapTo(&window, QPoint()).y());
-        QVERIFY(window.cmdButton->mapTo(&window, QPoint()).x() > window.executeButton->mapTo(&window, window.executeButton->rect().bottomRight()).x());
-        QVERIFY(footerY > window.cmdButton->mapTo(&window, window.cmdButton->rect().bottomRight()).y());
-        const bool connected = mode != DeviceManager::None;
+        QCOMPARE(window.executeButton->size(), QSize(82, 40));
+        QCOMPARE(window.rebootSelectButton->geometry().size(), QSize(178, 40));
+        QCOMPARE(window.cmdButton->height(), 16);
+        QCOMPARE(window.cmdButton->font().pixelSize(), 11);
+        QCOMPARE(window.executeButton->font().pixelSize(), 12);
+        QCOMPARE(window.bootButton->font().pixelSize(), 12);
+        QCOMPARE(window.initBootButton->font().pixelSize(), 12);
+        QCOMPARE(window.bootButton->mapTo(&window, QPoint()).y(),
+                 window.initBootButton->mapTo(&window, QPoint()).y());
+        QCOMPARE(window.rebootSelectButton->mapTo(&window, QPoint()).y(),
+                 window.executeButton->mapTo(&window, QPoint()).y());
+        QCOMPARE(window.bootButton->height(), 40);
+
         QCOMPARE(window.executeButton->isEnabled(), connected);
-        QCOMPARE(window.rebootComboBox->isEnabled(), connected);
+        QCOMPARE(window.rebootSelectButton->isEnabled(), connected);
         QCOMPARE(window.bootButton->isEnabled(), connected);
         QCOMPARE(window.initBootButton->isEnabled(), connected);
         QVERIFY(window.cmdButton->isEnabled());
-        if (!connected) QCOMPARE(window.infoLabel->text(), QStringLiteral("等待设备"));
+        QCOMPARE(window.flashNoteLabel->text(), !connected ? QStringLiteral("等待设备接入")
+            : mode == int(DeviceManager::Fastboot) ? QStringLiteral("刷写后自动重启")
+            : QStringLiteral("选择镜像后刷入"));
+        QCOMPARE(window.footLabel->text(), !connected
+            ? QStringLiteral("持续检测中 · 设备接入后自动刷新")
+            : mode == int(DeviceManager::Fastboot)
+                ? QStringLiteral("可刷写 Boot / Init_Boot，或重启到系统")
+                : QStringLiteral("双击设备卡片可查看完整设备信息"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(),
+                 mode == int(DeviceManager::Fastboot) ? QStringLiteral("deviceSafetyNote")
+                                                      : QStringLiteral("deviceDropZone"));
+        QVERIFY(!window.isDetailsOpen());
+
         window.operationInProgress = true;
         window.updateUIForMode(DeviceManager::DeviceMode(mode));
         for (auto button : buttons) QVERIFY(!button->isEnabled());
+        if (connected) {
+            QCOMPARE(window.modePillLabel->text(), QStringLiteral("执行中"));
+            QCOMPARE(window.slotStack->currentWidget()->objectName(),
+                     QStringLiteral("deviceOperationProgress"));
+            QCOMPARE(window.footLabel->text(), QStringLiteral("完成后将自动恢复设备检测"));
+        }
         window.operationInProgress = false;
+        window.updateUIForMode(DeviceManager::DeviceMode(mode));
     }
-    void detectionDetailsContainOnlyRequestedFields() {
+    void detectionCardContainsOnlyRequestedFields() {
         DeviceCheckWindow window;
-        QTRY_COMPARE(window.infoLabel->text(), details());
-        QCOMPARE(window.infoLabel->text().split('\n').size(), 3);
-        QVERIFY(!window.infoLabel->text().contains(QStringLiteral("设备型号")));
-        QVERIFY(!window.infoLabel->text().contains(QStringLiteral("系统版本")));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
+        QVERIFY(!window.deviceCard->findChild<QLabel *>(QStringLiteral("deviceAndroidVersion")));
         QCOMPARE(queryCount("ro.product.model"), 0);
         QCOMPARE(queryCount("ro.build.version.release"), 0);
+        // 完整字段只在详情浮层里出现，设备卡片不重复加载另一套查询。
+        QCOMPARE(window.detailsValueLabels.size(), 12);
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("设备型号")));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("系统版本")));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 厂商")));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 名称")));
     }
     void extendedTimeoutDoesNotReuseRunningProcess_data() {
         QTest::addColumn<QString>("command");
@@ -571,54 +638,155 @@ private slots:
         QFETCH(bool, longKernel);
         if (longKernel) setting("uname.value", "6.1.0-android14-" + QString("orange-g1234567890-").repeated(4));
         DeviceCheckWindow window;
-        QTRY_COMPARE(window.infoLabel->text(), details());
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
         window.show();
-        QTest::mouseDClick(window.infoLabel, Qt::LeftButton);
-        QTRY_VERIFY(!window.findChildren<QDialog *>().isEmpty());
-        auto *dialog = window.findChildren<QDialog *>().constLast();
-        QVERIFY(dialog->isVisible());
-        QCOMPARE(dialog->size(), window.size());
-        const QRect screen = QGuiApplication::primaryScreen()->availableGeometry();
-        QVERIFY((dialog->frameGeometry().center() - screen.center()).manhattanLength() <= 2);
-        auto *editor = dialog->findChild<QTextEdit *>(QStringLiteral("deviceDetailsText"));
-        QVERIFY(editor);
-        QTRY_VERIFY_WITH_TIMEOUT(editor->toPlainText().contains(QStringLiteral("设备序列号：")), 6000);
-        QVERIFY(editor->toPlainText().contains(QStringLiteral("CPU 代号：")));
-        QVERIFY(!editor->toPlainText().contains(QStringLiteral("CPU 厂商：")));
-        QVERIFY(!editor->toPlainText().contains(QStringLiteral("CPU 名称：")));
-        QCOMPARE(editor->toPlainText(), manager->getExtendedDeviceDetails());
-        const auto *doc = editor->document();
-        const qreal gap = doc->firstBlock().blockFormat().bottomMargin();
-        QVERIFY2(gap > 0, "Device information must fill spare vertical space");
-        for (QTextBlock block = doc->begin(); block.next().isValid(); block = block.next())
-            QCOMPARE(block.blockFormat().bottomMargin(), gap);
-        QVERIFY(qAbs(doc->documentLayout()->documentSize().height() - editor->viewport()->height()) < 3);
-        QCOMPARE(editor->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
-        QCOMPARE(editor->font().pixelSize(), 11);
-        QTextCursor selection(editor->document());
-        selection.select(QTextCursor::Document);
-        editor->setTextCursor(selection);
-        editor->copy();
-        QCOMPARE(QApplication::clipboard()->text(), editor->toPlainText());
+        QTest::mouseDClick(window.deviceCard, Qt::LeftButton);
+        QTRY_VERIFY(window.isDetailsOpen());
+        QVERIFY(window.detailsSheet->isVisible());
+        QCOMPARE(window.detailsSheet->geometry(), window.rect());
+        QCOMPARE(window.detailsPanel->geometry(), QRect(0, 28, 296, 378));
+        QCOMPARE(window.detailsSubLabel->text(), QStringLiteral("first · ADB 模式"));
+        QCOMPARE(window.detailsValueLabels.size(), 12);
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("设备序列号"))->text(),
+                 QStringLiteral("first"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("设备名称"))->text(),
+                 QStringLiteral("Model A"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("设备代号"))->text(),
+                 QStringLiteral("alpha"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("安卓版本"))->text(),
+                 QStringLiteral("16"));
+        QTRY_COMPARE(window.detailsValueLabels.value(QStringLiteral("版本信息"))->text(),
+                     QStringLiteral("OrangeOS-16"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("SELinux"))->text(),
+                 QStringLiteral("宽容模式"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("解锁状态"))->text(),
+                 QStringLiteral("已解锁"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("A/B 分区"))->text(),
+                 QStringLiteral("a"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("CPU 代号"))->text(),
+                 QStringLiteral("kalama"));
+        QCOMPARE(window.detailsValueLabels.value(QStringLiteral("操作系统"))->text(),
+                 QStringLiteral("Android 16"));
+        const QString kernel = window.detailsValueLabels.value(QStringLiteral("内核版本"))->text();
+        QVERIFY2(longKernel ? kernel.size() > 30 : kernel == QStringLiteral("6.1.0-orange"),
+                 qPrintable(kernel));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 厂商")));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 名称")));
+        for (auto *value : window.detailsValueLabels)
+            QVERIFY(value->textInteractionFlags().testFlag(Qt::TextSelectableByMouse));
+        QTRY_VERIFY(window.detailsScrollArea->verticalScrollBar()->maximum() > 0);
+        const QStringList hints{QStringLiteral("全部信息可见 · 可选中复制"),
+                                QStringLiteral("已到底部 · 可选中复制"),
+                                QStringLiteral("向下滚动 · 可选中复制"),
+                                QStringLiteral("继续滚动 · 可选中复制")};
+        QVERIFY(hints.contains(window.detailsScrollHint->text()));
         const QString snapshotDir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
         if (!snapshotDir.isEmpty()) {
             QVERIFY(QDir().mkpath(snapshotDir));
-            editor->moveCursor(QTextCursor::Start);
-            QVERIFY(dialog->grab().save(snapshotDir + (longKernel ? "/device-details-long.png" : "/device-details.png")));
+            QVERIFY(window.grab().save(snapshotDir
+                + (longKernel ? "/device-details-sheet-long.png" : "/device-details-sheet.png")));
         }
-        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("copyAllButton")));
-        QVERIFY(!dialog->findChild<QPushButton *>(QStringLiteral("closeButton")));
 
-        QTest::mouseClick(window.infoLabel, Qt::LeftButton);
-        QTRY_VERIFY(!dialog->isVisible());
+        QTest::mouseClick(window.detailsCloseButton, Qt::LeftButton);
+        QTRY_VERIFY(!window.isDetailsOpen());
+        QTest::mouseClick(window.detailsButton, Qt::LeftButton);
+        QTRY_VERIFY(window.isDetailsOpen());
+        QTest::keyClick(window.detailsCloseButton, Qt::Key_Escape);
+        QTRY_VERIFY(!window.isDetailsOpen());
+        QTest::mouseClick(window.detailsButton, Qt::LeftButton);
+        QTRY_VERIFY(window.isDetailsOpen());
+        QTest::mouseClick(window.detailsSheet, Qt::LeftButton, Qt::NoModifier, QPoint(4, 4));
+        QTRY_VERIFY(!window.isDetailsOpen());
     }
     void detectionReplacementShowsFetchingNotOldDevice() {
-        DeviceCheckWindow window; QTRY_COMPARE(window.infoLabel->text(), details()); freezePolling();
+        DeviceCheckWindow window;
+        QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
+        freezePolling();
         setting("ro.product.device.delay", 500); select(DeviceManager::ADB, "second");
-        QCOMPARE(window.infoLabel->text(), QStringLiteral("获取中..."));
-        QTRY_COMPARE(window.infoLabel->text(), details("Model B", "beta", "Android 17"));
+        QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("获取中…"));
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("获取中…"));
+        QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model B"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("beta"));
         manager->setDetectedDevice(DeviceManager::None, QString());
-        QCOMPARE(window.infoLabel->text(), QStringLiteral("等待设备"));
+        QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("未检测到设备"));
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+        QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("等待接入"));
+    }
+    void detectionStateSnapshots() {
+        const QString snapshotDir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+        if (snapshotDir.isEmpty()) QSKIP("ORANGE_UI_SNAPSHOT_DIR not set");
+        if (QGuiApplication::platformName() == "offscreen") {
+            QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
+            QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyhbd.ttc");
+        }
+        QVERIFY(QDir().mkpath(snapshotDir));
+        manager->pauseMonitoring();
+        manager->setDetectedDevice(DeviceManager::None, QString());
+        DeviceCheckWindow window;
+        window.show();
+        QTest::qWait(80);
+        const auto clearFocus = [&window]() {
+            if (QWidget *focused = QApplication::focusWidget()) focused->clearFocus();
+            QCoreApplication::processEvents();
+        };
+
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("未连接"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(), QStringLiteral("deviceDropZone"));
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-disconnected.png"));
+
+        manager->setDetectedDevice(DeviceManager::ADB, "first");
+        window.onDeviceInfoUpdated(details());
+        QCoreApplication::processEvents();
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("ADB 模式"));
+        QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(), QStringLiteral("deviceDropZone"));
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-adb.png"));
+
+        window.openRebootPopup(false);
+        QCoreApplication::processEvents();
+        QVERIFY(window.rebootPopup->isVisible());
+        QCOMPARE(window.rebootPopup->size(), QSize(268, 134));
+        QCOMPARE(window.rebootOptionButtons.size(), 4);
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-reboot-menu.png"));
+        window.closeRebootPopup(false);
+
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        window.onDeviceInfoUpdated(details());
+        QCoreApplication::processEvents();
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("Fastboot 模式"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(), QStringLiteral("deviceSafetyNote"));
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-fastboot.png"));
+
+        manager->setDetectedDevice(DeviceManager::ADB, "first");
+        window.onDeviceInfoUpdated(details());
+        QVERIFY(window.beginOperation());
+        window.fileTransfer.files = {QStringLiteral("boot.img"), QStringLiteral("vendor_boot.img")};
+        window.fileTransfer.next = 0;
+        window.updateUIForMode(manager->currentMode());
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("传输中"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(), QStringLiteral("deviceTransferProgress"));
+        QCOMPARE(window.transferCountLabel->text(), QStringLiteral("正在传输 1 / 2"));
+        QCOMPARE(window.transferPercentLabel->text(), QStringLiteral("50%"));
+        QCOMPARE(window.transferNameLabel->text(), QStringLiteral("boot.img"));
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-transfer.png"));
+
+        window.fileTransfer.files.clear();
+        window.operationLabelText = QStringLiteral("正在重启到 Fastboot…");
+        window.updateUIForMode(manager->currentMode());
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("执行中"));
+        QCOMPARE(window.slotStack->currentWidget()->objectName(),
+                 QStringLiteral("deviceOperationProgress"));
+        QCOMPARE(window.operationLabel->text(), QStringLiteral("正在重启到 Fastboot…"));
+        clearFocus();
+        QVERIFY(window.grab().save(snapshotDir + "/device-state-operation.png"));
+        window.finishOperation();
     }
 };
 

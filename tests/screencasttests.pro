@@ -40,3 +40,4 @@ include($$PWD/../protected-release.pri)
 include($$PWD/../openlist.pri)
 
 include($$PWD/../src/ui/floatingmenu.pri)
+include($$PWD/../src/ui/visualflash.pri)

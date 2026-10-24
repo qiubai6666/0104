@@ -302,7 +302,8 @@ private slots:
             drawer->show();
             drawer->layout()->activate();
             UIHelper::positionDrawer(drawer, menu.geometry());
-            QCOMPARE(drawer->size(), QSize(296, 336));
+            const int drawerHeight = drawer == &device ? 406 : int(UIHelper::DrawerHeight);
+            QCOMPARE(drawer->size(), QSize(UIHelper::DrawerWidth, drawerHeight));
             QVERIFY(drawer->height() < menu.height());
             QVERIFY(drawer->y() > menu.y());
             QVERIFY(drawer->geometry().bottom() < menu.geometry().bottom());
@@ -322,17 +323,18 @@ private slots:
             Q_ARG(QString, deviceInfo)));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         device.layout()->activate();
-        QCOMPARE(device.size(), QSize(296, 336));
-        bool deviceInfoShown = false;
-        for (auto *label : device.findChildren<QLabel *>()) {
-            if (label->text() != deviceInfo) continue;
-            deviceInfoShown = true;
-            QVERIFY2(label->heightForWidth(label->width()) <= label->height(),
-                     qPrintable(QString("Device information needs %1px but has %2px; drawer minimum %3px")
-                         .arg(label->heightForWidth(label->width())).arg(label->height())
-                         .arg(device.layout()->minimumSize().height())));
-        }
-        QVERIFY(deviceInfoShown);
+        QCOMPARE(device.size(), QSize(296, 406));
+        QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceName"))->text(),
+                 QStringLiteral("测试设备"));
+        QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceSerial"))->text(),
+                 QStringLiteral("TEST1234"));
+        QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceCodenameValue"))->text(),
+                 QStringLiteral("TEST"));
+        QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceSlotValue"))->text(),
+                 QStringLiteral("a"));
+        QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceUnlockValue"))->text(),
+                 QStringLiteral("已解锁"));
+        QVERIFY(device.findChild<QPushButton *>(QStringLiteral("deviceDetailsButton"))->isVisible());
         // Toggling a submenu reuses the same dimensions and still hides it.
         menu.repairWindow = new RepairWindow;
         menu.repairWindow->setAttribute(Qt::WA_DontShowOnScreen);
@@ -345,7 +347,6 @@ private slots:
         if (!output.isEmpty()) {
             const int menuY = 48;
             const int menuX = 16;
-            const int drawerY = menuY + (menu.height() - UIHelper::DrawerHeight) / 2;
             const int drawerStep = UIHelper::DrawerWidth + 18;
             const int drawerX = menuX + menu.width() + 18;
             QImage sheet(drawerX + drawers.size() * 2 * drawerStep, menuY + menu.height() + 20,
@@ -356,8 +357,10 @@ private slots:
             painter.setFont(QFont("Microsoft YaHei", 10));
             painter.drawText(16, 26, QStringLiteral("控制中心 296 × 452px / 嵌入子页（真实样式）+ 独立抽屉（测试替身）"));
             menu.render(&painter, QPoint(menuX, menuY));
-            for (int i = 0; i < drawers.size(); ++i)
-                drawers[i]->render(&painter, QPoint(drawerX + i * drawerStep, drawerY));
+            for (int i = 0; i < drawers.size(); ++i) {
+                const int centeredY = menuY + (menu.height() - drawers[i]->height()) / 2;
+                drawers[i]->render(&painter, QPoint(drawerX + i * drawerStep, centeredY));
+            }
             // 嵌入态子页预览：带 parent 构造即真实应用中的面板内翻页样式。
             RepairWindow embeddedRepair(&menu);
             PayloadWindow embeddedPayload(&menu);

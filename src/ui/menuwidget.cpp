@@ -33,6 +33,7 @@
 #include <QVBoxLayout>
 #include <QScreen>
 #include <QStandardPaths>
+#include <QStyle>
 #include <QTimer>
 #include <QUrl>
 #include <QCloseEvent>
@@ -1094,6 +1095,9 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
         auto *widget = qobject_cast<QWidget *>(watched);
         if (widget && isVisible() && widget->window() == this &&
             static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
+            if (deviceCheckWindow && deviceCheckWindow->isVisible() &&
+                deviceCheckWindow->dismissOverlay())
+                return true;
             if (devicePicker && devicePicker->isVisible()) closeDevicePicker();
             else collapsePanel();
             return true;
@@ -1102,7 +1106,8 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
     }
     // Do not walk widget ancestry for paint, timer or ordinary input events.
     if (type != QEvent::Show && type != QEvent::Hide && type != QEvent::WindowStateChange &&
-        type != QEvent::DragEnter && type != QEvent::DragMove && type != QEvent::Drop)
+        type != QEvent::DragEnter && type != QEvent::DragMove && type != QEvent::DragLeave &&
+        type != QEvent::Drop)
         return QWidget::eventFilter(watched, event);
     auto *widget = qobject_cast<QWidget *>(watched);
     if (type == QEvent::Show || type == QEvent::Hide || type == QEvent::WindowStateChange) {
@@ -1123,9 +1128,18 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
                 surface->setToolTip(surface->toolTip().isEmpty() ? hint : surface->toolTip() + '\n' + hint);
             }
         }
+        if (event->type() == QEvent::DragLeave) {
+            if (deviceCheckWindow) deviceCheckWindow->setDropHighlight(false);
+            return QWidget::eventFilter(watched, event);
+        }
         if (event->type() == QEvent::DragEnter || event->type() == QEvent::DragMove ||
             event->type() == QEvent::Drop) {
-            return handleFileDrop(surface, event);
+            const bool handled = handleFileDrop(surface, event);
+            const auto *drop = static_cast<QDropEvent *>(event);
+            const bool highlight = handled && event->type() != QEvent::Drop &&
+                drop->isAccepted() && deviceCheckWindow->canAcceptFileTransfer();
+            deviceCheckWindow->setDropHighlight(highlight);
+            return handled;
         }
     }
     return QWidget::eventFilter(watched, event);

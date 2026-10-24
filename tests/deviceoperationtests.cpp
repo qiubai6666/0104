@@ -987,7 +987,7 @@ void DeviceOperationTests::droppedFilesReachSharedStorage()
     QVERIFY(window.operationInProgress);
     QCOMPARE(DeviceOperationLease::owner(), &window);
     QVERIFY(!window.executeButton->isEnabled());
-    QVERIFY(window.statusLabel->text().contains("1/2"));
+    QVERIFY(window.transferCountLabel->text().contains("1 / 2"));
     QTRY_VERIFY_WITH_TIMEOUT(!window.operationInProgress, 5000);
     QTest::qWait(50);
     QCOMPARE(messages, 0);

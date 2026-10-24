@@ -11,16 +11,19 @@
 #include <QMessageBox>
 #include <QCoreApplication>
 #include <QVector>
-#include <QComboBox>
 #include <QMouseEvent>
 #include <QPointer>
 #include <QStringList>
+#include <QHash>
 #include "devicemanager.h"
 
-class QDialog;
 class QMimeData;
 class QDragEnterEvent;
+class QDragMoveEvent;
+class QDragLeaveEvent;
 class QDropEvent;
+class QStackedWidget;
+class QScrollArea;
 
 class DeviceCheckWindow : public QWidget
 {
@@ -32,6 +35,9 @@ public:
     
     void setPosition(int mainMenuX, int mainMenuY, int mainMenuHeight);
     bool isOperationInProgress() const { return operationInProgress; }
+    // 关闭详情浮层或重启目标菜单；返回是否消费了本次 Esc。
+    bool dismissOverlay();
+    bool isDetailsOpen() const;
 
 private slots:
     void onRebootButtonClicked();
@@ -45,7 +51,11 @@ private slots:
 
 protected:
     void closeEvent(QCloseEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void dragEnterEvent(QDragEnterEvent *event) override;
+    void dragMoveEvent(QDragMoveEvent *event) override;
+    void dragLeaveEvent(QDragLeaveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
     void mousePressEvent(QMouseEvent *event) override;
     void mouseMoveEvent(QMouseEvent *event) override;
@@ -70,29 +80,91 @@ private:
     void finishFileTransferProcess(QProcess *process, bool success, bool failedToStart = false);
     void finishFileTransfer(const QString &interruption = QString());
     void setupUI();
+    void buildDeviceCard(QWidget *parent);
+    void buildRebootSection(QWidget *parent);
+    void buildFlashSection(QWidget *parent);
+    void buildBottomSlot(QWidget *parent);
+    void buildRebootPopup();
+    void buildDetailsSheet();
     void updateUIForMode(DeviceManager::DeviceMode mode);
+    void updateDeviceCard();
+    void updateActionSection();
+    void updateBottomSlot();
+    void updateFooter();
+    void updateDetailsContent();
+    void updateDetailsScrollHint();
+    void updateDropZoneStyle();
+    void setDropHighlight(bool highlighted);
     void showDeviceDetails();
+    void closeDeviceDetails(bool restoreFocus = true);
+    void toggleRebootPopup();
+    void openRebootPopup(bool focusSelected);
+    void closeRebootPopup(bool restoreFocus = false);
+    void positionRebootPopup();
+    void setRebootTarget(int index, bool notifySelection = true);
+    void rebuildRebootOptions();
+    void mountClickAwayFilter(bool enabled);
     void flashPartition(const QString &partition);
     void performFlash(const QString &partition, const QString &imagePath);
     void waitForFastbootMode();
     
-    QVBoxLayout *mainLayout;
-    QLabel *statusLabel;
-    QLabel *infoLabel;
-    QComboBox *rebootComboBox;
-    QPushButton *executeButton;
-    QPushButton *cmdButton;
-    QPushButton *bootButton;
-    QPushButton *initBootButton;
+    QVBoxLayout *mainLayout = nullptr;
+    QWidget *deviceCard = nullptr;
+    QLabel *modePillLabel = nullptr;
+    QPushButton *detailsButton = nullptr;
+    QLabel *deviceNameLabel = nullptr;
+    QLabel *deviceSerialLabel = nullptr;
+    QLabel *deviceLinkLabel = nullptr;
+    QLabel *codenameValueLabel = nullptr;
+    QLabel *slotValueLabel = nullptr;
+    QLabel *unlockValueLabel = nullptr;
+    QWidget *connectedState = nullptr;
+    QWidget *emptyState = nullptr;
+    QPushButton *cmdButton = nullptr;
+    QPushButton *rebootSelectButton = nullptr;
+    QPushButton *executeButton = nullptr;
+    QPushButton *bootButton = nullptr;
+    QPushButton *initBootButton = nullptr;
+    QLabel *flashNoteLabel = nullptr;
+    QStackedWidget *slotStack = nullptr;
+    QWidget *dropZonePage = nullptr;
+    QWidget *dropWell = nullptr;
+    QLabel *dropTitleLabel = nullptr;
+    QLabel *dropSubLabel = nullptr;
+    QWidget *safetyPage = nullptr;
+    QWidget *transferPage = nullptr;
+    QLabel *transferCountLabel = nullptr;
+    QLabel *transferPercentLabel = nullptr;
+    QLabel *transferNameLabel = nullptr;
+    QWidget *transferProgressTrack = nullptr;
+    QWidget *operationPage = nullptr;
+    QLabel *operationLabel = nullptr;
+    QWidget *operationProgressTrack = nullptr;
+    QLabel *footLabel = nullptr;
+    QWidget *footDot = nullptr;
+    QWidget *rebootPopup = nullptr;
+    QVector<QPushButton *> rebootOptionButtons;
+    QStringList rebootTargets;
+    int rebootTargetIndex = 0;
+    QWidget *detailsSheet = nullptr;
+    QWidget *detailsPanel = nullptr;
+    QPushButton *detailsCloseButton = nullptr;
+    QScrollArea *detailsScrollArea = nullptr;
+    QLabel *detailsSubLabel = nullptr;
+    QLabel *detailsScrollHint = nullptr;
+    QHash<QString, QLabel *> detailsValueLabels;
+    QString lastInfoSnapshot;
+    QString operationLabelText;
     bool operationInProgress = false;
     bool monitoringPausedByOperation = false;
+    bool clickAwayFilterInstalled = false;
     
-    QProcess *currentProcess;
-    QTimer *waitTimer;
+    QProcess *currentProcess = nullptr;
+    QTimer *waitTimer = nullptr;
     QString pendingFlashPartition;
     QString pendingFlashImage;
     QString operationSerial;
-    int waitCounter;
+    int waitCounter = 0;
     
     struct FileTransfer {
         QStringList files;
@@ -104,10 +176,9 @@ private:
     QPointer<QWidget> fileTransferSource;
 
     // 拖动相关
-    bool isDragging;
+    bool isDragging = false;
     QPoint dragStartPosition;
-    QTimer *opacityTimer;
-    QPointer<QDialog> detailsDialog;
+    QTimer *opacityTimer = nullptr;
 };
 
 #endif // DEVICECHECKWINDOW_H

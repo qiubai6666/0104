@@ -1,124 +1,1126 @@
 #include "deviceoperationlease.h"
 #include "devicecheckwindow.h"
+#include "elidedlabel.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
 #include "uihelper.h"
 #include "devicemanager.h"
 
-#include <QScreen>
-#include <QGuiApplication>
-#include <QFile>
-#include <QDir>
+#include <QAbstractScrollArea>
+#include <QApplication>
+#include <QCloseEvent>
 #include <QDesktopServices>
-#include <QUrl>
-#include <QStandardPaths>
-#include <QThread>
+#include <QDir>
+#include <QDragEnterEvent>
+#include <QDragLeaveEvent>
+#include <QDragMoveEvent>
+#include <QDropEvent>
+#include <QEnterEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFileInfo>
-#include <QWindow>
-#include <QMoveEvent>
-#include <QCloseEvent>
-#include <QPainter>
-#include <QDialog>
-#include <QTextEdit>
-#include <QTextBlock>
-#include <QTextCursor>
-#include <QTextDocument>
-#include <QAbstractTextDocumentLayout>
-#include <QResizeEvent>
-#include <QProcessEnvironment>
-#include <QGridLayout>
-#include <QPointer>
-#include <QApplication>
-#include <QEvent>
+#include <QFontMetrics>
+#include <QGraphicsDropShadowEffect>
+#include <QGuiApplication>
+#include <QHBoxLayout>
+#include <QHash>
+#include <QHideEvent>
+#include <QKeyEvent>
+#include <QLinearGradient>
 #include <QMimeData>
-#include <QDragEnterEvent>
-#include <QDropEvent>
+#include <QMoveEvent>
+#include <QMouseEvent>
+#include <QPainter>
+#include <QPainterPath>
+#include <QPointer>
+#include <QProcessEnvironment>
+#include <QRadialGradient>
+#include <QResizeEvent>
+#include <QScreen>
+#include <QScrollArea>
+#include <QScrollBar>
+#include <QShowEvent>
+#include <QStackedWidget>
+#include <QStandardPaths>
+#include <QTimer>
+#include <QUrl>
+#include <QWindow>
+#include <QtMath>
+#include <cmath>
+#include <functional>
 
 namespace {
-// Keep a single selectable document, spreading fields rather than enlarging text.
-class DeviceDetailsText final : public QTextEdit
+
+constexpr qreal kTwoPi = 6.28318530717958647692;
+const QColor kInk("#22364a");
+const QColor kSub("#647585");
+const QColor kFaint("#8b9ba8");
+const QColor kAccent("#2f80ed");
+const QColor kAccentStrong("#1f63c7");
+const QColor kGreen("#1c9d5b");
+const QColor kGreenInk("#127645");
+const QColor kAmber("#d28b22");
+const QColor kAmberInk("#8b5a0b");
+const QColor kGreenBg("#eaf7f0");
+const QColor kAmberBg("#fbf3e3");
+const QColor kBlueBg("#eaf2fe");
+const QColor kField("#f7fafd");
+const QColor kFieldBorder("#d7e3ec");
+const QColor kDisabledField("#f3f6f9");
+const QColor kDisabledBorder("#e4ebf1");
+const QColor kDisabledText("#8fa0ae");
+const QColor kOutlineInk("#2c4356");
+
+QColor withAlpha(const QColor &color, int alpha)
+{
+    QColor result(color);
+    result.setAlpha(alpha);
+    return result;
+}
+
+QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal)
+{
+    QFont font;
+    font.setFamilies(QStringList() << QStringLiteral("Microsoft YaHei UI")
+                                   << QStringLiteral("Microsoft YaHei")
+                                   << QStringLiteral("Segoe UI"));
+    font.setStyleHint(QFont::SansSerif);
+    font.setPixelSize(pixelSize);
+    font.setWeight(weight);
+    return font;
+}
+
+QFont monoFont(int pixelSize, QFont::Weight weight = QFont::Normal)
+{
+    QFont font;
+    font.setFamilies(QStringList() << QStringLiteral("Consolas")
+                                   << QStringLiteral("Cascadia Mono")
+                                   << QStringLiteral("Courier New"));
+    font.setStyleHint(QFont::Monospace);
+    font.setPixelSize(pixelSize);
+    font.setWeight(weight);
+    return font;
+}
+
+void setTextColor(QWidget *widget, const QColor &color)
+{
+    QPalette palette = widget->palette();
+    palette.setColor(QPalette::WindowText, color);
+    palette.setColor(QPalette::Text, color);
+    widget->setPalette(palette);
+}
+
+QIcon toneIcon(const QString &name, const QColor &color, QWidget *reference)
+{
+    return UIHelper::menuIcon(name, color, reference ? reference->devicePixelRatioF() : 1.0);
+}
+
+QString primaryButtonStyle()
+{
+    return QStringLiteral(
+        "QPushButton { border:0; border-radius:10px; color:#ffffff;"
+        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
+        " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8bf2,stop:1 #2f80ed); }"
+        "QPushButton:hover:enabled { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2f80ed,stop:1 #2872d6); }"
+        "QPushButton:pressed:enabled { background:#2465b8; }"
+        "QPushButton:focus { border:2px solid #a8c8f5; }"
+        "QPushButton:disabled { background:#dde8f4; color:#7e93a6; }");
+}
+
+QString outlineButtonStyle()
+{
+    return QStringLiteral(
+        "QPushButton { border:1px solid #d7e3ec; border-radius:10px;"
+        " background:rgba(255,255,255,148); color:#2c4356;"
+        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
+        " padding:0 6px; }"
+        "QPushButton:hover:enabled { background:rgba(47,128,237,26); border-color:rgba(47,128,237,97); color:#1f63c7; }"
+        "QPushButton:pressed:enabled { background:rgba(47,128,237,44); }"
+        "QPushButton:focus { border-color:rgba(47,128,237,133); }"
+        "QPushButton:disabled { background:#f3f6f9; border-color:#e4ebf1; color:#8fa0ae; }");
+}
+
+QString ghostButtonStyle()
+{
+    return QStringLiteral(
+        "QPushButton { border:0; background:transparent; padding:0; color:#647585;"
+        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:11px; font-weight:600;"
+        " text-align:left; }"
+        "QPushButton:hover:enabled { color:#1f63c7; }"
+        "QPushButton:disabled { color:#8fa0ae; }");
+}
+
+QString sheetCloseStyle()
+{
+    return QStringLiteral(
+        "QPushButton { border:0; border-radius:9px; background:rgba(146,166,181,36); color:#647585; padding:0; }"
+        "QPushButton:hover { background:rgba(47,128,237,31); color:#1f63c7; }"
+        "QPushButton:pressed { background:rgba(47,128,237,51); }"
+        "QPushButton:focus { background:rgba(47,128,237,26); color:#1f63c7; }");
+}
+
+void addTextRow(QHash<QString, QString> *target, const QString &text)
+{
+    const QStringList lines = text.split(QLatin1Char('\n'));
+    for (const QString &raw : lines) {
+        const QString line = raw.trimmed();
+        if (line.isEmpty()) continue;
+        int separator = line.indexOf(QChar(0xff1a));
+        if (separator < 0) separator = line.indexOf(QLatin1Char(':'));
+        if (separator <= 0) continue;
+        QString key = line.left(separator).trimmed();
+        const QString value = line.mid(separator + 1).trimmed();
+        if (value.isEmpty()) continue;
+        if (key == QStringLiteral("代号") || key == QStringLiteral("设备代号"))
+            key = QStringLiteral("设备代号");
+        else if (key == QStringLiteral("分区") || key == QStringLiteral("活动分区")
+                 || key == QStringLiteral("A/B 分区"))
+            key = QStringLiteral("A/B 分区");
+        else if (key == QStringLiteral("解锁") || key == QStringLiteral("解锁状态"))
+            key = QStringLiteral("解锁状态");
+        target->insert(key, value);
+    }
+}
+
+QHash<QString, QString> parsedDetails(const QString &text)
+{
+    QHash<QString, QString> result;
+    addTextRow(&result, text);
+    return result;
+}
+
+QHash<QString, QString> detailFields(const QString &snapshot)
+{
+    QHash<QString, QString> fields = parsedDetails(snapshot);
+    auto *manager = DeviceManager::instance();
+    const QHash<QString, QString> basic = parsedDetails(manager->getDeviceDetails());
+    for (auto it = basic.constBegin(); it != basic.constEnd(); ++it) fields.insert(it.key(), it.value());
+    const QHash<QString, QString> extended = parsedDetails(manager->getExtendedDeviceDetails());
+    if (!extended.isEmpty()) {
+        const QString extendedSerial = extended.value(QStringLiteral("设备序列号"));
+        const QString serial = manager->deviceSerial();
+        if (extendedSerial.isEmpty() || extendedSerial == QStringLiteral("未知")
+            || serial.isEmpty() || extendedSerial == serial) {
+            for (auto it = extended.constBegin(); it != extended.constEnd(); ++it)
+                fields.insert(it.key(), it.value());
+        }
+    }
+    return fields;
+}
+
+bool isKnown(const QString &value)
+{
+    return !value.isEmpty() && value != QStringLiteral("未知")
+           && value != QStringLiteral("获取中…") && value != QStringLiteral("—");
+}
+
+enum UiState {
+    StateDisconnected,
+    StateAdb,
+    StateFastboot,
+    StateTransfer,
+    StateOperation
+};
+
+class ModePill final : public QLabel
 {
 public:
-    explicit DeviceDetailsText(QWidget *parent) : QTextEdit(parent) {}
-
-    void setDetails(const QString &details)
+    explicit ModePill(QWidget *parent = nullptr) : QLabel(parent)
     {
-        if (toPlainText() == details) return;
-        setPlainText(details);
-        distributeFields();
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFont(uiFont(10, QFont::DemiBold));
+        setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
+    }
+
+    void setTone(const QColor &textColor, const QColor &dotColor,
+                 const QColor &fillColor, const QColor &borderColor)
+    {
+        m_textColor = textColor;
+        m_dotColor = dotColor;
+        m_fillColor = fillColor;
+        m_borderColor = borderColor;
+        update();
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(QFontMetrics(font()).horizontalAdvance(text()) + 25, 20);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(m_borderColor, 1));
+        painter.setBrush(m_fillColor);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(m_dotColor);
+        painter.drawEllipse(QRectF(7.5, 7.5, 5, 5));
+        painter.setPen(m_textColor);
+        painter.setFont(font());
+        painter.drawText(QRectF(17, 0, width() - 21, height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, text());
+    }
+
+private:
+    QColor m_textColor = kGreenInk;
+    QColor m_dotColor = kGreen;
+    QColor m_fillColor = kGreenBg;
+    QColor m_borderColor = withAlpha(kGreen, 36);
+};
+
+class DeviceCard final : public QWidget
+{
+public:
+    explicit DeviceCard(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_Hover, true);
+    }
+
+    void setInteractive(bool interactive)
+    {
+        if (m_interactive == interactive) return;
+        m_interactive = interactive;
+        setCursor(interactive ? Qt::PointingHandCursor : Qt::ArrowCursor);
+        update();
+    }
+
+    std::function<void()> onDoubleClick;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath path;
+        path.addRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14);
+        painter.setClipPath(path);
+
+        QLinearGradient base(0, 0, width(), height());
+        base.setColorAt(0, QColor(255, 255, 255, 252));
+        base.setColorAt(1, QColor(246, 251, 254, 242));
+        painter.fillPath(path, base);
+
+        QRadialGradient glow(QPointF(width() - 4, 0), width() * 0.58);
+        glow.setColorAt(0, withAlpha(kAccent, m_hover ? 36 : 26));
+        glow.setColorAt(1, withAlpha(kAccent, 0));
+        painter.fillPath(path, glow);
+
+        painter.setClipping(false);
+        painter.setPen(QPen(m_hover && m_interactive ? withAlpha(kAccent, 77) : withAlpha(QColor(108, 147, 173), 56),
+                            1));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14);
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        QWidget::enterEvent(event);
+        if (!m_interactive) return;
+        m_hover = true;
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QWidget::leaveEvent(event);
+        m_hover = false;
+        update();
+    }
+
+    void mouseDoubleClickEvent(QMouseEvent *event) override
+    {
+        if (m_interactive && event->button() == Qt::LeftButton && onDoubleClick) {
+            onDoubleClick();
+            event->accept();
+            return;
+        }
+        QWidget::mouseDoubleClickEvent(event);
+    }
+
+private:
+    bool m_interactive = false;
+    bool m_hover = false;
+};
+
+class InfoLinkButton final : public QPushButton
+{
+public:
+    explicit InfoLinkButton(QWidget *parent = nullptr) : QPushButton(QStringLiteral("全部信息"), parent)
+    {
+        setFlat(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
+        setFont(uiFont(11, QFont::DemiBold));
+        setAttribute(Qt::WA_Hover, true);
+    }
+
+    QSize sizeHint() const override
+    {
+        return QSize(QFontMetrics(font()).horizontalAdvance(text()) + 22, 20);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const bool active = underMouse() || hasFocus();
+        if (active) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(withAlpha(kAccent, isDown() ? 36 : 26));
+            painter.drawRoundedRect(QRectF(rect()), 6, 6);
+        }
+        painter.setPen(active ? kAccentStrong : kSub);
+        painter.setFont(font());
+        painter.drawText(QRectF(4, 0, width() - 18, height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, text());
+        const qreal x = width() - 12;
+        const qreal y = height() / 2.0;
+        painter.setPen(QPen(active ? kAccentStrong : kSub, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF chevron[] = {QPointF(x - 2.5, y - 4.5), QPointF(x + 2.5, y), QPointF(x - 2.5, y + 4.5)};
+        painter.drawPolyline(chevron, 3);
+        if (hasFocus()) {
+            painter.setPen(QPen(withAlpha(kAccent, 56), 1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+        }
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        QPushButton::enterEvent(event);
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QPushButton::leaveEvent(event);
+        update();
+    }
+
+    void changeEvent(QEvent *event) override
+    {
+        QPushButton::changeEvent(event);
+        if (event->type() == QEvent::EnabledChange) update();
+    }
+};
+
+class SelectButton final : public QPushButton
+{
+public:
+    explicit SelectButton(const QIcon &powerIcon, QWidget *parent = nullptr)
+        : QPushButton(QStringLiteral("重启到系统"), parent)
+        , m_powerIcon(powerIcon)
+    {
+        setFlat(true);
+        setCursor(Qt::PointingHandCursor);
+        setFocusPolicy(Qt::StrongFocus);
+        setFont(uiFont(12, QFont::DemiBold));
+        setAttribute(Qt::WA_Hover, true);
+        setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    }
+
+    void setExpanded(bool expanded)
+    {
+        if (m_expanded == expanded) return;
+        m_expanded = expanded;
+        update();
+    }
+
+    bool isExpanded() const { return m_expanded; }
+
+    QSize sizeHint() const override { return QSize(178, 40); }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QColor fill = kField;
+        QColor border = kFieldBorder;
+        if (!isEnabled()) {
+            fill = kDisabledField;
+            border = kDisabledBorder;
+        } else if (m_expanded) {
+            fill = Qt::white;
+            border = withAlpha(kAccent, 115);
+        } else if (underMouse()) {
+            fill = Qt::white;
+            border = withAlpha(kAccent, 102);
+        }
+        painter.setPen(QPen(border, 1));
+        painter.setBrush(fill);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
+        if (hasFocus()) {
+            painter.setPen(QPen(withAlpha(kAccent, 133), 1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5), 9, 9);
+        }
+
+        const QColor content = isEnabled() ? kSub : kDisabledText;
+        if (!m_powerIcon.isNull()) {
+            m_powerIcon.paint(&painter, QRect(10, (height() - 13) / 2, 13, 13),
+                              Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
+        }
+        const int textLeft = 30;
+        const int textRight = width() - 26;
+        painter.setPen(isEnabled() ? kInk : kDisabledText);
+        painter.setFont(font());
+        const QString shown = QFontMetrics(font()).elidedText(text(), Qt::ElideRight,
+                                                              qMax(0, textRight - textLeft));
+        painter.drawText(QRect(textLeft, 0, qMax(0, textRight - textLeft), height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, shown);
+
+        const qreal x = width() - 16;
+        const qreal y = height() / 2.0;
+        painter.setPen(QPen(content, 1.7, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        const QPointF chevron[] = {
+            QPointF(x - 4, y + (m_expanded ? 2 : -2)),
+            QPointF(x, y + (m_expanded ? -2 : 2)),
+            QPointF(x + 4, y + (m_expanded ? 2 : -2))};
+        painter.drawPolyline(chevron, 3);
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        QPushButton::enterEvent(event);
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QPushButton::leaveEvent(event);
+        update();
+    }
+
+    void changeEvent(QEvent *event) override
+    {
+        QPushButton::changeEvent(event);
+        if (event->type() == QEvent::EnabledChange) update();
+    }
+
+private:
+    QIcon m_powerIcon;
+    bool m_expanded = false;
+};
+
+class RebootOptionButton final : public QPushButton
+{
+public:
+    RebootOptionButton(const QString &text, const QIcon &icon, const QIcon &checkIcon,
+                       QWidget *parent = nullptr)
+        : QPushButton(text, parent)
+        , m_icon(icon)
+        , m_checkIcon(checkIcon)
+    {
+        setFlat(true);
+        setCursor(Qt::PointingHandCursor);
+        setFont(uiFont(12));
+        setFixedHeight(31);
+        setAttribute(Qt::WA_Hover, true);
+        setFocusPolicy(Qt::NoFocus);
+    }
+
+    void setSelected(bool selected)
+    {
+        if (m_selected == selected) return;
+        m_selected = selected;
+        setFont(uiFont(12, selected ? QFont::DemiBold : QFont::Normal));
+        setFocusPolicy(selected ? Qt::StrongFocus : Qt::NoFocus);
+        update();
+    }
+
+    bool isSelected() const { return m_selected; }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        if (m_selected || underMouse()) {
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(withAlpha(kAccent, m_selected ? 14 : 26));
+            painter.drawRoundedRect(QRectF(rect()), 7, 7);
+        }
+        if (hasFocus()) {
+            painter.setPen(QPen(withAlpha(kAccent, 102), 1.5));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
+        }
+        if (!m_icon.isNull()) {
+            m_icon.paint(&painter, QRect(9, (height() - 13) / 2, 13, 13),
+                         Qt::AlignCenter, QIcon::Normal);
+        }
+        painter.setPen(m_selected ? kAccentStrong : kInk);
+        painter.setFont(font());
+        const QString shown = QFontMetrics(font()).elidedText(text(), Qt::ElideRight, qMax(0, width() - 53));
+        painter.drawText(QRect(30, 0, qMax(0, width() - 53), height()),
+                         Qt::AlignLeft | Qt::AlignVCenter, shown);
+        if (m_selected && !m_checkIcon.isNull()) {
+            m_checkIcon.paint(&painter, QRect(width() - 21, (height() - 12) / 2, 12, 12),
+                              Qt::AlignCenter, QIcon::Normal);
+        }
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        QPushButton::enterEvent(event);
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QPushButton::leaveEvent(event);
+        update();
+    }
+
+private:
+    QIcon m_icon;
+    QIcon m_checkIcon;
+    bool m_selected = false;
+};
+
+class PopupSurface final : public QWidget
+{
+public:
+    explicit PopupSurface(QWidget *parent = nullptr) : QWidget(parent) {}
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(QPen(withAlpha(QColor(111, 144, 166), 77), 1));
+        painter.setBrush(Qt::white);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    }
+};
+
+class ProgressTrack final : public QWidget
+{
+public:
+    explicit ProgressTrack(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(16);
+        connect(m_timer, &QTimer::timeout, this, [this]() {
+            m_phase = (m_phase + 16) % 1250;
+            update();
+        });
+    }
+
+    void setTone(const QColor &tone)
+    {
+        m_tone = tone;
+        update();
+    }
+
+    void setValue(qreal value)
+    {
+        m_value = qBound<qreal>(0, value, 1);
+        update();
+    }
+
+    void setIndeterminate(bool indeterminate)
+    {
+        if (m_indeterminate == indeterminate) return;
+        m_indeterminate = indeterminate;
+        updateTimer();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF rect(0, 0, width(), height());
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(withAlpha(m_tone, 38));
+        painter.drawRoundedRect(rect, height() / 2.0, height() / 2.0);
+        painter.setBrush(m_tone);
+        if (m_indeterminate) {
+            const qreal fillWidth = width() * 0.34;
+            const qreal progress = m_phase / 1250.0;
+            const qreal x = -fillWidth * 1.1 + progress * fillWidth * 4.3;
+            painter.drawRoundedRect(QRectF(x, 0, fillWidth, height()), height() / 2.0, height() / 2.0);
+        } else if (m_value > 0) {
+            painter.drawRoundedRect(QRectF(0, 0, qMax<qreal>(height(), width() * m_value), height()),
+                                    height() / 2.0, height() / 2.0);
+        }
+    }
+
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        updateTimer();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        QWidget::hideEvent(event);
+        updateTimer();
+    }
+
+private:
+    void updateTimer()
+    {
+        if (m_indeterminate && isVisible()) m_timer->start();
+        else m_timer->stop();
+    }
+
+    QTimer *m_timer = nullptr;
+    QColor m_tone = kAccent;
+    qreal m_value = 0;
+    int m_phase = 0;
+    bool m_indeterminate = false;
+};
+
+class WellWidget final : public QWidget
+{
+public:
+    explicit WellWidget(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setFixedSize(30, 30);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(16);
+        connect(m_timer, &QTimer::timeout, this, [this]() {
+            m_angle = (m_angle + 18) % 360;
+            update();
+        });
+    }
+
+    void setIcon(const QIcon &icon)
+    {
+        m_icon = icon;
+        m_spinner = false;
+        updateTimer();
+        update();
+    }
+
+    void setTone(const QColor &tone)
+    {
+        m_tone = tone;
+        update();
+    }
+
+    void setMuted(bool muted)
+    {
+        m_muted = muted;
+        update();
+    }
+
+    void setSpinner(bool spinner)
+    {
+        m_spinner = spinner;
+        updateTimer();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const QRectF rect = QRectF(this->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        QColor fill = withAlpha(Qt::white, m_tone == kAmber ? 170 : 210);
+        QColor border = withAlpha(m_tone, 51);
+        if (m_muted) {
+            fill = Qt::transparent;
+            border = withAlpha(QColor(120, 150, 170), 41);
+        }
+        painter.setPen(QPen(border, 1));
+        painter.setBrush(fill);
+        painter.drawRoundedRect(rect, 9, 9);
+
+        if (m_spinner) {
+            painter.save();
+            painter.translate(width() / 2.0, height() / 2.0);
+            painter.rotate(m_angle);
+            painter.setBrush(Qt::NoBrush);
+            painter.setPen(QPen(withAlpha(m_tone, 56), 2, Qt::SolidLine, Qt::RoundCap));
+            painter.drawEllipse(QRectF(-7, -7, 14, 14));
+            painter.setPen(QPen(m_tone, 2, Qt::SolidLine, Qt::RoundCap));
+            painter.drawArc(QRectF(-7, -7, 14, 14), 60 * 16, 250 * 16);
+            painter.restore();
+        } else if (!m_icon.isNull()) {
+            m_icon.paint(&painter, QRect((width() - 14) / 2, (height() - 14) / 2, 14, 14),
+                         Qt::AlignCenter, QIcon::Normal);
+        }
+    }
+
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        updateTimer();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        QWidget::hideEvent(event);
+        updateTimer();
+    }
+
+private:
+    void updateTimer()
+    {
+        if (m_spinner && isVisible()) m_timer->start();
+        else m_timer->stop();
+    }
+
+    QTimer *m_timer = nullptr;
+    QIcon m_icon;
+    QColor m_tone = kAccent;
+    int m_angle = 0;
+    bool m_spinner = false;
+    bool m_muted = false;
+};
+
+class StatusDot final : public QWidget
+{
+public:
+    explicit StatusDot(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(50);
+        connect(m_timer, &QTimer::timeout, this, [this]() {
+            m_phase = (m_phase + 50) % 2200;
+            update();
+        });
+    }
+
+    void setColor(const QColor &color)
+    {
+        m_color = color;
+        update();
+    }
+
+    void setPulse(bool pulse)
+    {
+        m_pulse = pulse;
+        updateTimer();
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QColor color = m_color;
+        if (m_pulse && width() > 2) {
+            const qreal wave = 0.5 + 0.5 * std::cos(kTwoPi * m_phase / 2200.0);
+            color.setAlphaF(0.35 + 0.65 * wave);
+        }
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(color);
+        painter.drawEllipse(QRectF(rect()));
+    }
+
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        updateTimer();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        QWidget::hideEvent(event);
+        updateTimer();
+    }
+
+private:
+    void updateTimer()
+    {
+        if (m_pulse && isVisible()) m_timer->start();
+        else m_timer->stop();
+    }
+
+    QTimer *m_timer = nullptr;
+    QColor m_color = kGreen;
+    int m_phase = 0;
+    bool m_pulse = false;
+};
+
+class RadarWidget final : public QWidget
+{
+public:
+    explicit RadarWidget(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setFixedSize(48, 48);
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_icon = toneIcon(QStringLiteral("smartphone"), kAccent, this);
+        m_timer = new QTimer(this);
+        m_timer->setInterval(33);
+        connect(m_timer, &QTimer::timeout, this, [this]() {
+            m_phase = (m_phase + 33) % 2600;
+            update();
+        });
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const qreal progress = (m_phase % 2600) / 2600.0;
+        const qreal pulse = qMin<qreal>(1.0, progress / 0.7);
+        if (pulse < 1.0) {
+            const qreal radius = 19 + 5 * pulse;
+            painter.setPen(QPen(withAlpha(kAccent, int(41 * (1.0 - pulse))), 1));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawEllipse(QPointF(24, 24), radius, radius);
+        }
+        painter.setPen(QPen(withAlpha(kAccent, 71), 1, Qt::DashLine, Qt::RoundCap));
+        painter.setBrush(withAlpha(kAccent, 26));
+        painter.drawEllipse(QRectF(5, 5, 38, 38));
+        if (!m_icon.isNull())
+            m_icon.paint(&painter, QRect(16, 16, 16, 16), Qt::AlignCenter, QIcon::Normal);
+    }
+
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        m_timer->start();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        QWidget::hideEvent(event);
+        m_timer->stop();
+    }
+
+private:
+    QTimer *m_timer = nullptr;
+    QIcon m_icon;
+    int m_phase = 0;
+};
+
+class Hairline final : public QWidget
+{
+public:
+    explicit Hairline(QWidget *parent = nullptr) : QWidget(parent)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.fillRect(rect(), withAlpha(QColor(120, 150, 170), 41));
+    }
+
+};
+
+class GradientOverlay final : public QWidget
+{
+public:
+    explicit GradientOverlay(bool top, QWidget *parent = nullptr)
+        : QWidget(parent), m_top(top)
+    {
+        setAttribute(Qt::WA_TransparentForMouseEvents);
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        QLinearGradient gradient(0, 0, 0, height());
+        const QColor base(253, 254, 255, 255);
+        gradient.setColorAt(m_top ? 0.0 : 1.0, base);
+        gradient.setColorAt(m_top ? 1.0 : 0.0, withAlpha(base, 0));
+        painter.fillRect(rect(), gradient);
+    }
+
+private:
+    bool m_top = true;
+};
+
+class FadeScrollArea final : public QScrollArea
+{
+public:
+    explicit FadeScrollArea(QWidget *parent = nullptr) : QScrollArea(parent)
+    {
+        setFrameShape(QFrame::NoFrame);
+        viewport()->setAutoFillBackground(false);
+        setAttribute(Qt::WA_TranslucentBackground);
+        setStyleSheet(QStringLiteral(
+            "QScrollArea { background:transparent; border:none; }"
+            "QScrollArea > QWidget > QWidget { background:transparent; }"
+            "QScrollBar:vertical { background:transparent; width:4px; margin:0; }"
+            "QScrollBar::handle:vertical { background:rgba(105,142,162,71); border-radius:2px; min-height:24px; }"
+            "QScrollBar::handle:vertical:hover { background:rgba(105,142,162,120); }"
+            "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
+            "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background:transparent; }"));
+        m_topFade = new GradientOverlay(true, this);
+        m_bottomFade = new GradientOverlay(false, this);
+        m_topFade->hide();
+        m_bottomFade->hide();
+    }
+
+    void setEdgeFades(bool top, bool bottom)
+    {
+        m_topFade->setVisible(top);
+        m_bottomFade->setVisible(bottom);
+        if (top) m_topFade->raise();
+        if (bottom) m_bottomFade->raise();
     }
 
 protected:
     void resizeEvent(QResizeEvent *event) override
     {
-        QTextEdit::resizeEvent(event);
-        distributeFields();
+        QScrollArea::resizeEvent(event);
+        const QRect viewportRect = viewport()->geometry();
+        m_topFade->setGeometry(viewportRect.x(), viewportRect.y(), viewportRect.width(), 12);
+        m_bottomFade->setGeometry(viewportRect.x(), viewportRect.bottom() - 15,
+                                  viewportRect.width(), 16);
     }
 
 private:
-    void distributeFields()
-    {
-        auto *doc = document();
-        if (doc->blockCount() < 2 || viewport()->height() <= 0) return;
-        const QTextCursor selection = textCursor();
-        auto setGap = [doc](qreal gap) {
-            for (QTextBlock block = doc->begin(); block.isValid(); block = block.next()) {
-                QTextCursor cursor(block);
-                auto format = block.blockFormat();
-                format.setTopMargin(0);
-                format.setBottomMargin(block.next().isValid() ? gap : 0);
-                cursor.setBlockFormat(format);
-            }
-        };
-        // Measure wrapped lines first: a full kernel version can span several lines.
-        setGap(0);
-        const qreal naturalHeight = doc->documentLayout()->documentSize().height();
-        const qreal gap = qMax<qreal>(0, (viewport()->height() - naturalHeight - 1)
-                                       / (doc->blockCount() - 1));
-        setGap(gap);
-        setTextCursor(selection);
-    }
+    GradientOverlay *m_topFade = nullptr;
+    GradientOverlay *m_bottomFade = nullptr;
 };
 
-class DeviceDetailsDialog final : public QDialog
+class DropSurface final : public QWidget
 {
 public:
-    explicit DeviceDetailsDialog(const QString &details, QWidget *parent = nullptr)
-        : QDialog(parent)
+    explicit DropSurface(QWidget *parent = nullptr) : QWidget(parent)
     {
-        setWindowFlags(Qt::Tool | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
-        setAttribute(Qt::WA_TranslucentBackground);
-        setModal(false);
-        setObjectName(QStringLiteral("deviceDetailsDialog"));
-
-        auto *surface = new QWidget(this);
-        surface->setObjectName(QStringLiteral("deviceDetailsSurface"));
-        auto *outer = new QVBoxLayout(this);
-        outer->setContentsMargins(0, 0, 0, 0);
-        outer->addWidget(surface);
-
-        auto *layout = new QVBoxLayout(surface);
-        layout->setContentsMargins(12, 12, 12, 12);
-        layout->setSpacing(0);
-
-        auto *editor = new DeviceDetailsText(surface);
-        editor->setObjectName(QStringLiteral("deviceDetailsText"));
-        editor->setReadOnly(true);
-        editor->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
-        editor->setDetails(details);
-        editor->setLineWrapMode(QTextEdit::WidgetWidth);
-        editor->setFrameShape(QFrame::NoFrame);
-        editor->setVerticalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        editor->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-        layout->addWidget(editor, 1);
-
-        setStyleSheet(QStringLiteral(
-            "QWidget#deviceDetailsSurface { background:#FFFFFF; border:1px solid #D6E2EE; border-radius:12px; }"
-            "QTextEdit#deviceDetailsText { color:#2c3e50; background:#F3F7FC; border:1px solid #D6E2EE; border-radius:8px; padding:8px; font-size:11px; selection-background-color:#B8D8E5; }"));
+        setAttribute(Qt::WA_Hover, true);
+        setCursor(Qt::ArrowCursor);
     }
+
+    void setActive(bool active)
+    {
+        m_active = active;
+        setCursor(active ? Qt::DragCopyCursor : Qt::ArrowCursor);
+        update();
+    }
+
+    void setHighlighted(bool highlighted)
+    {
+        if (m_highlighted == highlighted) return;
+        m_highlighted = highlighted;
+        update();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const bool lit = m_active && (m_highlighted || m_hover);
+        const QColor border = m_active ? withAlpha(kAccent, lit ? 148 : 77)
+                                       : withAlpha(QColor(120, 150, 170), 41);
+        const QColor fill = m_active ? withAlpha(kAccent, lit ? 26 : 11)
+                                     : withAlpha(QColor(120, 150, 170), 11);
+        painter.setPen(QPen(border, 1, lit ? Qt::SolidLine : Qt::DashLine));
+        painter.setBrush(fill);
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    }
+
+    void enterEvent(QEnterEvent *event) override
+    {
+        QWidget::enterEvent(event);
+        if (!m_active) return;
+        m_hover = true;
+        update();
+    }
+
+    void leaveEvent(QEvent *event) override
+    {
+        QWidget::leaveEvent(event);
+        m_hover = false;
+        update();
+    }
+
+private:
+    bool m_active = false;
+    bool m_highlighted = false;
+    bool m_hover = false;
 };
-}
+
+class NoticePanel final : public QWidget
+{
+public:
+    explicit NoticePanel(const QColor &tone, QWidget *parent = nullptr)
+        : QWidget(parent), m_tone(tone) {}
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        const bool amber = m_tone == kAmber;
+        painter.setPen(QPen(withAlpha(m_tone, amber ? 56 : 46), 1));
+        painter.setBrush(amber ? kAmberBg : withAlpha(kAccent, 26));
+        painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
+    }
+
+private:
+    QColor m_tone;
+};
+
+class DetailsOverlay final : public QWidget
+{
+public:
+    explicit DetailsOverlay(QWidget *parent = nullptr) : QWidget(parent) {}
+
+    void setPanel(QWidget *panel) { m_panel = panel; }
+
+    void setRoundedTop(bool rounded)
+    {
+        m_roundedTop = rounded;
+        update();
+    }
+
+    std::function<void()> outsideClick;
+
+protected:
+    void paintEvent(QPaintEvent *) override
+    {
+        QPainter painter(this);
+        painter.setRenderHint(QPainter::Antialiasing);
+        QPainterPath path;
+        const QRectF area(rect());
+        if (m_roundedTop) {
+            path.addRoundedRect(area, 24, 24);
+        } else {
+            path.moveTo(area.left(), area.top());
+            path.lineTo(area.right(), area.top());
+            path.lineTo(area.right(), area.bottom() - 24);
+            path.quadTo(area.right(), area.bottom(), area.right() - 24, area.bottom());
+            path.lineTo(area.left() + 24, area.bottom());
+            path.quadTo(area.left(), area.bottom(), area.left(), area.bottom() - 24);
+            path.closeSubpath();
+        }
+        painter.fillPath(path, QColor(22, 38, 52, 77));
+    }
+
+    void mousePressEvent(QMouseEvent *event) override
+    {
+        if (event->button() == Qt::LeftButton && m_panel
+            && !m_panel->geometry().contains(event->position().toPoint())) {
+            if (outsideClick) outsideClick();
+            event->accept();
+            return;
+        }
+        QWidget::mousePressEvent(event);
+    }
+
+private:
+    QWidget *m_panel = nullptr;
+    bool m_roundedTop = false;
+};
+
+} // namespace
+
 DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     : QWidget(parent)
     , currentProcess(nullptr)
@@ -126,7 +1128,6 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     , waitCounter(0)
     , isDragging(false)
     , opacityTimer(nullptr)
-    , detailsDialog(nullptr)
 {
     setAcceptDrops(true);
 
@@ -140,47 +1141,46 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     setAttribute(Qt::WA_DeleteOnClose, false);
     setAttribute(Qt::WA_QuitOnClose, false);
     setProperty(DeviceOperationLease::RetainedWindowProperty, true);
-    
-    // 设置窗口标题
+
     setWindowTitle("设备检测");
-    
-    // 初始化透明度恢复定时器
+
     opacityTimer = new QTimer(this);
     opacityTimer->setSingleShot(true);
     connect(opacityTimer, &QTimer::timeout, this, &DeviceCheckWindow::restoreOpacity);
-    
+
     setupUI();
-    
-    // 位置将由 setPosition() 设置
-    
-    // 连接设备管理器的信号
-    connect(DeviceManager::instance(), &DeviceManager::deviceModeChanged,
+
+    auto *manager = DeviceManager::instance();
+    connect(manager, &DeviceManager::deviceModeChanged,
             this, &DeviceCheckWindow::onDeviceModeChanged);
-    connect(DeviceManager::instance(), &DeviceManager::deviceDetailsUpdated,
+    connect(manager, &DeviceManager::deviceDetailsUpdated,
             this, &DeviceCheckWindow::onDeviceInfoUpdated);
-    connect(DeviceManager::instance(), &DeviceManager::extendedDeviceDetailsUpdated,
+    connect(manager, &DeviceManager::extendedDeviceDetailsUpdated,
             this, [this](const QString &) {
-        if (detailsDialog && detailsDialog->isVisible()) {
-            static_cast<DeviceDetailsText *>(detailsDialog->findChild<QTextEdit *>(QStringLiteral("deviceDetailsText")))->setDetails(
-                DeviceManager::instance()->getExtendedDeviceDetails());
-        }
+        updateDeviceCard();
+        if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
     });
-    
-    // 确保设备监控已启动
-    DeviceManager::instance()->ensureMonitoring();
-    
-    // 更新初始状态
-    updateUIForMode(DeviceManager::instance()->currentMode());
-    
-    // 如果有设备信息，立即显示
-    QString deviceInfo = DeviceManager::instance()->getDeviceDetails();
-    if (!deviceInfo.isEmpty()) {
-        infoLabel->setText(deviceInfo);
-    }
+    connect(manager, &DeviceManager::deviceSelectionChanged,
+            this, [this](const QString &) {
+        lastInfoSnapshot.clear();
+        updateDeviceCard();
+        if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
+    });
+
+    manager->ensureMonitoring();
+
+    updateUIForMode(manager->currentMode());
+
+    const QString deviceInfo = manager->getDeviceDetails();
+    if (!deviceInfo.isEmpty()) onDeviceInfoUpdated(deviceInfo);
 }
 
 DeviceCheckWindow::~DeviceCheckWindow()
 {
+    if (clickAwayFilterInstalled) {
+        qApp->removeEventFilter(this);
+        clickAwayFilterInstalled = false;
+    }
     // 真正销毁时先断开业务回调，避免终止进程触发下一步操作。
     if (currentProcess) {
         disconnect(currentProcess, nullptr, this, nullptr);
@@ -198,8 +1198,31 @@ DeviceCheckWindow::~DeviceCheckWindow()
 
 void DeviceCheckWindow::closeEvent(QCloseEvent *event)
 {
+    closeRebootPopup(false);
+    closeDeviceDetails(false);
     // Active reboot/flash/transfer operations continue in the retained window.
     QWidget::closeEvent(event);
+}
+
+void DeviceCheckWindow::hideEvent(QHideEvent *event)
+{
+    closeRebootPopup(false);
+    closeDeviceDetails(false);
+    setDropHighlight(false);
+    QWidget::hideEvent(event);
+}
+
+void DeviceCheckWindow::resizeEvent(QResizeEvent *event)
+{
+    QWidget::resizeEvent(event);
+    if (detailsSheet) {
+        detailsSheet->setGeometry(rect());
+        static_cast<DetailsOverlay *>(detailsSheet)->setRoundedTop(isWindow());
+        if (detailsSheet->isVisible() && detailsPanel) {
+            detailsPanel->setFixedHeight(qMax(160, qMin(402, height() - 28)));
+        }
+    }
+    if (rebootPopup && rebootPopup->isVisible()) positionRebootPopup();
 }
 
 bool DeviceCheckWindow::beginOperation()
@@ -219,8 +1242,10 @@ bool DeviceCheckWindow::beginOperation()
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", leaseError, this);
         return false;
     }
+    closeRebootPopup(false);
     operationSerial = serial;
     operationInProgress = true;
+    operationLabelText = QStringLiteral("正在准备设备操作…");
     updateUIForMode(DeviceManager::instance()->currentMode());
     return true;
 }
@@ -243,6 +1268,8 @@ void DeviceCheckWindow::finishOperation()
         DeviceManager::instance()->resumeMonitoring();
     }
     operationInProgress = false;
+    operationLabelText.clear();
+    closeRebootPopup(false);
     updateUIForMode(DeviceManager::instance()->currentMode());
 }
 
@@ -352,6 +1379,7 @@ void DeviceCheckWindow::dragEnterEvent(QDragEnterEvent *event)
     if (event->possibleActions().testFlag(Qt::CopyAction) && canAcceptFileTransfer()
         && !droppedFiles(event->mimeData()).isEmpty()) {
         // ADB push copies files; never tell Explorer to remove the local originals.
+        setDropHighlight(true);
         event->setDropAction(Qt::CopyAction);
         event->accept();
     } else {
@@ -359,8 +1387,27 @@ void DeviceCheckWindow::dragEnterEvent(QDragEnterEvent *event)
     }
 }
 
+void DeviceCheckWindow::dragMoveEvent(QDragMoveEvent *event)
+{
+    if (event->possibleActions().testFlag(Qt::CopyAction) && canAcceptFileTransfer()
+        && !droppedFiles(event->mimeData()).isEmpty()) {
+        setDropHighlight(true);
+        event->setDropAction(Qt::CopyAction);
+        event->accept();
+    } else {
+        event->ignore();
+    }
+}
+
+void DeviceCheckWindow::dragLeaveEvent(QDragLeaveEvent *event)
+{
+    setDropHighlight(false);
+    QWidget::dragLeaveEvent(event);
+}
+
 void DeviceCheckWindow::dropEvent(QDropEvent *event)
 {
+    setDropHighlight(false);
     const QStringList files = droppedFiles(event->mimeData());
     if (!event->possibleActions().testFlag(Qt::CopyAction) || !canAcceptFileTransfer()
         || files.isEmpty()) {
@@ -455,247 +1502,686 @@ void DeviceCheckWindow::finishFileTransfer(const QString &interruption)
 
 void DeviceCheckWindow::setupUI()
 {
-    if (isWindow()) UIHelper::applyFloatingSurface(this);
-    QWidget *container = this;
-    mainLayout = new QVBoxLayout(this);
-    mainLayout->setSpacing(4);
-    mainLayout->setContentsMargins(UIHelper::DrawerHorizontalMargin, UIHelper::DrawerVerticalMargin,
-                                   UIHelper::DrawerHorizontalMargin, UIHelper::DrawerVerticalMargin);
-
-    // 标题去掉独立边框，避免小窗口内重复套卡。
-    // 嵌入控制中心时面板头部已显示页标题，此处不再重复。
     if (isWindow()) {
-        QLabel *titleLabel = new QLabel("设备检测", container);
-        titleLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-        titleLabel->setFixedHeight(24);
-        titleLabel->setStyleSheet(
-            "QLabel {"
-            "   color: #2c3e50;"
-            "   font-size: 17px;"
-            "   font-weight: normal;"
-            "   background: transparent;"
-            "   border: none;"
-            "}"
-        );
-        mainLayout->addWidget(titleLabel);
-        mainLayout->addSpacing(4);
+        UIHelper::applyFloatingSurface(this);
+        setFixedSize(UIHelper::DrawerWidth, 406);
     }
-    
-    // 单一浅蓝信息面板，细色带区分信息与操作，不使用图标或表情。
-    QWidget *statusCard = new QWidget(container);
-    statusCard->setObjectName("deviceStatusCard");
-    statusCard->setMinimumHeight(106);  // 足够容纳五行信息，连接前后保持相同尺寸
-    statusCard->setStyleSheet(
-        "QWidget#deviceStatusCard {"
-        "   background-color: rgba(234,243,246,120);"
-        "   border: none;"
-        "   border-left: none;"
-        "   border-radius: 8px;"
-        "}"
-    );
-    QVBoxLayout *statusLayout = new QVBoxLayout(statusCard);
-    statusLayout->setSpacing(3);
-    statusLayout->setContentsMargins(0, 4, 0, 4);
-    
-    statusLabel = new QLabel("检测中...", statusCard);
-    statusLabel->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    statusLabel->setFixedHeight(22);  // 固定状态标签高度
-    statusLabel->setStyleSheet(
-        "QLabel {"
-        "   color: #2c3e50;"
-        "   font-size: 13px;"
-        "   font-weight: normal;"
-        "   background: transparent;"
-        "   border-bottom: 1px solid #E7EEF6;"
-        "}"
-    );
-    statusLayout->addWidget(statusLabel);
-    
-    infoLabel = new QLabel("等待设备", statusCard);
-    infoLabel->setAlignment(Qt::AlignLeft | Qt::AlignTop);  // 左对齐，顶部对齐
-    infoLabel->setWordWrap(true);
-    infoLabel->setCursor(Qt::PointingHandCursor);
-    infoLabel->installEventFilter(this);
-    infoLabel->setMinimumHeight(66);  // 容纳多行设备信息，不添加滚动区域
-    infoLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    infoLabel->setStyleSheet(
-        "QLabel {"
-        "   color: #555;"
-        "   font-size: 12px;"
-        "   background: transparent;"
-        "   padding: 3px;"
-        "   line-height: 1.3;"
-        "}"
-    );
-    statusLayout->addWidget(infoLabel);
-    
-    mainLayout->addWidget(statusCard);
+    setFont(uiFont(12));
+    mainLayout = new QVBoxLayout(this);
+    mainLayout->setSpacing(0);
+    mainLayout->setContentsMargins(14, 7, 14, 10);
 
-    
-    // 标签和下拉框作为一个整体参与均匀分布
-    QVBoxLayout *rebootLayout = new QVBoxLayout();
-    rebootLayout->setContentsMargins(0, 0, 0, 0);
-    rebootLayout->setSpacing(4);
-    // 重启选项区域
-    QLabel *rebootLabel = new QLabel("重启选项", container);
-    rebootLabel->setStyleSheet(
-        "QLabel {"
-        "   color: #2c3e50;"
-        "   font-size: 13px;"
-        "   font-weight: normal;"
-        "   background: transparent;"
-        "}"
-    );
-    rebootLayout->addWidget(rebootLabel);
-    
-    // 下拉选择框
-    // 绘制矢量下拉指示，避免样式表的三角边框在不同 DPI 下变成短横线。
-    class RebootComboBox : public QComboBox {
-    public:
-        using QComboBox::QComboBox;
-    protected:
-        void paintEvent(QPaintEvent *event) override {
-            QComboBox::paintEvent(event);
-            QPainter painter(this);
-            painter.setRenderHint(QPainter::Antialiasing);
-            painter.setPen(QPen(QColor("#2c3e50"), 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-            const qreal x = width() - 18;
-            const qreal y = height() / 2.0;
-            const QPointF chevron[] = {QPointF(x - 4, y - 2), QPointF(x, y + 2), QPointF(x + 4, y - 2)};
-            painter.drawPolyline(chevron, 3);
-        }
+    buildDeviceCard(this);
+    mainLayout->addWidget(deviceCard);
+    mainLayout->addSpacing(10);
+    buildRebootSection(this);
+    mainLayout->addSpacing(10);
+    buildFlashSection(this);
+    mainLayout->addStretch(1);
+    buildBottomSlot(this);
+
+    buildRebootPopup();
+    buildDetailsSheet();
+}
+
+void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
+{
+    auto *card = new DeviceCard(parent);
+    card->setObjectName(QStringLiteral("deviceCard"));
+    card->setFixedHeight(138);
+    card->setAccessibleName(QStringLiteral("设备信息，双击查看详情"));
+    card->onDoubleClick = [this]() { showDeviceDetails(); };
+    deviceCard = card;
+
+    auto *cardLayout = new QVBoxLayout(card);
+    cardLayout->setContentsMargins(12, 10, 12, 10);
+    cardLayout->setSpacing(0);
+
+    auto *topRow = new QWidget(card);
+    auto *topLayout = new QHBoxLayout(topRow);
+    topLayout->setContentsMargins(0, 0, 0, 0);
+    topLayout->setSpacing(10);
+    auto *pill = new ModePill(topRow);
+    pill->setObjectName(QStringLiteral("deviceModePill"));
+    modePillLabel = pill;
+    topLayout->addWidget(pill, 0, Qt::AlignVCenter);
+    topLayout->addStretch(1);
+    detailsButton = new InfoLinkButton(topRow);
+    detailsButton->setObjectName(QStringLiteral("deviceDetailsButton"));
+    detailsButton->setAccessibleName(QStringLiteral("查看全部设备信息"));
+    detailsButton->setToolTip(QStringLiteral("查看完整设备信息"));
+    connect(detailsButton, &QPushButton::clicked, this, &DeviceCheckWindow::showDeviceDetails);
+    topLayout->addWidget(detailsButton, 0, Qt::AlignVCenter);
+    cardLayout->addWidget(topRow);
+
+    connectedState = new QWidget(card);
+    auto *connectedLayout = new QVBoxLayout(connectedState);
+    connectedLayout->setContentsMargins(0, 0, 0, 0);
+    connectedLayout->setSpacing(0);
+    connectedLayout->addSpacing(8);
+
+    deviceNameLabel = new ElidedLabel(connectedState);
+    deviceNameLabel->setObjectName(QStringLiteral("deviceName"));
+    deviceNameLabel->setFont(uiFont(14, QFont::DemiBold));
+    deviceNameLabel->setFixedHeight(19);
+    setTextColor(deviceNameLabel, kInk);
+    connectedLayout->addWidget(deviceNameLabel);
+    connectedLayout->addSpacing(2);
+
+    auto *serialRow = new QWidget(connectedState);
+    serialRow->setFixedHeight(12);
+    auto *serialLayout = new QHBoxLayout(serialRow);
+    serialLayout->setContentsMargins(0, 0, 0, 0);
+    serialLayout->setSpacing(5);
+    auto *serial = new ElidedLabel(serialRow);
+    serial->setObjectName(QStringLiteral("deviceSerial"));
+    serial->setFont(monoFont(9));
+    serial->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
+    serial->setMaximumWidth(150);
+    setTextColor(serial, kFaint);
+    deviceSerialLabel = serial;
+    serialLayout->addWidget(serial, 0, Qt::AlignVCenter);
+    auto *separator = new StatusDot(serialRow);
+    separator->setFixedSize(2, 2);
+    separator->setColor(withAlpha(kFaint, 210));
+    serialLayout->addWidget(separator, 0, Qt::AlignVCenter);
+    auto *link = new ElidedLabel(serialRow);
+    link->setObjectName(QStringLiteral("deviceLink"));
+    link->setFont(uiFont(9));
+    setTextColor(link, kFaint);
+    deviceLinkLabel = link;
+    serialLayout->addWidget(link, 1, Qt::AlignVCenter);
+    connectedLayout->addWidget(serialRow);
+    connectedLayout->addSpacing(9);
+
+    auto *stats = new QWidget(connectedState);
+    stats->setFixedHeight(40);
+    auto *statsLayout = new QHBoxLayout(stats);
+    statsLayout->setContentsMargins(0, 0, 0, 0);
+    statsLayout->setSpacing(0);
+
+    auto makeStat = [stats](const QString &title, bool mono, int leftPadding,
+                            QLabel **valueOut, const QString &objectName) {
+        auto *block = new QWidget(stats);
+        auto *layout = new QVBoxLayout(block);
+        layout->setContentsMargins(leftPadding, 0, 0, 0);
+        layout->setSpacing(2);
+        auto *label = new QLabel(title, block);
+        label->setFont(uiFont(9, QFont::DemiBold));
+        label->setFixedHeight(10);
+        setTextColor(label, kFaint);
+        layout->addWidget(label);
+        auto *value = new ElidedLabel(block);
+        value->setObjectName(objectName);
+        value->setFont(mono ? monoFont(11, QFont::DemiBold) : uiFont(12, QFont::DemiBold));
+        value->setFixedHeight(16);
+        setTextColor(value, kInk);
+        layout->addWidget(value);
+        layout->addStretch(1);
+        *valueOut = value;
+        return block;
     };
-    rebootComboBox = new RebootComboBox(container);
-    rebootComboBox->addItem("重启到系统");
-    rebootComboBox->addItem("重启到Fastboot");
-    rebootComboBox->addItem("重启到Fastbootd");
-    rebootComboBox->addItem("重启到EDL");
-    rebootComboBox->setFixedHeight(32);
-    rebootComboBox->setEnabled(false);
-    rebootComboBox->setStyleSheet(
-        "QComboBox {"
-        "   background-color: #F7FAFD;"
-        "   color: #2c3e50;"
-        "   border: 1px solid #D0DEEB;"
-        "   border-radius: 8px;"
-        "   padding: 4px 10px;"
-        "   font-size: 13px;"
-        "}"
-        "QComboBox:hover {"
-        "   background-color: rgba(255, 255, 255, 220);"
-        "   border: 1px solid #83AECA;"
-        "}"
-        "QComboBox:focus {"
-        "   border: 1px solid #83AECA;"
-        "}"
-        "QComboBox:disabled {"
-        "   background-color: #F1F4F8;"
-        "   border: 1px solid #E0E7EF;"
-        "}"
-        "QComboBox::drop-down {"
-        "   border: none;"
-        "   border-left: 1px solid #E0E7EF;"
-        "   width: 28px;"
-        "}"
-        "QComboBox::down-arrow { image: none; }"
-        "QComboBox QAbstractItemView {"
-        "   background-color: #FFFFFF;"
-        "   color: #2c3e50;"
-        "   border: 1px solid #83AECA;"
-        "   border-radius: 8px;"
-        "   selection-background-color: #649EB3;"
-        "   selection-color: white;"
-        "   padding: 5px;"
-        "}"
-    );
-    rebootLayout->addWidget(rebootComboBox);
-    mainLayout->addLayout(rebootLayout);
 
-    
-    // 与 PAYLOAD「开始提取」采用同一套按钮色板，仅保留各按钮原文字颜色。
-    const QString actionButtonStyle = QStringLiteral(
-        "QPushButton {"
-        "   background-color: #649EB3;"
-        "   color: white;"
-        "   border: 1px solid #649EB3;"
-        "   border-radius: 8px;"
-        "   font-size: 13px;"
-        "   font-weight: normal;"
-        "   padding: 4px;"
-        "}"
-        "QPushButton:hover { background-color: #578FA6; }"
-        "QPushButton:pressed { background-color: #477F96; }"
-        "QPushButton:focus { border-color: #3F7894; }"
-        "QPushButton:disabled {"
-        "   background-color: #A8C3D0;"
-        "   border-color: #A8C3D0;"
-        "}"
-    );
+    statsLayout->addWidget(makeStat(QStringLiteral("代号"), true, 0,
+                                    &codenameValueLabel, QStringLiteral("deviceCodenameValue")), 1);
+    auto *line1 = new Hairline(stats);
+    line1->setFixedSize(1, 24);
+    statsLayout->addWidget(line1, 0, Qt::AlignVCenter);
+    statsLayout->addWidget(makeStat(QStringLiteral("活动分区"), false, 11,
+                                    &slotValueLabel, QStringLiteral("deviceSlotValue")), 1);
+    auto *line2 = new Hairline(stats);
+    line2->setFixedSize(1, 24);
+    statsLayout->addWidget(line2, 0, Qt::AlignVCenter);
+    statsLayout->addWidget(makeStat(QStringLiteral("解锁状态"), false, 11,
+                                    &unlockValueLabel, QStringLiteral("deviceUnlockValue")), 1);
+    connectedLayout->addWidget(stats);
+    cardLayout->addWidget(connectedState);
 
-    // CMD 保留白字，使用同色系的低强调蓝；重启和刷入仍沿用 PAYLOAD 主色。
-    const QString utilityButtonStyle = actionButtonStyle + QStringLiteral(
-        "QPushButton { background-color: #83AECA; border-color: #83AECA; }"
-        "QPushButton:hover { background-color: #729DB8; border-color: #729DB8; }"
-        "QPushButton:pressed { background-color: #6490AA; border-color: #6490AA; }"
-        "QPushButton:focus { border-color: #3F7894; }"
-        "QPushButton:disabled { background-color: #A8C3D0; border-color: #A8C3D0; }"
-    );
+    emptyState = new QWidget(card);
+    emptyState->setObjectName(QStringLiteral("deviceEmptyState"));
+    auto *emptyLayout = new QHBoxLayout(emptyState);
+    emptyLayout->setContentsMargins(0, 0, 0, 0);
+    emptyLayout->setSpacing(12);
+    emptyLayout->addWidget(new RadarWidget(emptyState), 0, Qt::AlignVCenter);
+    auto *emptyCopy = new QWidget(emptyState);
+    auto *copyLayout = new QVBoxLayout(emptyCopy);
+    copyLayout->setContentsMargins(0, 0, 0, 0);
+    copyLayout->setSpacing(3);
+    auto *emptyTitle = new QLabel(QStringLiteral("未检测到设备"), emptyCopy);
+    emptyTitle->setFont(uiFont(13, QFont::DemiBold));
+    setTextColor(emptyTitle, kInk);
+    auto *emptyDescription = new QLabel(
+        QStringLiteral("连接手机并开启 USB 调试<br>接入后自动识别 ADB / Fastboot"), emptyCopy);
+    emptyDescription->setTextFormat(Qt::RichText);
+    emptyDescription->setFont(uiFont(10));
+    setTextColor(emptyDescription, kSub);
+    copyLayout->addWidget(emptyTitle);
+    copyLayout->addWidget(emptyDescription);
+    emptyLayout->addWidget(emptyCopy, 1, Qt::AlignVCenter);
+    emptyState->hide();
+    cardLayout->addWidget(emptyState);
+    cardLayout->addStretch(1);
+}
 
-    // 执行按钮
-    executeButton = new QPushButton("执行重启", container);
-    executeButton->setFixedHeight(34);
-    executeButton->setCursor(Qt::PointingHandCursor);
-    executeButton->setEnabled(false);
-    executeButton->setStyleSheet(actionButtonStyle +
-        "QPushButton:disabled { color: rgba(255, 255, 255, 150); }");
-    connect(executeButton, &QPushButton::clicked, this, &DeviceCheckWindow::onRebootButtonClicked);
-    QHBoxLayout *actionRow = new QHBoxLayout;
-    actionRow->setSpacing(8);
-    actionRow->addWidget(executeButton);
+void DeviceCheckWindow::buildRebootSection(QWidget *parent)
+{
+    auto *section = new QWidget(parent);
+    section->setObjectName(QStringLiteral("deviceRebootSection"));
+    section->setFixedHeight(62);
+    auto *layout = new QVBoxLayout(section);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
 
-    
-    // 打开CMD按钮
-    cmdButton = new QPushButton("打开CMD", container);
-    cmdButton->setFixedHeight(34);
+    auto *head = new QWidget(section);
+    head->setFixedHeight(16);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(10);
+    auto *title = new QLabel(QStringLiteral("重启"), head);
+    title->setFont(uiFont(12, QFont::DemiBold));
+    setTextColor(title, kInk);
+    headLayout->addWidget(title);
+    headLayout->addStretch(1);
+    cmdButton = new QPushButton(QStringLiteral("打开 CMD"), head);
+    cmdButton->setObjectName(QStringLiteral("deviceCmdButton"));
+    cmdButton->setFont(uiFont(11, QFont::DemiBold));
+    cmdButton->setIcon(toneIcon(QStringLiteral("terminal"), kSub, cmdButton));
+    cmdButton->setIconSize(QSize(11, 11));
+    cmdButton->setFixedHeight(16);
     cmdButton->setCursor(Qt::PointingHandCursor);
-    cmdButton->setStyleSheet(utilityButtonStyle);
-    cmdButton->setToolTip("无设备时也可打开，手动执行 adb devices 检测。");
+    cmdButton->setStyleSheet(ghostButtonStyle());
+    cmdButton->setToolTip(QStringLiteral("无设备时也可打开，手动执行 adb devices 检测。"));
     connect(cmdButton, &QPushButton::clicked, this, &DeviceCheckWindow::onOpenCmdClicked);
-    actionRow->addWidget(cmdButton);
-    mainLayout->addLayout(actionRow);
+    headLayout->addWidget(cmdButton, 0, Qt::AlignVCenter);
+    layout->addWidget(head);
+    layout->addSpacing(6);
 
-    
-    // 底部刷入区用一条轻分隔线收尾，按钮仍与菜单底边保持固定距离。
-    QWidget *footerDivider = new QWidget(container);
-    footerDivider->setObjectName("deviceFooterDivider");
-    footerDivider->setFixedHeight(1);
-    footerDivider->setStyleSheet("QWidget#deviceFooterDivider { background: #E7EEF6; border: none; }");
-    mainLayout->addWidget(footerDivider);
-    mainLayout->addSpacing(2);
+    auto *row = new QWidget(section);
+    row->setFixedHeight(40);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(8);
+    auto *select = new SelectButton(toneIcon(QStringLiteral("power"), kSub, row), row);
+    select->setObjectName(QStringLiteral("deviceRebootSelect"));
+    select->setAccessibleName(QStringLiteral("重启目标：重启到系统"));
+    rebootSelectButton = select;
+    connect(select, &QPushButton::clicked, this, &DeviceCheckWindow::toggleRebootPopup);
+    select->installEventFilter(this);
+    rowLayout->addWidget(select, 1);
 
-    // 刷入分区按钮（2列1行）
-    QWidget *flashWidget = new QWidget(container);
-    flashWidget->setFixedHeight(34);
-    QHBoxLayout *flashLayout = new QHBoxLayout(flashWidget);
-    flashLayout->setSpacing(8);
-    flashLayout->setContentsMargins(0, 0, 0, 0);
-    
-    bootButton = new QPushButton("刷入Boot", flashWidget);
-    bootButton->setFixedHeight(34);
+    executeButton = new QPushButton(QStringLiteral("执行重启"), row);
+    executeButton->setObjectName(QStringLiteral("deviceRebootButton"));
+    executeButton->setFixedSize(82, 40);
+    executeButton->setCursor(Qt::PointingHandCursor);
+    executeButton->setStyleSheet(primaryButtonStyle());
+    executeButton->setFont(uiFont(12, QFont::DemiBold));
+    connect(executeButton, &QPushButton::clicked, this, &DeviceCheckWindow::onRebootButtonClicked);
+    rowLayout->addWidget(executeButton, 0);
+    layout->addWidget(row);
+    mainLayout->addWidget(section);
+}
+
+void DeviceCheckWindow::buildFlashSection(QWidget *parent)
+{
+    auto *section = new QWidget(parent);
+    section->setObjectName(QStringLiteral("deviceFlashSection"));
+    section->setFixedHeight(62);
+    auto *layout = new QVBoxLayout(section);
+    layout->setContentsMargins(0, 0, 0, 0);
+    layout->setSpacing(0);
+
+    auto *head = new QWidget(section);
+    head->setFixedHeight(16);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(0, 0, 0, 0);
+    headLayout->setSpacing(10);
+    auto *title = new QLabel(QStringLiteral("刷写分区"), head);
+    title->setFont(uiFont(12, QFont::DemiBold));
+    setTextColor(title, kInk);
+    headLayout->addWidget(title);
+    headLayout->addStretch(1);
+    flashNoteLabel = new QLabel(QStringLiteral("选择镜像后刷入"), head);
+    flashNoteLabel->setObjectName(QStringLiteral("deviceFlashNote"));
+    flashNoteLabel->setFont(uiFont(9));
+    setTextColor(flashNoteLabel, kFaint);
+    headLayout->addWidget(flashNoteLabel, 0, Qt::AlignVCenter);
+    layout->addWidget(head);
+    layout->addSpacing(6);
+
+    auto *row = new QWidget(section);
+    row->setFixedHeight(40);
+    auto *rowLayout = new QHBoxLayout(row);
+    rowLayout->setContentsMargins(0, 0, 0, 0);
+    rowLayout->setSpacing(8);
+    bootButton = new QPushButton(QStringLiteral("刷入 Boot"), row);
+    bootButton->setObjectName(QStringLiteral("deviceBootButton"));
+    bootButton->setFixedHeight(40);
     bootButton->setCursor(Qt::PointingHandCursor);
-    bootButton->setStyleSheet(UIHelper::textButtonStyle());
+    bootButton->setStyleSheet(outlineButtonStyle());
+    bootButton->setFont(uiFont(12, QFont::DemiBold));
+    bootButton->setIcon(toneIcon(QStringLiteral("file-down"), kSub, bootButton));
+    bootButton->setIconSize(QSize(13, 13));
     connect(bootButton, &QPushButton::clicked, this, &DeviceCheckWindow::onFlashBootClicked);
-    flashLayout->addWidget(bootButton);
-    
-    initBootButton = new QPushButton("刷入Init_Boot", flashWidget);
-    initBootButton->setFixedHeight(34);
+    rowLayout->addWidget(bootButton, 1);
+
+    initBootButton = new QPushButton(QStringLiteral("刷入 Init_Boot"), row);
+    initBootButton->setObjectName(QStringLiteral("deviceInitBootButton"));
+    initBootButton->setFixedHeight(40);
     initBootButton->setCursor(Qt::PointingHandCursor);
-    initBootButton->setStyleSheet(UIHelper::textButtonStyle());
+    initBootButton->setStyleSheet(outlineButtonStyle());
+    initBootButton->setFont(uiFont(12, QFont::DemiBold));
+    initBootButton->setIcon(toneIcon(QStringLiteral("file-down"), kSub, initBootButton));
+    initBootButton->setIconSize(QSize(13, 13));
     connect(initBootButton, &QPushButton::clicked, this, &DeviceCheckWindow::onFlashInitBootClicked);
-    flashLayout->addWidget(initBootButton);
-    
-    // 最后一行无底部弹性空间，刷入按钮始终贴合内容区底边。
-    mainLayout->addWidget(flashWidget);
+    rowLayout->addWidget(initBootButton, 1);
+    layout->addWidget(row);
+    mainLayout->addWidget(section);
+}
+
+void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
+{
+    slotStack = new QStackedWidget(parent);
+    slotStack->setObjectName(QStringLiteral("deviceSlotStack"));
+    slotStack->setFixedHeight(56);
+    slotStack->setFrameShape(QFrame::NoFrame);
+
+    auto *dropPage = new DropSurface(slotStack);
+    dropPage->setObjectName(QStringLiteral("deviceDropZone"));
+    auto *dropLayout = new QHBoxLayout(dropPage);
+    dropLayout->setContentsMargins(11, 0, 11, 0);
+    dropLayout->setSpacing(10);
+    auto *well = new WellWidget(dropPage);
+    well->setIcon(toneIcon(QStringLiteral("file-down"), kAccent, well));
+    well->setTone(kAccent);
+    dropWell = well;
+    dropLayout->addWidget(well, 0, Qt::AlignVCenter);
+    auto *dropCopy = new QWidget(dropPage);
+    auto *dropCopyLayout = new QVBoxLayout(dropCopy);
+    dropCopyLayout->setContentsMargins(0, 0, 0, 0);
+    dropCopyLayout->setSpacing(1);
+    auto *dropTitle = new QLabel(dropCopy);
+    dropTitle->setObjectName(QStringLiteral("deviceDropTitle"));
+    dropTitle->setFont(uiFont(11, QFont::DemiBold));
+    dropTitle->setTextFormat(Qt::RichText);
+    setTextColor(dropTitle, kInk);
+    dropTitleLabel = dropTitle;
+    auto *dropSub = new QLabel(dropCopy);
+    dropSub->setObjectName(QStringLiteral("deviceDropSub"));
+    dropSub->setFont(uiFont(9));
+    setTextColor(dropSub, kFaint);
+    dropSubLabel = dropSub;
+    dropCopyLayout->addWidget(dropTitle);
+    dropCopyLayout->addWidget(dropSub);
+    dropLayout->addWidget(dropCopy, 1, Qt::AlignVCenter);
+    dropZonePage = dropPage;
+    slotStack->addWidget(dropPage);
+
+    auto *safety = new NoticePanel(kAmber, slotStack);
+    safety->setObjectName(QStringLiteral("deviceSafetyNote"));
+    auto *safetyLayout = new QHBoxLayout(safety);
+    safetyLayout->setContentsMargins(11, 0, 11, 0);
+    safetyLayout->setSpacing(10);
+    auto *safetyWell = new WellWidget(safety);
+    safetyWell->setIcon(toneIcon(QStringLiteral("shield"), kAmber, safetyWell));
+    safetyWell->setTone(kAmber);
+    safetyLayout->addWidget(safetyWell, 0, Qt::AlignVCenter);
+    auto *safetyCopy = new QWidget(safety);
+    auto *safetyCopyLayout = new QVBoxLayout(safetyCopy);
+    safetyCopyLayout->setContentsMargins(0, 0, 0, 0);
+    safetyCopyLayout->setSpacing(1);
+    auto *safetyTitle = new QLabel(QStringLiteral("刷写前请确认镜像与机型匹配"), safetyCopy);
+    safetyTitle->setFont(uiFont(11, QFont::DemiBold));
+    setTextColor(safetyTitle, kAmberInk);
+    auto *safetySub = new QLabel(QStringLiteral("Boot / Init_Boot 镜像错误可能导致无法开机"), safetyCopy);
+    safetySub->setFont(uiFont(9));
+    setTextColor(safetySub, kSub);
+    safetyCopyLayout->addWidget(safetyTitle);
+    safetyCopyLayout->addWidget(safetySub);
+    safetyLayout->addWidget(safetyCopy, 1, Qt::AlignVCenter);
+    safetyPage = safety;
+    slotStack->addWidget(safety);
+
+    auto *transfer = new NoticePanel(kAccent, slotStack);
+    transfer->setObjectName(QStringLiteral("deviceTransferProgress"));
+    auto *transferLayout = new QHBoxLayout(transfer);
+    transferLayout->setContentsMargins(11, 0, 11, 0);
+    transferLayout->setSpacing(10);
+    auto *transferWell = new WellWidget(transfer);
+    transferWell->setIcon(toneIcon(QStringLiteral("file-down"), kAccent, transferWell));
+    transferWell->setTone(kAccent);
+    transferLayout->addWidget(transferWell, 0, Qt::AlignVCenter);
+    auto *transferCopy = new QWidget(transfer);
+    auto *transferCopyLayout = new QVBoxLayout(transferCopy);
+    transferCopyLayout->setContentsMargins(0, 0, 0, 0);
+    transferCopyLayout->setSpacing(1);
+    auto *transferTop = new QWidget(transferCopy);
+    auto *transferTopLayout = new QHBoxLayout(transferTop);
+    transferTopLayout->setContentsMargins(0, 0, 0, 0);
+    transferTopLayout->setSpacing(10);
+    transferCountLabel = new QLabel(transferTop);
+    transferCountLabel->setObjectName(QStringLiteral("deviceTransferCount"));
+    transferCountLabel->setFont(uiFont(9, QFont::DemiBold));
+    setTextColor(transferCountLabel, kSub);
+    transferPercentLabel = new QLabel(transferTop);
+    transferPercentLabel->setObjectName(QStringLiteral("deviceTransferPercent"));
+    transferPercentLabel->setFont(monoFont(9));
+    transferPercentLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setTextColor(transferPercentLabel, kAccentStrong);
+    transferTopLayout->addWidget(transferCountLabel, 1);
+    transferTopLayout->addWidget(transferPercentLabel, 0);
+    transferCopyLayout->addWidget(transferTop);
+
+    auto *transferName = new ElidedLabel(transferCopy);
+    transferName->setObjectName(QStringLiteral("deviceTransferName"));
+    transferName->setFont(uiFont(11, QFont::DemiBold));
+    transferName->setFixedHeight(13);
+    setTextColor(transferName, kInk);
+    transferNameLabel = transferName;
+    transferCopyLayout->addWidget(transferName);
+
+    auto *transferTrack = new ProgressTrack(transferCopy);
+    transferTrack->setObjectName(QStringLiteral("deviceTransferProgressTrack"));
+    transferTrack->setFixedHeight(3);
+    transferTrack->setTone(kAccent);
+    transferProgressTrack = transferTrack;
+    transferCopyLayout->addWidget(transferTrack);
+    transferLayout->addWidget(transferCopy, 1, Qt::AlignVCenter);
+    transferPage = transfer;
+    slotStack->addWidget(transfer);
+
+    auto *operation = new NoticePanel(kAmber, slotStack);
+    operation->setObjectName(QStringLiteral("deviceOperationProgress"));
+    auto *operationLayout = new QHBoxLayout(operation);
+    operationLayout->setContentsMargins(11, 0, 11, 0);
+    operationLayout->setSpacing(10);
+    auto *operationWell = new WellWidget(operation);
+    operationWell->setTone(kAmber);
+    operationWell->setSpinner(true);
+    operationLayout->addWidget(operationWell, 0, Qt::AlignVCenter);
+    auto *operationCopy = new QWidget(operation);
+    auto *operationCopyLayout = new QVBoxLayout(operationCopy);
+    operationCopyLayout->setContentsMargins(0, 0, 0, 0);
+    operationCopyLayout->setSpacing(1);
+    auto *operationTop = new QLabel(QStringLiteral("正在执行 · 请勿断开设备"), operationCopy);
+    operationTop->setFont(uiFont(9, QFont::DemiBold));
+    setTextColor(operationTop, kAmberInk);
+    operationCopyLayout->addWidget(operationTop);
+    auto *operationName = new ElidedLabel(operationCopy);
+    operationName->setObjectName(QStringLiteral("deviceOperationLabel"));
+    operationName->setFont(uiFont(11, QFont::DemiBold));
+    operationName->setFixedHeight(13);
+    setTextColor(operationName, kInk);
+    operationLabel = operationName;
+    operationCopyLayout->addWidget(operationName);
+    auto *operationTrack = new ProgressTrack(operationCopy);
+    operationTrack->setObjectName(QStringLiteral("deviceOperationProgressTrack"));
+    operationTrack->setFixedHeight(3);
+    operationTrack->setTone(kAmber);
+    operationTrack->setIndeterminate(true);
+    operationProgressTrack = operationTrack;
+    operationCopyLayout->addWidget(operationTrack);
+    operationLayout->addWidget(operationCopy, 1, Qt::AlignVCenter);
+    operationPage = operation;
+    slotStack->addWidget(operation);
+
+    slotStack->setCurrentWidget(dropPage);
+    mainLayout->addWidget(slotStack);
+    mainLayout->addSpacing(7);
+
+    auto *foot = new QWidget(parent);
+    foot->setObjectName(QStringLiteral("deviceFoot"));
+    foot->setFixedHeight(12);
+    auto *footLayout = new QHBoxLayout(foot);
+    footLayout->setContentsMargins(0, 0, 0, 0);
+    footLayout->setSpacing(5);
+    auto *dot = new StatusDot(foot);
+    dot->setObjectName(QStringLiteral("deviceFootDot"));
+    dot->setFixedSize(4, 4);
+    dot->setColor(kGreen);
+    footDot = dot;
+    footLayout->addWidget(dot, 0, Qt::AlignVCenter);
+    auto *text = new ElidedLabel(foot);
+    text->setObjectName(QStringLiteral("deviceFootStatus"));
+    text->setFont(uiFont(9));
+    text->setFixedHeight(12);
+    setTextColor(text, kFaint);
+    footLabel = text;
+    footLayout->addWidget(text, 1, Qt::AlignVCenter);
+    mainLayout->addWidget(foot);
+}
+
+void DeviceCheckWindow::buildRebootPopup()
+{
+    rebootTargets << QStringLiteral("重启到系统")
+                  << QStringLiteral("重启到 Fastboot")
+                  << QStringLiteral("重启到 Fastbootd")
+                  << QStringLiteral("重启到 EDL");
+    const QStringList icons{QStringLiteral("home"), QStringLiteral("zap"),
+                            QStringLiteral("blocks"), QStringLiteral("hard-drive")};
+    auto *popup = new PopupSurface(this);
+    popup->setObjectName(QStringLiteral("deviceRebootMenu"));
+    popup->hide();
+    auto *layout = new QVBoxLayout(popup);
+    layout->setContentsMargins(5, 5, 5, 5);
+    layout->setSpacing(0);
+    const QIcon check = toneIcon(QStringLiteral("check"), kAccent, popup);
+    for (int index = 0; index < rebootTargets.size(); ++index) {
+        auto *option = new RebootOptionButton(rebootTargets.at(index),
+            toneIcon(icons.at(index), kSub, popup), check, popup);
+        option->setObjectName(QStringLiteral("deviceRebootOption%1").arg(index));
+        option->setAccessibleName(rebootTargets.at(index));
+        connect(option, &QPushButton::clicked, this, [this, index]() {
+            setRebootTarget(index);
+            closeRebootPopup(true);
+        });
+        layout->addWidget(option);
+        rebootOptionButtons.append(option);
+    }
+    popup->setFixedHeight(5 * 2 + 31 * rebootTargets.size());
+    auto *shadow = new QGraphicsDropShadowEffect(popup);
+    shadow->setBlurRadius(28);
+    shadow->setOffset(0, 6);
+    shadow->setColor(QColor(31, 58, 84, 51));
+    popup->setGraphicsEffect(shadow);
+    rebootPopup = popup;
+    setRebootTarget(0, false);
+}
+
+void DeviceCheckWindow::buildDetailsSheet()
+{
+    auto *overlay = new DetailsOverlay(this);
+    overlay->setObjectName(QStringLiteral("deviceDetailsSheet"));
+    overlay->hide();
+    detailsSheet = overlay;
+
+    auto *panel = new QWidget(overlay);
+    panel->setObjectName(QStringLiteral("deviceDetailsPanel"));
+    panel->setAttribute(Qt::WA_StyledBackground, true);
+    panel->setStyleSheet(QStringLiteral(
+        "QWidget#deviceDetailsPanel {"
+        " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #fdfeff,stop:1 #f7fbfd);"
+        " border-top:1px solid rgba(255,255,255,217);"
+        " border-top-left-radius:20px; border-top-right-radius:20px;"
+        " border-bottom-left-radius:24px; border-bottom-right-radius:24px; }"));
+    detailsPanel = panel;
+
+    auto *overlayLayout = new QVBoxLayout(overlay);
+    overlayLayout->setContentsMargins(0, 0, 0, 0);
+    overlayLayout->setSpacing(0);
+    overlayLayout->addWidget(panel, 0, Qt::AlignBottom);
+
+    auto *panelLayout = new QVBoxLayout(panel);
+    panelLayout->setContentsMargins(0, 0, 0, 0);
+    panelLayout->setSpacing(0);
+
+    auto *gripRow = new QWidget(panel);
+    gripRow->setFixedHeight(13);
+    auto *gripLayout = new QHBoxLayout(gripRow);
+    gripLayout->setContentsMargins(0, 7, 0, 2);
+    gripLayout->setSpacing(0);
+    gripLayout->addStretch(1);
+    auto *grip = new QWidget(gripRow);
+    grip->setFixedSize(34, 4);
+    grip->setAttribute(Qt::WA_StyledBackground, true);
+    grip->setStyleSheet(QStringLiteral("background:rgba(120,150,170,71); border-radius:2px;"));
+    gripLayout->addWidget(grip);
+    gripLayout->addStretch(1);
+    panelLayout->addWidget(gripRow);
+
+    auto *head = new QWidget(panel);
+    head->setFixedHeight(46);
+    auto *headLayout = new QHBoxLayout(head);
+    headLayout->setContentsMargins(16, 6, 12, 9);
+    headLayout->setSpacing(12);
+    auto *titleCopy = new QWidget(head);
+    auto *titleLayout = new QVBoxLayout(titleCopy);
+    titleLayout->setContentsMargins(0, 0, 0, 0);
+    titleLayout->setSpacing(2);
+    auto *title = new QLabel(QStringLiteral("设备详情"), titleCopy);
+    title->setFont(uiFont(14, QFont::DemiBold));
+    title->setFixedHeight(18);
+    setTextColor(title, kInk);
+    detailsSubLabel = new ElidedLabel(titleCopy);
+    detailsSubLabel->setObjectName(QStringLiteral("deviceDetailsSubtitle"));
+    detailsSubLabel->setFont(monoFont(9));
+    detailsSubLabel->setFixedHeight(11);
+    setTextColor(detailsSubLabel, kFaint);
+    titleLayout->addWidget(title);
+    titleLayout->addWidget(detailsSubLabel);
+    headLayout->addWidget(titleCopy, 1);
+
+    detailsCloseButton = new QPushButton(head);
+    detailsCloseButton->setObjectName(QStringLiteral("deviceDetailsClose"));
+    detailsCloseButton->setAccessibleName(QStringLiteral("关闭设备详情"));
+    detailsCloseButton->setFixedSize(28, 28);
+    detailsCloseButton->setCursor(Qt::PointingHandCursor);
+    detailsCloseButton->setStyleSheet(sheetCloseStyle());
+    detailsCloseButton->setIcon(toneIcon(QStringLiteral("x"), kSub, detailsCloseButton));
+    detailsCloseButton->setIconSize(QSize(12, 12));
+    connect(detailsCloseButton, &QPushButton::clicked, this, [this]() { closeDeviceDetails(); });
+    headLayout->addWidget(detailsCloseButton, 0, Qt::AlignTop);
+    panelLayout->addWidget(head);
+
+    auto *body = new FadeScrollArea(panel);
+    body->setObjectName(QStringLiteral("deviceDetailsBody"));
+    body->setWidgetResizable(true);
+    body->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    body->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    body->setFocusPolicy(Qt::StrongFocus);
+    auto *content = new QWidget;
+    content->setObjectName(QStringLiteral("deviceDetailsContent"));
+    content->setAttribute(Qt::WA_TranslucentBackground);
+    auto *contentLayout = new QVBoxLayout(content);
+    contentLayout->setContentsMargins(16, 2, 16, 18);
+    contentLayout->setSpacing(0);
+
+    auto addGroupHeader = [content, contentLayout](const QString &text, bool first) {
+        contentLayout->addSpacing(first ? 7 : 12);
+        auto *row = new QWidget(content);
+        row->setFixedHeight(12);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 0, 0, 0);
+        layout->setSpacing(6);
+        auto *dot = new QLabel(row);
+        dot->setFixedSize(3, 3);
+        dot->setAttribute(Qt::WA_StyledBackground, true);
+        dot->setStyleSheet(QStringLiteral("background:rgba(47,128,237,140); border-radius:1px;"));
+        layout->addWidget(dot, 0, Qt::AlignVCenter);
+        auto *label = new QLabel(text, row);
+        QFont font = uiFont(9, QFont::DemiBold);
+        font.setLetterSpacing(QFont::AbsoluteSpacing, 0.85);
+        label->setFont(font);
+        setTextColor(label, kFaint);
+        layout->addWidget(label, 0, Qt::AlignVCenter);
+        layout->addStretch(1);
+        contentLayout->addWidget(row);
+        contentLayout->addSpacing(4);
+    };
+
+    auto addDetailRow = [this, content, contentLayout](const QString &field, bool mono) {
+        auto *row = new QWidget(content);
+        auto *layout = new QHBoxLayout(row);
+        layout->setContentsMargins(0, 4, 0, 4);
+        layout->setSpacing(10);
+        auto *label = new QLabel(field, row);
+        label->setFont(uiFont(10));
+        label->setFixedWidth(78);
+        label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
+        setTextColor(label, kSub);
+        layout->addWidget(label, 0, Qt::AlignTop);
+        auto *value = new QLabel(QStringLiteral("未知"), row);
+        value->setProperty("field", field);
+        value->setFont(mono ? monoFont(10) : uiFont(11));
+        value->setWordWrap(true);
+        value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
+        value->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
+        value->setMinimumHeight(15);
+        QPalette palette = value->palette();
+        palette.setColor(QPalette::WindowText, kInk);
+        palette.setColor(QPalette::Text, kInk);
+        palette.setColor(QPalette::Highlight, QColor("#b8d8e5"));
+        palette.setColor(QPalette::HighlightedText, kInk);
+        value->setPalette(palette);
+        value->setCursor(Qt::IBeamCursor);
+        layout->addWidget(value, 1, Qt::AlignTop);
+        contentLayout->addWidget(row);
+        detailsValueLabels.insert(field, value);
+    };
+
+    addGroupHeader(QStringLiteral("基本信息"), true);
+    addDetailRow(QStringLiteral("设备序列号"), true);
+    addDetailRow(QStringLiteral("设备名称"), false);
+    addDetailRow(QStringLiteral("设备代号"), true);
+    addDetailRow(QStringLiteral("安卓版本"), false);
+    addGroupHeader(QStringLiteral("系统"), false);
+    addDetailRow(QStringLiteral("版本信息"), true);
+    addDetailRow(QStringLiteral("构建日期"), true);
+    addDetailRow(QStringLiteral("内核版本"), true);
+    addDetailRow(QStringLiteral("SELinux"), false);
+    addGroupHeader(QStringLiteral("启动与硬件"), false);
+    addDetailRow(QStringLiteral("解锁状态"), false);
+    addDetailRow(QStringLiteral("A/B 分区"), false);
+    addDetailRow(QStringLiteral("CPU 代号"), true);
+    addDetailRow(QStringLiteral("操作系统"), false);
+    contentLayout->addStretch(1);
+
+    body->setWidget(content);
+    body->viewport()->setAutoFillBackground(false);
+    detailsScrollArea = body;
+    panelLayout->addWidget(body, 1);
+    connect(body->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, [this](int) { updateDetailsScrollHint(); });
+    connect(body->verticalScrollBar(), &QScrollBar::rangeChanged,
+            this, [this](int, int) { updateDetailsScrollHint(); });
+
+    auto *foot = new QWidget(panel);
+    foot->setFixedHeight(30);
+    auto *footLayout = new QHBoxLayout(foot);
+    footLayout->setContentsMargins(16, 0, 16, 0);
+    footLayout->setSpacing(10);
+    auto *live = new StatusDot(foot);
+    live->setFixedSize(4, 4);
+    live->setColor(kGreen);
+    footLayout->addWidget(live, 0, Qt::AlignVCenter);
+    auto *liveText = new QLabel(QStringLiteral("随设备状态自动刷新"), foot);
+    liveText->setFont(uiFont(9));
+    setTextColor(liveText, kFaint);
+    footLayout->addWidget(liveText, 0, Qt::AlignVCenter);
+    footLayout->addStretch(1);
+    auto *hint = new QLabel(QStringLiteral("全部信息可见 · 可选中复制"), foot);
+    hint->setObjectName(QStringLiteral("deviceDetailsScrollHint"));
+    hint->setFont(uiFont(9));
+    setTextColor(hint, kFaint);
+    hint->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    detailsScrollHint = hint;
+    footLayout->addWidget(hint, 0, Qt::AlignVCenter);
+    panelLayout->addWidget(foot);
+
+    overlay->setPanel(panel);
+    static_cast<DetailsOverlay *>(overlay)->outsideClick = [this]() { closeDeviceDetails(); };
+    detailsPanel->setFixedHeight(378);
+    overlay->setGeometry(rect());
+    static_cast<DetailsOverlay *>(overlay)->setRoundedTop(isWindow());
 }
 
 void DeviceCheckWindow::setPosition(int mainMenuX, int mainMenuY, int mainMenuHeight)
@@ -703,44 +2189,532 @@ void DeviceCheckWindow::setPosition(int mainMenuX, int mainMenuY, int mainMenuHe
     UIHelper::positionDrawer(this, QRect(mainMenuX, mainMenuY, UIHelper::MainMenuWidth, mainMenuHeight));
 }
 
+bool DeviceCheckWindow::dismissOverlay()
+{
+    bool handled = false;
+    if (detailsSheet && detailsSheet->isVisible()) {
+        closeDeviceDetails();
+        handled = true;
+    }
+    if (rebootPopup && rebootPopup->isVisible()) {
+        closeRebootPopup(true);
+        handled = true;
+    }
+    return handled;
+}
+
+bool DeviceCheckWindow::isDetailsOpen() const
+{
+    return detailsSheet && detailsSheet->isVisible();
+}
+
+void DeviceCheckWindow::mountClickAwayFilter(bool enabled)
+{
+    if (enabled == clickAwayFilterInstalled) return;
+    clickAwayFilterInstalled = enabled;
+    if (enabled) qApp->installEventFilter(this);
+    else qApp->removeEventFilter(this);
+}
+
 bool DeviceCheckWindow::eventFilter(QObject *watched, QEvent *event)
 {
-    if (watched == infoLabel) {
-        if (event->type() == QEvent::MouseButtonPress && detailsDialog && detailsDialog->isVisible()) {
-            detailsDialog->close();
-            return true;
-        }
-        if (event->type() == QEvent::MouseButtonDblClick) {
-            if (DeviceManager::instance()->currentMode() != DeviceManager::None &&
-                !DeviceManager::instance()->getDeviceDetails().isEmpty()) {
-                showDeviceDetails();
+    if (watched == rebootSelectButton && event->type() == QEvent::KeyPress
+        && rebootPopup && !rebootPopup->isVisible()) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up) {
+            if (rebootSelectButton->isEnabled()) {
+                openRebootPopup(true);
+                return true;
             }
+        }
+    }
+
+    const bool detailsOpen = detailsSheet && detailsSheet->isVisible();
+    const bool popupOpen = rebootPopup && rebootPopup->isVisible();
+    if (!detailsOpen && !popupOpen) return QWidget::eventFilter(watched, event);
+
+    auto *widget = qobject_cast<QWidget *>(watched);
+    if (!widget || widget->window() != window()) return QWidget::eventFilter(watched, event);
+
+    if (event->type() == QEvent::KeyPress) {
+        auto *key = static_cast<QKeyEvent *>(event);
+        if (key->key() == Qt::Key_Escape) {
+            dismissOverlay();
             return true;
         }
+        if (detailsOpen) {
+            if (key->key() == Qt::Key_Tab) {
+                QWidget *focus = QApplication::focusWidget();
+                const bool onClose = focus == detailsCloseButton;
+                const bool onBody = focus && (focus == detailsScrollArea
+                                              || detailsScrollArea->isAncestorOf(focus));
+                if (key->modifiers() & Qt::ShiftModifier) {
+                    if (onClose || !onBody) detailsScrollArea->setFocus(Qt::BacktabFocusReason);
+                    else detailsCloseButton->setFocus(Qt::BacktabFocusReason);
+                } else {
+                    if (onBody || !onClose) detailsCloseButton->setFocus(Qt::TabFocusReason);
+                    else detailsScrollArea->setFocus(Qt::TabFocusReason);
+                }
+                return true;
+            }
+            return QWidget::eventFilter(watched, event);
+        }
+        if (key->key() == Qt::Key_Tab) {
+            closeRebootPopup(false);
+            if (key->modifiers() & Qt::ShiftModifier) rebootSelectButton->setFocus(Qt::BacktabFocusReason);
+            else executeButton->setFocus(Qt::TabFocusReason);
+            return true;
+        }
+        if (key->key() == Qt::Key_Down || key->key() == Qt::Key_Up
+            || key->key() == Qt::Key_Home || key->key() == Qt::Key_End) {
+            QWidget *focus = QApplication::focusWidget();
+            int index = rebootTargetIndex;
+            bool onOption = false;
+            for (int i = 0; i < rebootOptionButtons.size(); ++i) {
+                if (rebootOptionButtons.at(i) == focus) {
+                    index = i;
+                    onOption = true;
+                    break;
+                }
+            }
+            if (!onOption) {
+                rebootOptionButtons.at(rebootTargetIndex)->setFocus(Qt::OtherFocusReason);
+                return true;
+            }
+            if (key->key() == Qt::Key_Down) index = (index + 1) % rebootOptionButtons.size();
+            else if (key->key() == Qt::Key_Up) index = (index - 1 + rebootOptionButtons.size())
+                                                       % rebootOptionButtons.size();
+            else if (key->key() == Qt::Key_Home) index = 0;
+            else index = rebootOptionButtons.size() - 1;
+            rebootOptionButtons.at(index)->setFocus(Qt::OtherFocusReason);
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+    if (event->type() == QEvent::MouseButtonPress) {
+        auto *mouse = static_cast<QMouseEvent *>(event);
+        if (mouse->button() != Qt::LeftButton) return QWidget::eventFilter(watched, event);
+        if (detailsOpen) {
+            if (widget != detailsPanel && !detailsPanel->isAncestorOf(widget)) closeDeviceDetails();
+        } else if (popupOpen) {
+            const bool insidePopup = widget == rebootPopup || rebootPopup->isAncestorOf(widget);
+            const bool insideSelect = widget == rebootSelectButton
+                                      || rebootSelectButton->isAncestorOf(widget);
+            if (!insidePopup && !insideSelect) closeRebootPopup(false);
+        }
+        return QWidget::eventFilter(watched, event);
     }
     return QWidget::eventFilter(watched, event);
 }
 
-void DeviceCheckWindow::showDeviceDetails()
+void DeviceCheckWindow::updateDeviceCard()
 {
-    if (detailsDialog && detailsDialog->isVisible()) {
-        detailsDialog->close();
+    auto *manager = DeviceManager::instance();
+    const auto mode = manager->currentMode();
+    const bool connected = mode != DeviceManager::None;
+    const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
+    const bool operating = operationInProgress && fileTransfer.files.isEmpty();
+
+    connectedState->setVisible(connected);
+    emptyState->setVisible(!connected);
+    detailsButton->setVisible(connected);
+    static_cast<DeviceCard *>(deviceCard)->setInteractive(connected);
+
+    QString stateText;
+    QColor pillText;
+    QColor pillDot;
+    QColor pillFill;
+    QColor pillBorder;
+    if (!connected) {
+        stateText = QStringLiteral("未连接");
+        pillText = kSub;
+        pillDot = kFaint;
+        pillFill = withAlpha(QColor(120, 150, 170), 26);
+        pillBorder = withAlpha(QColor(120, 150, 170), 31);
+    } else if (transferring) {
+        stateText = QStringLiteral("传输中");
+        pillText = kAccentStrong;
+        pillDot = kAccent;
+        pillFill = kBlueBg;
+        pillBorder = withAlpha(kAccent, 41);
+    } else if (operating) {
+        stateText = QStringLiteral("执行中");
+        pillText = kAmberInk;
+        pillDot = kAmber;
+        pillFill = kAmberBg;
+        pillBorder = withAlpha(kAmber, 46);
+    } else if (mode == DeviceManager::Fastboot) {
+        stateText = QStringLiteral("Fastboot 模式");
+        pillText = kAmberInk;
+        pillDot = kAmber;
+        pillFill = kAmberBg;
+        pillBorder = withAlpha(kAmber, 46);
+    } else {
+        stateText = QStringLiteral("ADB 模式");
+        pillText = kGreenInk;
+        pillDot = kGreen;
+        pillFill = kGreenBg;
+        pillBorder = withAlpha(kGreen, 36);
+    }
+    auto *pill = static_cast<ModePill *>(modePillLabel);
+    pill->setText(stateText);
+    pill->setTone(pillText, pillDot, pillFill, pillBorder);
+    pill->setFixedSize(pill->sizeHint());
+
+    if (!connected) {
+        deviceNameLabel->setText(QStringLiteral("未检测到设备"));
+        deviceSerialLabel->setText(QStringLiteral("—"));
+        deviceLinkLabel->setText(QStringLiteral("等待接入"));
+        codenameValueLabel->setText(QStringLiteral("—"));
+        slotValueLabel->setText(QStringLiteral("—"));
+        unlockValueLabel->setText(QStringLiteral("—"));
+        deviceCard->setToolTip(QString());
         return;
     }
-    const QString details = DeviceManager::instance()->getExtendedDeviceDetails().isEmpty()
-        ? DeviceManager::instance()->getDeviceDetails()
-        : DeviceManager::instance()->getExtendedDeviceDetails();
-    auto *dialog = new DeviceDetailsDialog(details, this);
-    detailsDialog = dialog;
-    dialog->setFixedSize(size());
-    const QRect area = (windowHandle() && windowHandle()->screen())
-        ? windowHandle()->screen()->availableGeometry()
-        : QGuiApplication::primaryScreen()->availableGeometry();
-    dialog->move(area.center() - QPoint(dialog->width() / 2, dialog->height() / 2));
-    connect(dialog, &QDialog::finished, this, [this]() { detailsDialog = nullptr; });
-    dialog->show();
-    dialog->raise();
-    dialog->activateWindow();
+
+    const QHash<QString, QString> fields = detailFields(lastInfoSnapshot);
+    const bool hasFields = !fields.isEmpty();
+    const QString serial = manager->deviceSerial();
+    QString name = fields.value(QStringLiteral("设备名称"));
+    if (!isKnown(name)) name = manager->deviceDisplayName();
+    if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
+    if (!isKnown(name)) name = hasFields ? QStringLiteral("Android 设备") : QStringLiteral("获取中…");
+    const QString codename = fields.value(QStringLiteral("设备代号"),
+                                          hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
+    const QString slot = fields.value(QStringLiteral("A/B 分区"),
+                                      hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
+    const QString unlock = fields.value(QStringLiteral("解锁状态"),
+                                        hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
+
+    deviceNameLabel->setText(name);
+    deviceNameLabel->setToolTip(name);
+    deviceSerialLabel->setText(serial.isEmpty() ? QStringLiteral("—") : serial);
+    deviceSerialLabel->setToolTip(serial);
+    QString link;
+    if (transferring) link = QStringLiteral("USB · 正在传输");
+    else if (operating) link = QStringLiteral("USB · 执行中");
+    else if (mode == DeviceManager::Fastboot) link = QStringLiteral("Fastboot · USB");
+    else link = QStringLiteral("USB · 在线");
+    deviceLinkLabel->setText(link);
+    codenameValueLabel->setText(codename);
+    codenameValueLabel->setToolTip(codename);
+    slotValueLabel->setText(slot);
+    slotValueLabel->setToolTip(slot);
+    unlockValueLabel->setText(unlock);
+    unlockValueLabel->setToolTip(unlock);
+    setTextColor(unlockValueLabel, unlock == QStringLiteral("已解锁") ? kGreenInk
+                               : unlock == QStringLiteral("未解锁") ? kAmberInk : kInk);
+
+    deviceCard->setToolTip(QStringLiteral("双击查看完整设备信息"));
+    deviceCard->setAccessibleName(QStringLiteral("设备信息，双击查看详情"));
+}
+
+void DeviceCheckWindow::updateActionSection()
+{
+    const auto mode = DeviceManager::instance()->currentMode();
+    const bool connected = mode != DeviceManager::None;
+    const bool available = connected && !operationInProgress;
+    rebootSelectButton->setEnabled(available);
+    executeButton->setEnabled(available);
+    bootButton->setEnabled(available);
+    initBootButton->setEnabled(available);
+    cmdButton->setEnabled(!operationInProgress);
+    detailsButton->setEnabled(connected);
+    detailsButton->setVisible(connected);
+
+    const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
+    if (transferring) flashNoteLabel->setText(QStringLiteral("传输期间已锁定"));
+    else if (operationInProgress) flashNoteLabel->setText(QStringLiteral("操作进行中"));
+    else if (!connected) flashNoteLabel->setText(QStringLiteral("等待设备接入"));
+    else if (mode == DeviceManager::Fastboot) flashNoteLabel->setText(QStringLiteral("刷写后自动重启"));
+    else flashNoteLabel->setText(QStringLiteral("选择镜像后刷入"));
+
+    const QString transferHint = QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/（同名文件会覆盖）");
+    setToolTip(mode == DeviceManager::ADB && !operationInProgress ? transferHint : QString());
+}
+
+void DeviceCheckWindow::updateBottomSlot()
+{
+    const auto mode = DeviceManager::instance()->currentMode();
+    const bool connected = mode != DeviceManager::None;
+    const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
+    const bool operating = operationInProgress && fileTransfer.files.isEmpty();
+
+    if (transferring) {
+        const int total = fileTransfer.files.size();
+        const int current = qMin(fileTransfer.next + 1, total);
+        transferCountLabel->setText(QStringLiteral("正在传输 %1 / %2").arg(current).arg(total));
+        const int percent = total > 0 ? qRound(current * 100.0 / total) : 0;
+        transferPercentLabel->setText(QStringLiteral("%1%").arg(percent));
+        const QString path = fileTransfer.next < total ? fileTransfer.files.at(fileTransfer.next) : QString();
+        const QString name = path.isEmpty() ? QString() : QFileInfo(path).fileName();
+        transferNameLabel->setText(name);
+        transferNameLabel->setToolTip(name);
+        static_cast<ProgressTrack *>(transferProgressTrack)->setValue(total > 0
+            ? qreal(current) / total : 0);
+        slotStack->setCurrentWidget(transferPage);
+    } else if (operating) {
+        const QString label = operationLabelText.isEmpty()
+            ? QStringLiteral("正在执行设备操作…") : operationLabelText;
+        operationLabel->setText(label);
+        operationLabel->setToolTip(label);
+        slotStack->setCurrentWidget(operationPage);
+    } else if (connected && mode == DeviceManager::Fastboot) {
+        slotStack->setCurrentWidget(safetyPage);
+    } else {
+        slotStack->setCurrentWidget(dropZonePage);
+    }
+    updateDropZoneStyle();
+}
+
+void DeviceCheckWindow::updateFooter()
+{
+    const auto mode = DeviceManager::instance()->currentMode();
+    const bool connected = mode != DeviceManager::None;
+    const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
+    const bool operating = operationInProgress && fileTransfer.files.isEmpty();
+
+    auto *dot = static_cast<StatusDot *>(footDot);
+    if (transferring) {
+        footLabel->setText(QStringLiteral("传输期间请保持设备连接"));
+        dot->setColor(kAccent);
+        dot->setPulse(false);
+    } else if (operating) {
+        footLabel->setText(QStringLiteral("完成后将自动恢复设备检测"));
+        dot->setColor(kAmber);
+        dot->setPulse(true);
+    } else if (!connected) {
+        footLabel->setText(QStringLiteral("持续检测中 · 设备接入后自动刷新"));
+        dot->setColor(kFaint);
+        dot->setPulse(true);
+    } else if (mode == DeviceManager::Fastboot) {
+        footLabel->setText(QStringLiteral("可刷写 Boot / Init_Boot，或重启到系统"));
+        dot->setColor(kAmber);
+        dot->setPulse(false);
+    } else {
+        footLabel->setText(QStringLiteral("双击设备卡片可查看完整设备信息"));
+        dot->setColor(kGreen);
+        dot->setPulse(false);
+    }
+}
+
+void DeviceCheckWindow::updateDropZoneStyle()
+{
+    const auto mode = DeviceManager::instance()->currentMode();
+    const bool connected = mode != DeviceManager::None;
+    const bool active = connected && mode == DeviceManager::ADB && !operationInProgress;
+    auto *surface = static_cast<DropSurface *>(dropZonePage);
+    surface->setActive(active);
+    if (!active) surface->setHighlighted(false);
+
+    if (connected) {
+        dropTitleLabel->setTextFormat(Qt::RichText);
+        dropTitleLabel->setText(QStringLiteral(
+            "<span style=\"color:#22364a;\">拖入文件传到 "
+            "<span style=\"font-family:Consolas;color:#1f63c7;font-size:10px;\">/sdcard/</span></span>"));
+        dropSubLabel->setText(QStringLiteral("同名文件会覆盖 · 仅 ADB 模式"));
+    } else {
+        dropTitleLabel->setTextFormat(Qt::PlainText);
+        dropTitleLabel->setText(QStringLiteral("等待设备接入"));
+        dropSubLabel->setText(QStringLiteral("接入后可拖入文件传到 /sdcard/"));
+    }
+    dropTitleLabel->setToolTip(QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/"));
+    auto *well = static_cast<WellWidget *>(dropWell);
+    well->setMuted(!active);
+    well->setIcon(toneIcon(QStringLiteral("file-down"), active ? kAccent : kFaint, well));
+    dropZonePage->setAccessibleName(connected ? QStringLiteral("ADB 文件传输投放区")
+                                              : QStringLiteral("文件传输投放区，等待设备接入"));
+}
+
+void DeviceCheckWindow::setDropHighlight(bool highlighted)
+{
+    if (!dropZonePage) return;
+    static_cast<DropSurface *>(dropZonePage)->setHighlighted(highlighted && canAcceptFileTransfer());
+}
+
+void DeviceCheckWindow::updateUIForMode(DeviceManager::DeviceMode mode)
+{
+    if (mode == DeviceManager::None) {
+        lastInfoSnapshot.clear();
+        closeRebootPopup(false);
+        closeDeviceDetails(false);
+    } else if (operationInProgress) {
+        closeRebootPopup(false);
+    }
+    updateDeviceCard();
+    updateActionSection();
+    updateBottomSlot();
+    updateFooter();
+    if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
+}
+
+void DeviceCheckWindow::updateDetailsContent()
+{
+    if (detailsValueLabels.isEmpty()) return;
+    auto *manager = DeviceManager::instance();
+    const QHash<QString, QString> fields = detailFields(lastInfoSnapshot);
+    QString serial = manager->deviceSerial();
+    if (serial.isEmpty()) serial = fields.value(QStringLiteral("设备序列号"));
+    if (serial.isEmpty()) serial = QStringLiteral("未知");
+
+    QString name = fields.value(QStringLiteral("设备名称"));
+    if (!isKnown(name)) name = manager->deviceDisplayName();
+    if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
+    if (!isKnown(name)) name = QStringLiteral("未知");
+
+    const auto valueFor = [&fields](const QString &key) {
+        const QString value = fields.value(key).trimmed();
+        return value.isEmpty() ? QStringLiteral("未知") : value;
+    };
+
+    detailsValueLabels.value(QStringLiteral("设备序列号"))->setText(serial);
+    detailsValueLabels.value(QStringLiteral("设备名称"))->setText(name);
+    detailsValueLabels.value(QStringLiteral("设备代号"))->setText(
+        valueFor(QStringLiteral("设备代号")));
+    detailsValueLabels.value(QStringLiteral("安卓版本"))->setText(
+        valueFor(QStringLiteral("安卓版本")));
+    detailsValueLabels.value(QStringLiteral("版本信息"))->setText(
+        valueFor(QStringLiteral("版本信息")));
+    detailsValueLabels.value(QStringLiteral("构建日期"))->setText(
+        valueFor(QStringLiteral("构建日期")));
+    detailsValueLabels.value(QStringLiteral("内核版本"))->setText(
+        valueFor(QStringLiteral("内核版本")));
+    detailsValueLabels.value(QStringLiteral("SELinux"))->setText(
+        valueFor(QStringLiteral("SELinux")));
+    const QString unlock = valueFor(QStringLiteral("解锁状态"));
+    detailsValueLabels.value(QStringLiteral("解锁状态"))->setText(unlock);
+    setTextColor(detailsValueLabels.value(QStringLiteral("解锁状态")),
+                 unlock == QStringLiteral("已解锁") ? kGreenInk
+                 : unlock == QStringLiteral("未解锁") ? kAmberInk : kInk);
+    detailsValueLabels.value(QStringLiteral("A/B 分区"))->setText(
+        valueFor(QStringLiteral("A/B 分区")));
+    detailsValueLabels.value(QStringLiteral("CPU 代号"))->setText(
+        valueFor(QStringLiteral("CPU 代号")));
+    detailsValueLabels.value(QStringLiteral("操作系统"))->setText(
+        valueFor(QStringLiteral("操作系统")));
+
+    for (auto it = detailsValueLabels.constBegin(); it != detailsValueLabels.constEnd(); ++it)
+        it.value()->setToolTip(it.value()->text());
+
+    QString modeText;
+    if (manager->currentMode() == DeviceManager::None) modeText = QStringLiteral("未连接");
+    else if (operationInProgress && !fileTransfer.files.isEmpty()) modeText = QStringLiteral("传输中");
+    else if (operationInProgress) modeText = QStringLiteral("执行中");
+    else if (manager->currentMode() == DeviceManager::Fastboot) modeText = QStringLiteral("Fastboot 模式");
+    else modeText = QStringLiteral("ADB 模式");
+    detailsSubLabel->setText(serial + QStringLiteral(" · ") + modeText);
+    detailsSubLabel->setToolTip(detailsSubLabel->text());
+    updateDetailsScrollHint();
+}
+
+void DeviceCheckWindow::updateDetailsScrollHint()
+{
+    if (!detailsScrollArea || !detailsScrollHint) return;
+    QScrollBar *bar = detailsScrollArea->verticalScrollBar();
+    const bool scrollable = bar->maximum() > 0;
+    const bool atTop = bar->value() <= 0;
+    const bool atBottom = bar->value() >= bar->maximum();
+    QString text;
+    if (!scrollable) text = QStringLiteral("全部信息可见 · 可选中复制");
+    else if (atBottom) text = QStringLiteral("已到底部 · 可选中复制");
+    else if (atTop) text = QStringLiteral("向下滚动 · 可选中复制");
+    else text = QStringLiteral("继续滚动 · 可选中复制");
+    detailsScrollHint->setText(text);
+    static_cast<FadeScrollArea *>(detailsScrollArea)->setEdgeFades(scrollable && !atTop,
+                                                                    scrollable && !atBottom);
+}
+
+void DeviceCheckWindow::showDeviceDetails()
+{
+    if (!detailsSheet || DeviceManager::instance()->currentMode() == DeviceManager::None) return;
+    if (detailsSheet->isVisible()) return;
+    closeRebootPopup(false);
+    updateDetailsContent();
+    detailsSheet->setGeometry(rect());
+    static_cast<DetailsOverlay *>(detailsSheet)->setRoundedTop(isWindow());
+    detailsPanel->setFixedHeight(qMax(160, qMin(402, height() - 28)));
+    detailsSheet->show();
+    detailsSheet->raise();
+    detailsScrollArea->verticalScrollBar()->setValue(0);
+    detailsCloseButton->setFocus(Qt::PopupFocusReason);
+    mountClickAwayFilter(true);
+    QTimer::singleShot(0, this, [this]() {
+        if (!detailsSheet || !detailsSheet->isVisible()) return;
+        updateDetailsScrollHint();
+    });
+}
+
+void DeviceCheckWindow::closeDeviceDetails(bool restoreFocus)
+{
+    if (!detailsSheet || !detailsSheet->isVisible()) return;
+    detailsSheet->hide();
+    if (restoreFocus && DeviceManager::instance()->currentMode() != DeviceManager::None) {
+        detailsButton->setFocus(Qt::OtherFocusReason);
+    }
+    mountClickAwayFilter(rebootPopup && rebootPopup->isVisible());
+}
+
+void DeviceCheckWindow::toggleRebootPopup()
+{
+    if (rebootPopup && rebootPopup->isVisible()) closeRebootPopup(true);
+    else openRebootPopup(false);
+}
+
+void DeviceCheckWindow::openRebootPopup(bool focusSelected)
+{
+    if (!rebootPopup || !rebootSelectButton->isEnabled()) return;
+    closeDeviceDetails(false);
+    positionRebootPopup();
+    rebootPopup->show();
+    rebootPopup->raise();
+    static_cast<SelectButton *>(rebootSelectButton)->setExpanded(true);
+    if (focusSelected) {
+        rebootOptionButtons.at(rebootTargetIndex)->setFocus(Qt::PopupFocusReason);
+    }
+    mountClickAwayFilter(true);
+}
+
+void DeviceCheckWindow::closeRebootPopup(bool restoreFocus)
+{
+    if (!rebootPopup) return;
+    const bool wasOpen = rebootPopup->isVisible();
+    rebootPopup->hide();
+    if (rebootSelectButton)
+        static_cast<SelectButton *>(rebootSelectButton)->setExpanded(false);
+    if (wasOpen && restoreFocus && rebootSelectButton && rebootSelectButton->isEnabled()) {
+        rebootSelectButton->setFocus(Qt::PopupFocusReason);
+    }
+    mountClickAwayFilter(detailsSheet && detailsSheet->isVisible());
+}
+
+void DeviceCheckWindow::positionRebootPopup()
+{
+    if (!rebootPopup || !rebootSelectButton) return;
+    const QPoint topLeft = rebootSelectButton->mapTo(this, QPoint(0, 0));
+    const int width = this->width() - mainLayout->contentsMargins().left()
+                      - mainLayout->contentsMargins().right();
+    rebootPopup->setFixedSize(width, rebootPopup->height());
+    rebootPopup->move(topLeft.x(), topLeft.y() + rebootSelectButton->height() + 6);
+}
+
+void DeviceCheckWindow::setRebootTarget(int index, bool notifySelection)
+{
+    Q_UNUSED(notifySelection);
+    if (rebootTargets.isEmpty()) return;
+    rebootTargetIndex = qBound(0, index, rebootTargets.size() - 1);
+    rebootSelectButton->setText(rebootTargets.at(rebootTargetIndex));
+    rebootSelectButton->setAccessibleName(QStringLiteral("重启目标：")
+                                          + rebootTargets.at(rebootTargetIndex));
+    rebuildRebootOptions();
+}
+
+void DeviceCheckWindow::rebuildRebootOptions()
+{
+    for (int index = 0; index < rebootOptionButtons.size(); ++index) {
+        static_cast<RebootOptionButton *>(rebootOptionButtons.at(index))
+            ->setSelected(index == rebootTargetIndex);
+    }
 }
 
 void DeviceCheckWindow::onDeviceModeChanged(DeviceManager::DeviceMode mode)
@@ -750,32 +2724,14 @@ void DeviceCheckWindow::onDeviceModeChanged(DeviceManager::DeviceMode mode)
 
 void DeviceCheckWindow::onDeviceInfoUpdated(const QString &info)
 {
-    infoLabel->setText(DeviceManager::instance()->currentMode() == DeviceManager::None ? QStringLiteral("等待设备") :
-                       info.isEmpty() ? QStringLiteral("获取中...") : info);
-}
-
-void DeviceCheckWindow::updateUIForMode(DeviceManager::DeviceMode mode)
-{
-    const bool connected = mode != DeviceManager::None;
-    const QString transferHint = QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/（同名文件会覆盖）");
-    infoLabel->setToolTip(QStringLiteral("双击查看设备信息，再次点击关闭")
-                          + (mode == DeviceManager::ADB ? '\n' + transferHint : QString()));
-    setToolTip(mode == DeviceManager::ADB ? transferHint : QString());
-    statusLabel->setText(mode == DeviceManager::ADB ? "ADB 模式" :
-                         mode == DeviceManager::Fastboot ? "Fastboot 模式" : "未连接");
-    if (!fileTransfer.files.isEmpty()) {
-        statusLabel->setText(QStringLiteral("传输文件 %1/%2")
-                             .arg(fileTransfer.next + 1).arg(fileTransfer.files.size()));
+    if (DeviceManager::instance()->currentMode() == DeviceManager::None) {
+        lastInfoSnapshot.clear();
+        updateDeviceCard();
+        return;
     }
-    if (!connected) {
-        infoLabel->setText("等待设备");
-    }
-    const bool available = connected && !operationInProgress;
-    rebootComboBox->setEnabled(available);
-    executeButton->setEnabled(available);
-    bootButton->setEnabled(available);
-    initBootButton->setEnabled(available);
-    cmdButton->setEnabled(!operationInProgress);
+    lastInfoSnapshot = info;
+    updateDeviceCard();
+    if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
 }
 
 void DeviceCheckWindow::onRebootButtonClicked()
@@ -784,17 +2740,24 @@ void DeviceCheckWindow::onRebootButtonClicked()
     if (mode == DeviceManager::None || !beginOperation()) {
         return;
     }
-    const int index = rebootComboBox->currentIndex();
+    closeRebootPopup(false);
+    const QString target = rebootTargets.value(rebootTargetIndex);
+    const QString shortTarget = target.mid(QStringLiteral("重启到").size()).trimmed();
+    operationLabelText = (shortTarget.isEmpty() || shortTarget == QStringLiteral("系统"))
+        ? QStringLiteral("正在重启…")
+        : QStringLiteral("正在重启到 %1…").arg(shortTarget);
+    updateUIForMode(mode);
+
     QStringList arguments;
     if (mode == DeviceManager::ADB) {
         arguments << "reboot";
-        if (index == 1) arguments << "bootloader";
-        else if (index == 2) arguments << "fastboot";
-        else if (index == 3) arguments << "edl";
+        if (rebootTargetIndex == 1) arguments << "bootloader";
+        else if (rebootTargetIndex == 2) arguments << "fastboot";
+        else if (rebootTargetIndex == 3) arguments << "edl";
     } else {
-        if (index == 1) arguments << "reboot-bootloader";
-        else if (index == 2) arguments << "reboot-fastboot";
-        else if (index == 3) arguments << "oem" << "edl";
+        if (rebootTargetIndex == 1) arguments << "reboot-bootloader";
+        else if (rebootTargetIndex == 2) arguments << "reboot-fastboot";
+        else if (rebootTargetIndex == 3) arguments << "oem" << "edl";
         else arguments << "reboot";
         DeviceManager::instance()->pauseMonitoring();
         monitoringPausedByOperation = true;
@@ -820,13 +2783,13 @@ void DeviceCheckWindow::onOpenCmdClicked()
     const QString serial = DeviceManager::instance()->operableDeviceSerial();
     QString qiubaiPath = ResourceExtractor::getResourcePath();
     QString cmdBatPath = qiubaiPath + "/CMD.bat";
-    
+
     // 检查文件是否存在
     if (!QFile::exists(cmdBatPath)) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "找不到 CMD.bat 文件！\n路径: " + cmdBatPath, this);
         return;
     }
-    
+
     // 直接持有运行批处理的 CMD，不使用 start 创建无法持有的中间进程。
     QProcess *process = ProcessManager::createProcess(this, true);
     process->setWorkingDirectory(qiubaiPath);
@@ -861,6 +2824,8 @@ void DeviceCheckWindow::flashPartition(const QString &partition)
 {
     // 选择镜像、等待 Fastboot、刷写及后续重启均属于同一次互斥操作。
     if (!beginOperation()) return;
+    operationLabelText = QStringLiteral("正在选择镜像…");
+    updateUIForMode(DeviceManager::instance()->currentMode());
     const QString desktopPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
     const QString imgPath = desktopPath + "/IMG";
     const QString imagePath = QFileDialog::getOpenFileName(this,
@@ -880,6 +2845,8 @@ void DeviceCheckWindow::flashPartition(const QString &partition)
     if (mode == DeviceManager::ADB) {
         pendingFlashPartition = partition;
         pendingFlashImage = imagePath;
+        operationLabelText = QStringLiteral("正在重启到 Fastboot…");
+        updateUIForMode(mode);
         QProcess *process = createOperationProcess();
         connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this, process](int exitCode, QProcess::ExitStatus status) {
@@ -914,6 +2881,8 @@ void DeviceCheckWindow::waitForFastbootMode()
     // mode detection, then suspends it again before the flash delay.
     monitoringPausedByOperation = true;
     DeviceManager::instance()->resumeMonitoring(this);
+    operationLabelText = QStringLiteral("等待设备进入 Fastboot…");
+    updateUIForMode(DeviceManager::instance()->currentMode());
     waitCounter = 0;
     waitTimer = new QTimer(this);
     connect(waitTimer, &QTimer::timeout, this, [this]() {
@@ -952,6 +2921,10 @@ void DeviceCheckWindow::performFlash(const QString &partition, const QString &im
     }
     DeviceManager::instance()->pauseMonitoring();
     monitoringPausedByOperation = true;
+    const QString partitionName = partition == QStringLiteral("init_boot")
+        ? QStringLiteral("Init_Boot") : QStringLiteral("Boot");
+    operationLabelText = QStringLiteral("正在刷入 %1 分区…").arg(partitionName);
+    updateUIForMode(DeviceManager::instance()->currentMode());
     QProcess *process = createOperationProcess();
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process, partition](int exitCode, QProcess::ExitStatus status) {
@@ -972,6 +2945,8 @@ void DeviceCheckWindow::performFlash(const QString &partition, const QString &im
             return;
         }
         // 刷写后的重启也由当前窗口持有，结束/启动失败均走同一个收尾路径。
+        operationLabelText = QStringLiteral("正在重启设备…");
+        updateUIForMode(DeviceManager::instance()->currentMode());
         QProcess *reboot = createOperationProcess();
         connect(reboot, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this, reboot](int code, QProcess::ExitStatus rebootStatus) {
@@ -1003,7 +2978,7 @@ void DeviceCheckWindow::mousePressEvent(QMouseEvent *event)
         // 拖动时设置不透明，提高流畅度
         setWindowOpacity(1.0);
         isDragging = true;
-        
+
         // 使用系统原生拖动
         if (windowHandle()) {
             windowHandle()->startSystemMove();
@@ -1025,7 +3000,7 @@ void DeviceCheckWindow::mouseReleaseEvent(QMouseEvent *event)
 void DeviceCheckWindow::moveEvent(QMoveEvent *event)
 {
     QWidget::moveEvent(event);
-    
+
     // 窗口移动时重置定时器，移动停止200ms后恢复透明度
     if (isDragging) {
         opacityTimer->start(200);
