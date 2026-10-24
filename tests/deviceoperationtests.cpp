@@ -9,7 +9,12 @@
 #include <QJsonDocument>
 #include <QMessageBox>
 #include <QPointer>
+#include <QPixmap>
 #include <QTemporaryDir>
+#include <QTcpServer>
+#include <QTcpSocket>
+#include <QHostAddress>
+#include <QThread>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -17,6 +22,7 @@
 #include "menuwidget.h"
 #include "repairwindow.h"
 #include "payloadwindow.h"
+#include "ougapackage.h"
 #include "configwindow.h"
 #include <QLineEdit>
 #include <QDragMoveEvent>
@@ -60,6 +66,120 @@ bool putFile(const QString &path, const QByteArray &data)
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
 }
+QByteArray payloadTestImage()
+{
+    QByteArray image(8192, 0);
+    for (int i = 0; i < image.size(); ++i)
+        image[i] = char((i * 31 + 7) & 0xff);
+    return image;
+}
+QByteArray payloadVarint(quint64 value)
+{
+    QByteArray out;
+    while (value >= 0x80) {
+        out.append(char((value & 0x7f) | 0x80));
+        value >>= 7;
+    }
+    out.append(char(value));
+    return out;
+}
+QByteArray payloadField(int field, const QByteArray &data)
+{
+    QByteArray out = payloadVarint(quint64(field) << 3 | 2);
+    out += payloadVarint(quint64(data.size()));
+    out += data;
+    return out;
+}
+QByteArray payloadVarintField(int field, quint64 value)
+{
+    return payloadVarint(quint64(field) << 3) + payloadVarint(value);
+}
+QByteArray payloadWithImage(const QByteArray &name, const QByteArray &image)
+{
+    const QByteArray hash =
+        QCryptographicHash::hash(image, QCryptographicHash::Sha256);
+    QByteArray info = payloadVarintField(1, quint64(image.size()));
+    info += payloadField(2, hash);
+    QByteArray extent = payloadVarintField(1, 0);
+    extent += payloadVarintField(2, quint64(image.size() / 4096));
+    QByteArray operation = payloadVarintField(1, 0); // REPLACE
+    operation += payloadVarintField(2, 0);          // data_offset
+    operation += payloadVarintField(3, quint64(image.size()));
+    operation += payloadField(6, extent);
+    operation += payloadField(8, hash);
+    QByteArray partition = payloadField(1, name) + payloadField(7, info);
+    partition += payloadField(8, operation);
+    QByteArray manifest = payloadVarintField(3, 4096);
+    manifest += payloadField(13, partition);
+    QByteArray header(24, 0);
+    header.replace(0, 4, "CrAU");
+    qToBigEndian<quint64>(2, reinterpret_cast<uchar *>(header.data() + 4));
+    qToBigEndian<quint64>(quint64(manifest.size()),
+                          reinterpret_cast<uchar *>(header.data() + 12));
+    return header + manifest + image;
+}
+
+class PayloadRangeServer : public QTcpServer
+{
+public:
+    explicit PayloadRangeServer(const QByteArray &bytes) : source(bytes)
+    {
+        connect(this, &QTcpServer::newConnection, this, [this] {
+            while (hasPendingConnections()) {
+                QTcpSocket *socket = nextPendingConnection();
+                auto input = std::make_shared<QByteArray>();
+                auto handled = std::make_shared<bool>(false);
+                connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                connect(socket, &QTcpSocket::readyRead, this,
+                        [this, socket, input, handled] {
+                    *input += socket->readAll();
+                    if (*handled || !input->contains("\r\n\r\n"))
+                        return;
+                    *handled = true;
+                    const auto match = QRegularExpression(
+                        "Range: bytes=([0-9]+)-([0-9]+)",
+                        QRegularExpression::CaseInsensitiveOption)
+                        .match(QString::fromLatin1(*input));
+                    if (!match.hasMatch()) {
+                        socket->write("HTTP/1.1 400 Bad Request\r\n"
+                                      "Content-Length: 0\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    const quint64 begin = match.captured(1).toULongLong();
+                    const quint64 end = match.captured(2).toULongLong();
+                    if (begin > end || end >= quint64(source.size())) {
+                        socket->write("HTTP/1.1 416 Range Not Satisfiable\r\n"
+                                      "Content-Length: 0\r\n\r\n");
+                        socket->disconnectFromHost();
+                        return;
+                    }
+                    const QByteArray body =
+                        source.mid(qsizetype(begin), qsizetype(end - begin + 1));
+                    QByteArray header =
+                        "HTTP/1.1 206 Partial Content\r\nConnection: close\r\n";
+                    header += "Content-Range: bytes " + QByteArray::number(begin) +
+                              "-" + QByteArray::number(end) + "/" +
+                              QByteArray::number(source.size()) + "\r\n";
+                    header += "ETag: \"fixture\"\r\nContent-Length: " +
+                              QByteArray::number(body.size()) + "\r\n\r\n";
+                    socket->write(header + body);
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+        if (!listen(QHostAddress::LocalHost, 0))
+            qFatal("Payload Range fixture cannot listen");
+    }
+    QUrl url() const
+    {
+        return QUrl(QStringLiteral("http://127.0.0.1:%1/payload.bin")
+                        .arg(serverPort()));
+    }
+
+private:
+    QByteArray source;
+};
 }
 
 // 测试专用链接替身：所有业务进程只能启动隔离目录内的本测试程序副本。
@@ -116,6 +236,15 @@ private slots:
     void initTestCase();
     void init();
     void payloadShortcutHasNoBootFilters();
+    void payloadExtractionKeepsOldImageOnFailure();
+    void payloadExtractionReplacesVerifiedImage();
+    void payloadExtractionRejectsHashMismatch();
+    void payloadExtractionCancelsWithoutPublishing();
+    void payloadExtractionWarnsWhenSourceCannotBeVerified();
+    void payloadExtractionRejectsMissingPartition();
+    void payloadRemoteExtractionReplacesVerifiedImage();
+    void payloadRemoteHashMismatchKeepsOldImage();
+    void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
     void visualFlashMenuAndSingleWindow();
@@ -513,6 +642,259 @@ void DeviceOperationTests::payloadShortcutHasNoBootFilters()
     QVERIFY(describesOutput);
 }
 
+void DeviceOperationTests::payloadExtractionKeepsOldImageOnFailure()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    const QByteArray old = QByteArrayLiteral("old-boot-image");
+    QVERIFY(putFile(output.path() + "/boot.img", old));
+    QVERIFY(putFile(output.path() + "/boot.img.partial", "old-partial"));
+    QVERIFY(putFile(fixturePath + "/payload-behavior.txt", "fail"));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    extract->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(extract->isEnabled(), 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), old);
+    QCOMPARE(readFile(output.path() + "/boot.img.partial"), QByteArray("old-partial"));
+    QVERIFY2(lastMessage.contains(QStringLiteral("退出码")) ||
+                 lastMessage.contains(QStringLiteral("失败")),
+             qPrintable(lastMessage));
+    QVERIFY(QDir(output.path())
+                .entryList({QStringLiteral(".payload-stage-*")},
+                           QDir::Dirs | QDir::Hidden)
+                .isEmpty());
+}
+
+void DeviceOperationTests::payloadExtractionReplacesVerifiedImage()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    QVector<OugaPayloadEntry> entries;
+    OugaPayloadLayout layout;
+    bool delta = false;
+    QString manifestError;
+    QVERIFY2(OugaPackage::payloadManifest(fixturePath + "/payload.bin", &entries,
+                                          &delta, &manifestError, &layout),
+             qPrintable(manifestError));
+    QCOMPARE(entries.size(), 1);
+    QVERIFY(putFile(output.path() + "/boot.img", "old-boot-image"));
+
+    PayloadWindow window;
+    window.show();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    QSignalSpy finished(&window, &QDialog::finished);
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), image);
+    QVERIFY(lastMessage.isEmpty());
+}
+
+void DeviceOperationTests::payloadExtractionRejectsHashMismatch()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    const QByteArray old = QByteArrayLiteral("old-boot-image");
+    QVERIFY(putFile(output.path() + "/boot.img", old));
+    QVERIFY(putFile(fixturePath + "/payload-behavior.txt", "badhash"));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    extract->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(extract->isEnabled(), 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), old);
+    QVERIFY2(lastMessage.contains(QStringLiteral("校验失败")), qPrintable(lastMessage));
+}
+
+void DeviceOperationTests::payloadExtractionCancelsWithoutPublishing()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    const QByteArray old = QByteArrayLiteral("old-boot-image");
+    QVERIFY(putFile(output.path() + "/boot.img", old));
+    QVERIFY(putFile(fixturePath + "/payload-behavior.txt", "hang"));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    auto *cancel = window.findChild<QPushButton *>("PayloadCancelButton");
+    QVERIFY(extract);
+    QVERIFY(cancel);
+    extract->click();
+    QTRY_VERIFY_WITH_TIMEOUT(!extract->isEnabled(), 5000);
+    // 提取工具仍在运行时，正式旧镜像不能被预先删除或截断。
+    QCOMPARE(readFile(output.path() + "/boot.img"), old);
+    cancel->click();
+
+    QTRY_VERIFY_WITH_TIMEOUT(extract->isEnabled(), 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), old);
+    QTRY_VERIFY_WITH_TIMEOUT(!ProcessManager::hasActiveDeviceProcesses(), 5000);
+    QVERIFY(QDir(output.path())
+                .entryList({QStringLiteral(".payload-stage-*")},
+                           QDir::Dirs | QDir::Hidden)
+                .isEmpty());
+}
+
+void DeviceOperationTests::payloadExtractionWarnsWhenSourceCannotBeVerified()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", "not-a-payload"));
+    QVERIFY(putFile(output.path() + "/boot.img", "old-boot-image"));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    QSignalSpy finished(&window, &QDialog::finished);
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), image);
+    QVERIFY2(lastMessage.contains(QStringLiteral("未能核验")), qPrintable(lastMessage));
+}
+
+void DeviceOperationTests::payloadExtractionRejectsMissingPartition()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    const QByteArray old = QByteArrayLiteral("old-system-image");
+    QVERIFY(putFile(output.path() + "/system.img", old));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")
+        ->setText(fixturePath + "/payload.bin");
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("system");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    extract->click();
+
+    QTRY_VERIFY(lastMessage.contains(QStringLiteral("没有所请求的分区")));
+    QCOMPARE(readFile(output.path() + "/system.img"), old);
+    QVERIFY(!audit().contains(QStringLiteral("payload-dumper-go")));
+}
+
+void DeviceOperationTests::payloadRemoteExtractionReplacesVerifiedImage()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    PayloadRangeServer server(payloadWithImage("boot", image));
+    QVERIFY(putFile(output.path() + "/boot.img", "old-boot-image"));
+
+    const QNetworkProxy previousProxy = QNetworkProxy::applicationProxy();
+    struct ProxyRestore {
+        QNetworkProxy proxy;
+        ~ProxyRestore() { QNetworkProxy::setApplicationProxy(proxy); }
+    } restore{previousProxy};
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+
+    PayloadWindow window;
+    window.show();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(server.url().toString());
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    QSignalSpy finished(&window, &QDialog::finished);
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), image);
+    QVERIFY(lastMessage.isEmpty());
+}
+
+void DeviceOperationTests::payloadRemoteHashMismatchKeepsOldImage()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QByteArray payload = payloadWithImage("boot", image);
+    QVERIFY(!payload.isEmpty());
+    payload[payload.size() - 1] = char(payload.at(payload.size() - 1) ^ 0xff);
+    PayloadRangeServer server(payload);
+    const QByteArray old = QByteArrayLiteral("old-boot-image");
+    QVERIFY(putFile(output.path() + "/boot.img", old));
+
+    const QNetworkProxy previousProxy = QNetworkProxy::applicationProxy();
+    struct ProxyRestore {
+        QNetworkProxy proxy;
+        ~ProxyRestore() { QNetworkProxy::setApplicationProxy(proxy); }
+    } restore{previousProxy};
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+
+    PayloadWindow window;
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(server.url().toString());
+    window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    extract->click();
+    QTRY_VERIFY_WITH_TIMEOUT(extract->isEnabled(), 15000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), old);
+    QVERIFY2(lastMessage.contains(QStringLiteral("校验失败")), qPrintable(lastMessage));
+}
+
+void DeviceOperationTests::payloadWindowRendersNativeSurface()
+{
+    if (QGuiApplication::platformName() != QStringLiteral("windows")) {
+        qInfo("Native rendering check runs only on the windows platform");
+        return;
+    }
+    PayloadWindow window;
+    window.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&window, 5000));
+    QTest::qWait(100);
+    const QPixmap shot = window.grab();
+    QVERIFY(!shot.isNull());
+    QVERIFY(shot.width() >= 300);
+    QVERIFY(shot.height() >= 200);
+    const QString directory = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!directory.isEmpty()) {
+        QVERIFY(QDir().mkpath(directory));
+        QVERIFY(shot.save(directory + "/payload-safety.png"));
+    }
+}
+
 void DeviceOperationTests::ougaSingleWindowAndLease()
 {
     RepairWindow repair;
@@ -779,6 +1161,9 @@ void DeviceOperationTests::init()
     adbOverride.clear();
     QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), ResourceExtractor::getAdbPath()));
     QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), ResourceExtractor::getFastbootPath()));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                        fixturePath + "/payload-dumper-go.exe"));
+    QFile::remove(fixturePath + "/payload-behavior.txt");
     QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
     QVERIFY(putFile(fixturePath + "/behavior.txt", "hang"));
     messages = 0;
@@ -808,6 +1193,7 @@ void DeviceOperationTests::cleanup()
     manager->m_isChecking = false;
     manager->setDetectedDevice(DeviceManager::None, {});
     manager->m_deviceInfo.clear();
+    PayloadWindow::setOutputRootForTest(QString());
     fixture.reset();
 }
 
@@ -1688,6 +2074,40 @@ int helperMain(QCoreApplication &application)
         QFile::remove(target);
         return QFile::copy(application.applicationFilePath(), target) ? 0 : 93;
     }
+    if (base == "payload-dumper-go") {
+        QString output;
+        QStringList partitions;
+        for (int i = 0; i < args.size(); ++i) {
+            if (args.at(i) == "--output" && i + 1 < args.size())
+                output = args.at(++i);
+            else if (args.at(i) == "-p" && i + 1 < args.size())
+                partitions = args.at(++i).split(QLatin1Char(','), Qt::SkipEmptyParts);
+        }
+        const QByteArray behavior = readFile(directory + "/payload-behavior.txt");
+        if (behavior == "hang") {
+            for (;;)
+                QThread::sleep(1);
+        }
+        if (behavior == "fail") {
+            std::fprintf(stderr, "simulated payload extraction failure\n");
+            return 2;
+        }
+        if (behavior == "missing")
+            return 0;
+        if (output.isEmpty() || !QDir().mkpath(output))
+            return 95;
+        QByteArray image = readFile(directory + "/expected-boot.img");
+        if (image.isEmpty())
+            return 96;
+        if (behavior == "badhash")
+            image.append('\0');
+        for (const QString &partition : partitions) {
+            if (!putFile(QDir(output).filePath(partition + ".img"), image))
+                return 97;
+        }
+        std::fputs("50%\n", stdout);
+        return 0;
+    }
     if (base == "target") {
         return putFile(directory + "/target-started.txt", "yes") ? 0 : 94;
     }
@@ -1787,7 +2207,8 @@ int helperMain(QCoreApplication &application)
 int main(int argc, char **argv)
 {
     const QString base = QFileInfo(QString::fromLocal8Bit(argv[0])).baseName();
-    if (base == "adb" || base == "fastboot" || base == "7z" || base == "target") {
+    if (base == "adb" || base == "fastboot" || base == "7z" || base == "target" ||
+        base == "payload-dumper-go") {
         QCoreApplication application(argc, argv);
         return helperMain(application);
     }
