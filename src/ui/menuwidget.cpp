@@ -1274,13 +1274,16 @@ void MenuWidget::updateDeviceRow()
     deviceNameLabel->setToolTip(target ? name : QString());
     deviceNameLabel->update();
 
+    // Fastboot 使用琥珀色和模式名，避免与 ADB 的绿色“已连接”混淆。
+    const bool fastboot = operable > 0 && manager->currentMode() == DeviceManager::Fastboot;
     auto *pill = static_cast<StatusPill *>(devicePill);
     if (operable > 1) {
-        pill->setText(QStringLiteral("%1 台在线").arg(operable));
-        pill->setState(QStringLiteral("ok"));
+        pill->setText(fastboot ? QStringLiteral("%1 台 Fastboot").arg(operable)
+                               : QStringLiteral("%1 台在线").arg(operable));
+        pill->setState(fastboot ? QStringLiteral("warn") : QStringLiteral("ok"));
     } else if (operable == 1) {
-        pill->setText(QStringLiteral("已连接"));
-        pill->setState(QStringLiteral("ok"));
+        pill->setText(fastboot ? QStringLiteral("Fastboot") : QStringLiteral("已连接"));
+        pill->setState(fastboot ? QStringLiteral("warn") : QStringLiteral("ok"));
     } else if (!entries.isEmpty()) {
         pill->setText(hasUnauthorized && !hasOtherUnavailable
                           ? QStringLiteral("待授权") : QStringLiteral("不可用"));
@@ -1292,7 +1295,17 @@ void MenuWidget::updateDeviceRow()
 
     const bool locked = isTargetLocked();
     if (locked && devicePicker && devicePicker->isVisible()) closeDevicePicker();
-    if (devicePresenceDot) devicePresenceDot->setVisible(target && target->isOperable());
+    if (devicePresenceDot) {
+        if (devicePresenceDot->property("fastboot").toBool() != fastboot) {
+            devicePresenceDot->setProperty("fastboot", fastboot);
+            devicePresenceDot->setStyleSheet(QStringLiteral(
+                "background:%1; border:1px solid %2; border-radius:3px;")
+                .arg(fastboot ? QStringLiteral("#D28B22") : QStringLiteral("#1C9D5B"),
+                     QApplication::palette().color(QPalette::Window).lightness() < 128
+                         ? QStringLiteral("#1a2732") : QStringLiteral("#FBFDFE")));
+        }
+        devicePresenceDot->setVisible(target && target->isOperable());
+    }
     const bool streaming = screenCastController &&
                            screenCastController->state() == ScreenCastController::Streaming;
     deviceRowButton->setAccessibleDescription(

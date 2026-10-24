@@ -254,6 +254,43 @@ private slots:
         QVERIFY(!menu.devicePicker->isVisible());
         QVERIFY(menu.isVisible());
     }
+    void fastbootTargetRowUsesAmberModeBadge() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        auto *manager = DeviceManager::instance();
+        manager->setDetectedEntries(DeviceManager::Fastboot, {
+            {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("fastboot")}});
+        QCOMPARE(manager->deviceSerial(), QStringLiteral("fastboot-a"));
+        QCOMPARE(menu.devicePill->text(), QStringLiteral("Fastboot"));
+        QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("warn"));
+        QVERIFY(menu.devicePresenceDot->property("fastboot").toBool());
+        QVERIFY(menu.devicePresenceDot->styleSheet().contains(QStringLiteral("#D28B22")));
+        const QString snapshotDir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+        if (!snapshotDir.isEmpty()) {
+            QVERIFY(QDir().mkpath(snapshotDir));
+            QCoreApplication::processEvents();
+            QVERIFY(menu.deviceRowButton->grab().save(snapshotDir + "/device-target-fastboot.png"));
+        }
+        manager->setDetectedEntries(DeviceManager::Fastboot, {
+            {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("fastboot")},
+            {QStringLiteral("fastboot-b"), QStringLiteral("Fastboot Pad"), QStringLiteral("fastboot")}});
+        QCOMPARE(menu.devicePill->text(), QStringLiteral("2 台 Fastboot"));
+        QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("warn"));
+        if (!snapshotDir.isEmpty()) {
+            QCoreApplication::processEvents();
+            QVERIFY(menu.deviceRowButton->grab().save(snapshotDir + "/device-target-fastboot-multi.png"));
+        }
+        manager->setDetectedEntries(DeviceManager::ADB, {
+            {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("device")}});
+        QCOMPARE(menu.devicePill->text(), QStringLiteral("已连接"));
+        QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("ok"));
+        QVERIFY(!menu.devicePresenceDot->property("fastboot").toBool());
+        QVERIFY(menu.devicePresenceDot->styleSheet().contains(QStringLiteral("#1C9D5B")));
+    }
     void castTargetsSelectedDeviceAmongMany() {
         QVERIFY(writeFile(fixturePath + "/devices.txt",
                           "PHONE_A\tdevice\nPHONE_B\tdevice\n"));

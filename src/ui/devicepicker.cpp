@@ -346,7 +346,9 @@ void DevicePicker::rebuildList()
         avatar->setStyleSheet(QStringLiteral(
             "background:%1; border:1px solid %2; border-radius:10px;")
             .arg(avatarBg, avatarBorder));
-        const QColor stateColor = operable ? kOk : unauthorized ? kWarn : kOff;
+        const bool fastboot = entry.state == QStringLiteral("fastboot");
+        const QColor stateColor = operable ? (fastboot ? kWarn : kOk)
+                                           : unauthorized ? kWarn : kOff;
         auto *presence = new QLabel(avatar);
         presence->setFixedSize(7, 7);
         presence->move(24, 24);
