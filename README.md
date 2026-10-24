@@ -72,7 +72,8 @@
 | `src/ui/devicecheckwindow.cpp/.h` | 显示 ADB/Fastboot 状态；重启/切换模式；打开命令行；刷写 boot/init_boot | `flashPartition()` → `waitForFastbootMode()` → `performFlash()` |
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
-| `src/ui/configwindow.cpp/.h` | 读取下载配置；下载/解压/启动工具；显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`onFileDownloadFinished()` |
+| `src/ui/configwindow.cpp/.h` | 读取下载配置；按编号隔离下载/解压/启动工具；校验文件头、显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`extractZipAndOpen()`、`openExecutable()` |
+| `src/services/externallauncher.cpp/.h` | 读取 PE 子系统并按 Windows Shell 启动外部程序；把常见 Win32 错误转换为中文提示 | `executableKind()`、`launch()`；不接管进程生命周期 |
 | `src/ui/uihelper.cpp/.h` | 统一菜单按钮样式、创建按钮、显示居中消息框 | `createMenuButtons()` 只管界面，各窗口自行连接业务信号 |
 | `src/services/devicemanager.cpp/.h` | 共享设备监控、设备模式和信息缓存 | 单例；全模式/仅 ADB 的引用计数；轮询和暂停/恢复 |
 | `src/services/processmanager.cpp/.h` | 持有本程序创建的 QProcess，退出时仅停止受管实例 | `createProcess()`、`startProcess()`、`stopAllProcesses()` |
@@ -185,7 +186,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | PAYLOAD | 输入本地 payload.bin/OTA ZIP 路径，或支持 HTTP Range 的 HTTPS OTA 直链，提取到桌面 IMG | 本地路径用 payload-dumper-go.exe；远程直链按需读取、不落盘整包；魅族固件直链自动携带官方 Referer，欧加 OTA CDN 使用中性 UA；其他跳转/整包下载仍拒绝 |
 | 提取IMG | 从手机 `/sdcard/Download/*.img` 中拉取按时间排序的最新一个到桌面 IMG | 已检测到连接设备且目录可读；不是直接读取手机分区 |
 | 设备检测 | 查看模式/设备信息、选择重启方式、打开 CMD、刷写 boot/init_boot | 模式与命令必须匹配；刷写前确认镜像兼容性 |
-| 配置 | 前六项按下载配置获取工具；另有 GeekFlashTool、网盘、NDM 入口 | 网络可用，只使用可信下载来源 |
+| 配置 | 前六项按下载配置获取工具；普通 GUI 工具受管启动，需提权或控制台程序交由 Windows Shell 启动；另有 GeekFlashTool、网盘、NDM 入口 | 网络可用，只使用可信下载来源 |
 | 联系作者 | 使用系统默认程序打开 Neil.jpg；失败时尝试 file URL | 图片已成功提取 |
 | 退出 / 收起 | 清理退出 / 最小化主窗口及可见子窗口 | 收起不会退出程序 |
 
@@ -196,7 +197,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | 位置 | 内容与生命周期 |
 | --- | --- |
 | 仓库 `qiubai/` | 编译输入：工具、依赖 DLL、脚本及图片；不要和运行时目录混淆 |
-| `%LOCALAPPDATA%/qiubai` | 每次启动重建并提取资源；也存放下载配置及下载工具（不再使用 `PID.txt`）；点击“退出”尝试删除 |
+| `%LOCALAPPDATA%/qiubai` | 每次启动重建并提取资源；也存放 `download_config.txt` 及各配置项下载物：`config-tools/<编号>/` 保存下载文件，`config-tools/<编号>/app/` 保存解压结果；点击“退出”尝试删除 |
 | `%LOCALAPPDATA%/Neil.jpg` | 单独提取的作者图片，与运行时 qiubai 目录同级；退出清理不删除它 |
 | 系统桌面下的 `IMG/` | IMG 拉取和 Payload 提取输出；程序退出时保留 |
 | `OrangeToolsApp/` | 发布包，包含主 exe、Qt DLL、运行库、插件和 `qt.conf` |
@@ -551,7 +552,8 @@ try {
 | 设备连接检测和公共设备信息 | `DeviceManager`；保持监控引用成对申请/释放 |
 | 投屏参数 / 文件拖拽 | `DeviceInfoWindow::startScrcpy()` / `transferNextFile()` |
 | 新修复或安装步骤 | `RepairWindow`；给阶段命名，处理成功/失败，并恢复禁用按钮 |
-| 下载地址 / 下载文件类型 | `ConfigWindow`；配置描述使用 `DownloadConfig`，下载过程仍由 reply 对应的状态表管理 |
+| 下载地址 / 下载文件类型 | `ConfigWindow`；配置描述使用 `DownloadConfig`，下载过程仍由 reply 对应的状态表管理；目录按编号隔离 |
+| 外部程序启动方式 | `ExternalLauncher`；普通 GUI 先走 `ProcessManager`，控制台/UAC 程序用 Shell 启动，失败原因由 Win32 错误映射 |
 | 加一个功能窗口 | 在 `src/ui/` 添加 .cpp/.h，在 `OrangeTools.pro` 注册，然后在主菜单接入；不要忘记关闭和最小化流程 |
 | 更新内嵌工具 | 更新 `qiubai/`、`resources.qrc`；关键工具名变化时同步更新 `IntegrityChecker::getCriticalFiles()`；重新编译 |
 | 调整发布包体积 | `resources.pri` 控制资源压缩；`deploy.ps1` 控制可选依赖；`compress-release.ps1` 只对指定未签名文件做 UPX；修改后运行发布加载检查 |
@@ -566,7 +568,23 @@ try {
 2|zip|AnotherTool.exe|https://example.invalid/AnotherTool.zip
 ```
 
-示例地址仅展示格式，不是实际下载源。编号 1–6 对应六个动态按钮；类型 `exe` 下载后直接打开，类型 `zip` 使用 PowerShell 解压并查找指定 exe。下载后会执行文件，必须确认配置和下载来源可信。
+示例地址仅展示格式，不是实际下载源。编号 1–6 对应六个动态按钮，配置在每次启动时重新拉取；**同一次运行内修改远程配置不会立即生效，重启 Orange Tools 后才会重新下载配置并按新内容执行**。
+
+处理流程：
+
+1. 每个编号独立保存到 `%LOCALAPPDATA%/qiubai/config-tools/<编号>/`，不使用共享目录，也不会覆盖根目录的内置 `adb.exe`、`fastboot.exe` 等工具。
+2. 按文件头校验下载内容：`exe` 必须为 `MZ`，`zip` 接受 ZIP（`PK`）或 7z 魔数；缓存的无效文件会被删除并自动重新下载。
+3. `exe` 校验通过后直接启动；`zip` 由随包分发的内置 `7z.exe`/`7z.dll` 解压到 `config-tools/<编号>/app/`（不再使用 PowerShell），再按配置的文件名在该目录内查找并启动。
+4. 启动方式按目标程序类型自动选择：普通 GUI 程序走受管进程（退出 Orange Tools 时结束）；需要管理员权限（UAC）或控制台子系统的程序由 Windows Shell 启动，效果等同资源管理器双击。UAC 取消、权限被拒、文件损坏或缺少运行库等情况会显示具体原因，而不是笼统的“无法启动”。
+
+配置约束与边界：
+
+- 固定 6 个配置项，编号 1–6；仅接受 HTTPS 地址。
+- 类型只支持 `exe` / `zip`；`exe` 的文件名必须以 `.exe` 结尾。
+- `zip` 的“文件名”字段表示**压缩包内要启动的目标文件名**，不是压缩包文件名；压缩包内同名文件建议唯一。
+- 不支持给下载的程序附加命令行参数；是否弹出 UAC 由目标程序自己的清单决定，Orange Tools 不会主动提权。
+- 由 Shell 启动的控制台/UAC 程序不纳入受管进程：运行期间不占用设备通道，退出 Orange Tools 后也可能继续运行；运行目录清理可能因文件占用失败。
+- 文件头校验只用于拦截 HTML 错误页、损坏或伪装缓存，不是数字签名或来源安全验证。**下载后会执行文件，必须确认配置和下载来源可信。**
 
 ## 7. 当前实现的边界
 

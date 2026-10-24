@@ -52,10 +52,14 @@ private:
     void refreshConfigButtonLabels();
     void downloadFile(int id, bool retry = false);
     void restoreDownloadButton(int id);
-    void extractZipAndOpen(const QString &zipPath, const QString &exeName);
+    void handleDownloadedFile(int id, const QString &path, const DownloadConfig &entry);
+    void extractZipAndOpen(int id, const QString &zipPath, const QString &exeName);
     void openExecutable(const QString &exePath);
+    static QString toolDirectory(int id);
+    static QString extractionDirectory(int id);
     static bool isSafeFileName(const QString &fileName);
-    QString findFileRecursively(const QString &dirPath, const QString &fileName);
+    static bool hasExpectedSignature(const QString &path, const QString &fileType);
+    QString findFileRecursively(const QString &dirPath, const QString &fileName) const;
     void onExtractFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onExtractError(QProcess::ProcessError error);
 
@@ -72,6 +76,8 @@ private:
     QMap<int, QString> activeDownloadPaths;  // 含等待重试的任务，防止目标冲突
     QMap<int, int> retryCount;  // id -> 重试次数
     QProcess *extractProcess;
+    int pendingToolId;
+    QString pendingToolDir;
     QString pendingExeName;
 };
 

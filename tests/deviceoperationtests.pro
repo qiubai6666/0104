@@ -4,7 +4,8 @@ CONFIG -= app_bundle
 TARGET = DeviceOperationTests
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
 # 投屏导航条用 DWM 可见边框跟随窗口。
-win32: LIBS += -ldwmapi
+# shell32/ole32 用于 ConfigWindow 的 Shell 启动回退。
+win32: LIBS += -ldwmapi -lshell32 -lole32
 # 路径由测试替身提供；绝不链接资源提取器、访问真实 ADB 或下载网络配置。
 SOURCES += $$PWD/deviceoperationtests.cpp \
     $$PWD/../src/services/processmanager.cpp \
@@ -17,7 +18,8 @@ SOURCES += $$PWD/deviceoperationtests.cpp \
     $$PWD/../src/services/screencastcontroller.cpp \
     $$PWD/../src/ui/configwindow.cpp \
     $$PWD/../src/ui/payloadwindow.cpp \
-    $$PWD/../src/ui/uihelper.cpp
+    $$PWD/../src/ui/uihelper.cpp \
+    $$PWD/../src/services/externallauncher.cpp
 HEADERS += $$PWD/../src/services/devicemanager.h \
     $$PWD/../src/services/processmanager.h \
     $$PWD/../src/services/shellcommand.h \
@@ -28,7 +30,8 @@ HEADERS += $$PWD/../src/services/devicemanager.h \
     $$PWD/../src/ui/repairwindow.h \
     $$PWD/../src/services/screencastcontroller.h \
     $$PWD/../src/ui/configwindow.h \
-    $$PWD/../src/ui/payloadwindow.h
+    $$PWD/../src/ui/payloadwindow.h \
+    $$PWD/../src/services/externallauncher.h
 
 include($$PWD/../ouga.pri)
 SOURCES += $$PWD/../src/services/deviceoperationlease.cpp

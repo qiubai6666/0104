@@ -1,5 +1,7 @@
 #include "deviceoperationlease.h"
 #include "configwindow.h"
+#include "externallauncher.h"
+#include "ougacommandrunner.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
 #include "uihelper.h"
@@ -13,6 +15,7 @@
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QDir>
+#include <QDirIterator>
 #include <QTimer>
 
 namespace {
@@ -40,6 +43,7 @@ bool ConfigWindow::isSafeFileName(const QString &fileName)
 ConfigWindow::ConfigWindow(QWidget *parent)
     : QWidget(parent)
     , extractProcess(nullptr)
+    , pendingToolId(0)
 {
     if (!parentWidget()) {
         // 独立窗口：无边框、置顶；嵌入控制中心面板时保持普通子控件。
@@ -317,7 +321,8 @@ void ConfigWindow::downloadFile(int id, bool retry)
     if (!retry && activeDownloadPaths.contains(id)) return;
     if (!configData.contains(id)) {
         restoreDownloadButton(id);
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "配置信息不存在！", this);
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+            QString("配置项 %1 未配置或无效，请检查 download_config.txt 的格式与 HTTPS 地址。").arg(id), this);
         return;
     }
     const DownloadConfig entry = configData.value(id);
@@ -335,23 +340,40 @@ void ConfigWindow::downloadFile(int id, bool retry)
         if (actualFileName.endsWith(".exe", Qt::CaseInsensitive)) actualFileName.chop(4);
         if (!actualFileName.endsWith(".zip", Qt::CaseInsensitive)) actualFileName += ".zip";
     }
-    const QString filePath = ResourceExtractor::getResourcePath() + "/" + actualFileName;
-    for (auto it = activeDownloadPaths.cbegin(); it != activeDownloadPaths.cend(); ++it) {
-        if (it.key() != id && it.value().compare(filePath, Qt::CaseInsensitive) == 0) {
-            restoreDownloadButton(id);
-            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "下载进行中", "同一目标文件正在下载，请稍后重试。", this);
-            return;
+    const QString toolDir = toolDirectory(id);
+    const QString filePath = toolDir + "/" + actualFileName;
+
+    if (QFile::exists(filePath)) {
+        if (entry.fileType == "exe") {
+            if (hasExpectedSignature(filePath, "exe")) {
+                restoreDownloadButton(id);
+                openExecutable(filePath);
+                return;
+            }
+            qWarning() << "缓存的程序文件无效，重新下载:" << filePath;
+            QFile::remove(filePath);
+        } else {
+            // 已解压过的工具优先复用，避免重复解压；压缩包损坏不影响已解压结果。
+            const QString extracted = findFileRecursively(extractionDirectory(id), entry.fileName);
+            if (!extracted.isEmpty()) {
+                restoreDownloadButton(id);
+                openExecutable(extracted);
+                return;
+            }
+            if (hasExpectedSignature(filePath, "zip")) {
+                restoreDownloadButton(id);
+                extractZipAndOpen(id, filePath, entry.fileName);
+                return;
+            }
+            qWarning() << "缓存的压缩包无效，重新下载:" << filePath;
+            QFile::remove(filePath);
         }
     }
-    if (QFile::exists(filePath)) {
+
+    if (!QDir().mkpath(toolDir)) {
         restoreDownloadButton(id);
-        if (entry.fileType == "exe") {
-            openExecutable(filePath);
-        } else {
-            const QString exePath = ResourceExtractor::getResourcePath() + "/" + entry.fileName;
-            if (QFile::exists(exePath)) openExecutable(exePath);
-            else extractZipAndOpen(filePath, entry.fileName);
-        }
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+            QString("无法创建工具目录：%1").arg(toolDir), this);
         return;
     }
     auto *writer = new DownloadFileWriter(filePath, this);
@@ -444,101 +466,206 @@ void ConfigWindow::onFileDownloadFinished(QNetworkReply *reply)
     }
     qDebug() << "文件保存完成:" << path << "写入字节:" << written;
     const DownloadConfig entry = configData.value(id);
-    if (entry.fileType == "exe") openExecutable(path);
-    else extractZipAndOpen(path, entry.fileName);
+    if (!hasExpectedSignature(path, entry.fileType)) {
+        QFile::remove(path);
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "下载内容无效",
+            QString("下载的文件不是有效的%1，可能被网络拦截或链接已失效。\n请检查远程配置后重试。")
+                .arg(entry.fileType == "exe" ? QStringLiteral("程序") : QStringLiteral("压缩包")), this);
+        return;
+    }
+    handleDownloadedFile(id, path, entry);
 }
 
-void ConfigWindow::extractZipAndOpen(const QString &zipPath, const QString &exeName)
+QString ConfigWindow::toolDirectory(int id)
+{
+    return ResourceExtractor::getResourcePath() + "/config-tools/" + QString::number(id);
+}
+
+QString ConfigWindow::extractionDirectory(int id)
+{
+    return toolDirectory(id) + "/app";
+}
+
+bool ConfigWindow::hasExpectedSignature(const QString &path, const QString &fileType)
+{
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray head = file.read(8);
+    if (fileType == "exe") {
+        return head.startsWith(QByteArrayLiteral("MZ"));
+    }
+    if (fileType == "zip") {
+        return head.startsWith(QByteArrayLiteral("PK"))
+            || head.startsWith(QByteArray::fromHex("377abcaf271c"));
+    }
+    return false;
+}
+
+void ConfigWindow::handleDownloadedFile(int id, const QString &path, const DownloadConfig &entry)
+{
+    if (entry.fileType == "exe") {
+        openExecutable(path);
+        return;
+    }
+    const QString extracted = findFileRecursively(extractionDirectory(id), entry.fileName);
+    if (!extracted.isEmpty()) {
+        openExecutable(extracted);
+        return;
+    }
+    extractZipAndOpen(id, path, entry.fileName);
+}
+
+void ConfigWindow::extractZipAndOpen(int id, const QString &zipPath, const QString &exeName)
 {
     if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
-    QString qiubaiPath = ResourceExtractor::getResourcePath();
-
     if (!isSafeFileName(exeName)) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "解压配置中的目标文件名无效。", this);
         return;
     }
+    if (extractProcess && extractProcess->state() != QProcess::NotRunning) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Information, "正在解压",
+            "上一个压缩包仍在解压，请稍后再试。", this);
+        return;
+    }
 
-    // 保存待打开的exe文件名
+    const QString sevenZip = OugaProcessRunner::bundledToolPath(ResourceExtractor::getResourcePath(), "7z");
+    if (sevenZip.isEmpty()) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "缺少解压组件",
+            "找不到内置的 7z.exe/7z.dll，请重新安装或部署完整程序。", this);
+        return;
+    }
+
+    const QString outputDir = extractionDirectory(id);
+    QDir output(outputDir);
+    if (output.exists() && !output.removeRecursively()) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法准备解压目录",
+            QString("无法清理旧文件，请先关闭正在运行的工具后重试。\n%1").arg(outputDir), this);
+        return;
+    }
+    if (!QDir().mkpath(outputDir)) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+            QString("无法创建解压目录：%1").arg(outputDir), this);
+        return;
+    }
+
+    pendingToolId = id;
+    pendingToolDir = outputDir;
     pendingExeName = exeName;
-
-    // 通过脚本参数传递路径，不把用户/配置路径拼接进 PowerShell 代码，避免引号和特殊字符导致注入或解析错误。
-    const QString psCommand =
-        "& { param([string]$zipPath, [string]$destinationPath) "
-        "Expand-Archive -LiteralPath $zipPath -DestinationPath $destinationPath -Force }";
 
     if (extractProcess) {
         extractProcess->deleteLater();
     }
     extractProcess = ProcessManager::createProcess(this);
-
+    extractProcess->setProcessChannelMode(QProcess::MergedChannels);
     connect(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &ConfigWindow::onExtractFinished);
     connect(extractProcess, &QProcess::errorOccurred,
             this, &ConfigWindow::onExtractError);
 
-    extractProcess->start("powershell.exe", QStringList()
-        << "-NoProfile" << "-NonInteractive" << "-Command" << psCommand
-        << zipPath << qiubaiPath);
+    extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
+    extractProcess->start(sevenZip, QStringList()
+        << "x" << "-y" << "-bd" << "-sccUTF-8"
+        << "-o" + QDir::toNativeSeparators(outputDir)
+        << "--" << QDir::toNativeSeparators(zipPath));
 }
 
 void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus)
 {
-    disconnect(extractProcess, nullptr, this, nullptr);
+    QProcess *process = extractProcess;
+    if (!process) {
+        return;
+    }
+    disconnect(process, nullptr, this, nullptr);
+    const QString output = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
+    const int id = pendingToolId;
+    const QString outputDir = pendingToolDir;
+    const QString exeName = pendingExeName;
+    pendingToolId = 0;
+    pendingToolDir.clear();
+    pendingExeName.clear();
+    extractProcess = nullptr;
+    process->deleteLater();
 
-    QString qiubaiPath = ResourceExtractor::getResourcePath();
-
-    if (exitCode != 0) {
-        QString errorMsg = QString::fromLocal8Bit(extractProcess->readAllStandardError());
-        qDebug() << "解压失败:" << errorMsg;
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QString("解压失败：%1").arg(errorMsg), this);
+    if (exitCode != 0 && exitCode != 1) {
+        QString detail = output;
+        if (detail.size() > 800) {
+            detail = detail.right(800);
+        }
+        if (detail.isEmpty()) {
+            detail = QStringLiteral("没有更多输出。");
+        }
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压失败",
+            QString("解压失败（7z 退出码 %1）：\n%2").arg(exitCode).arg(detail), this);
         return;
     }
 
-    qDebug() << "解压完成";
-
-    // 递归搜索qiubai目录下的exe文件
-    QString foundPath = findFileRecursively(qiubaiPath, pendingExeName);
-
-    if (!foundPath.isEmpty()) {
-        qDebug() << "找到文件:" << foundPath;
-        openExecutable(foundPath);
-    } else {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QString("解压后找不到文件：%1").arg(pendingExeName), this);
+    const QString found = findFileRecursively(outputDir, exeName);
+    if (!found.isEmpty()) {
+        qDebug() << "解压完成，找到文件:" << found;
+        openExecutable(found);
+        return;
     }
+
+    QStringList programs;
+    QDirIterator it(outputDir, QStringList{QStringLiteral("*.exe")},
+                    QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext() && programs.size() < 5) {
+        programs.append(QFileInfo(it.next()).fileName());
+    }
+    const QString hint = programs.isEmpty()
+        ? QStringLiteral("压缩包内未发现 .exe 文件。")
+        : QStringLiteral("压缩包内找到：%1").arg(programs.join("、"));
+    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压后找不到文件",
+        QString("配置项 %1 期望文件：%2\n解压目录：%3\n%4")
+            .arg(id).arg(exeName).arg(outputDir).arg(hint), this);
 }
 
 void ConfigWindow::onExtractError(QProcess::ProcessError error)
 {
+    QProcess *process = extractProcess;
+    if (!process) {
+        return;
+    }
+    if (error == QProcess::Crashed) {
+        // 崩溃会继续触发 finished(CrashExit)，由 onExtractFinished 统一提示。
+        qWarning() << "解压进程异常退出:" << process->errorString();
+        return;
+    }
     if (error != QProcess::FailedToStart) {
         return;
     }
 
-    const QString errorMsg = extractProcess->errorString().trimmed();
-    disconnect(extractProcess, nullptr, this, nullptr);
-    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-        QString("无法启动解压程序：%1").arg(errorMsg), this);
+    const QString errorMsg = process->errorString().trimmed();
+    disconnect(process, nullptr, this, nullptr);
+    pendingToolId = 0;
+    pendingToolDir.clear();
+    pendingExeName.clear();
+    extractProcess = nullptr;
+    process->deleteLater();
+    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法解压",
+        QString("无法启动内置解压组件：%1").arg(errorMsg), this);
 }
-QString ConfigWindow::findFileRecursively(const QString &dirPath, const QString &fileName)
+
+QString ConfigWindow::findFileRecursively(const QString &dirPath, const QString &fileName) const
 {
-    QDir dir(dirPath);
-
-    // 先在当前目录查找
-    if (dir.exists(fileName)) {
-        return dir.absoluteFilePath(fileName);
+    if (dirPath.isEmpty() || fileName.isEmpty() || !QDir(dirPath).exists()) {
+        return QString();
     }
-
-    // 递归搜索子目录
-    QFileInfoList subdirs = dir.entryInfoList(QDir::Dirs | QDir::NoDotAndDotDot);
-    for (const QFileInfo &subdir : subdirs) {
-        QString found = findFileRecursively(subdir.absoluteFilePath(), fileName);
-        if (!found.isEmpty()) {
-            return found;
+    QString best;
+    QDirIterator it(dirPath, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
+    while (it.hasNext()) {
+        const QString path = it.next();
+        if (it.fileInfo().fileName().compare(fileName, Qt::CaseInsensitive) != 0) {
+            continue;
+        }
+        // 绝对路径前缀相同，字符更短即层级更浅，优先选择最外层同名文件。
+        if (best.isEmpty() || path.size() < best.size()) {
+            best = path;
         }
     }
-
-    return QString();  // 未找到
+    return best;
 }
 
 void ConfigWindow::openExecutable(const QString &exePath)
@@ -550,22 +677,29 @@ void ConfigWindow::openExecutable(const QString &exePath)
         return;
     }
 
-    // 使用文件所在目录作为工作目录
     QFileInfo fileInfo(exePath);
-    QString workingDir = fileInfo.absolutePath();
-    QString fileName = fileInfo.fileName();
-
-    // 显示启动提示（非阻塞）
+    const QString workingDir = fileInfo.absolutePath();
+    const QString fileName = fileInfo.fileName();
     qDebug() << "正在启动程序:" << exePath;
 
-    QProcess *process = ProcessManager::startProcess(exePath, QStringList(), workingDir);
-
-    if (process) {
-        qDebug() << "程序已启动，PID:" << process->processId() << "名称:" << fileName;
-    } else {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QString("无法启动程序：%1").arg(fileName), this);
+    if (ExternalLauncher::executableKind(exePath) == ExternalLauncher::Kind::Gui) {
+        QProcess *process = ProcessManager::startProcess(exePath, QStringList(), workingDir);
+        if (process) {
+            qDebug() << "程序已启动（受管），PID:" << process->processId() << "名称:" << fileName;
+            return;
+        }
+        qDebug() << "受管启动失败，改由系统 Shell 启动:" << exePath;
     }
+
+    // 受管启动可能刚失败，重新确认设备通道，避免绕过占用检查。
+    if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
+    const QString error = ExternalLauncher::launch(exePath, workingDir);
+    if (error.isEmpty()) {
+        qDebug() << "程序已通过系统 Shell 启动:" << exePath;
+        return;
+    }
+    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法启动程序",
+        QString("无法启动程序：%1\n%2").arg(fileName).arg(error), this);
 }
 
 void ConfigWindow::onDownloadFinished(QNetworkReply *reply)

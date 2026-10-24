@@ -3,6 +3,8 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QDirIterator>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QMessageBox>
@@ -32,6 +34,7 @@
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
 #include "deviceoperationlease.h"
+#include "externallauncher.h"
 #include <QSettings>
 #include <QUuid>
 #include <QMimeData>
@@ -102,10 +105,14 @@ private slots:
     void physicalTargetChangeStopsOperation_data();
     void physicalTargetChangeStopsOperation();
     void physicalDisconnectStopsFileBatch();
+    void externalLauncherDetectsKinds();
+    void externalLauncherReportsMissingFile();
     void configRejectsUnsafeInputs();
     void configTimeoutRetryRestoresButton();
     void configExistingExeWithoutHashCanLaunch();
-    void configConflictingDestinationRejected();
+    void configRejectsInvalidCachedExe();
+    void configEntriesUseIndependentDirectories();
+    void configZipExtractsToIsolatedDirectory();
     void initTestCase();
     void init();
     void payloadShortcutHasNoBootFilters();
@@ -162,8 +169,11 @@ private:
     QString lastMessage;
     QString audit() const {
         QString result;
-        for (const QFileInfo &file : QDir(fixturePath).entryInfoList({"command-*.json"}, QDir::Files))
-            result += QString::fromUtf8(readFile(file.absoluteFilePath())) + '\n';
+        // 配置工具在 config-tools/<编号> 内启动，审计文件需递归收集。
+        QDirIterator it(fixturePath, {"command-*.json"}, QDir::Files,
+                        QDirIterator::Subdirectories);
+        while (it.hasNext())
+            result += QString::fromUtf8(readFile(it.next())) + '\n';
         return result;
     }
     std::unique_ptr<QTemporaryDir> fixture;
@@ -322,6 +332,24 @@ void DeviceOperationTests::physicalDisconnectStopsFileBatch()
     QVERIFY(!DeviceOperationLease::owner());
 }
 
+void DeviceOperationTests::externalLauncherDetectsKinds()
+{
+    QCOMPARE(int(ExternalLauncher::executableKind(QCoreApplication::applicationFilePath())),
+             int(ExternalLauncher::Kind::Console));
+    const QString text = fixturePath + "/plain.txt";
+    QVERIFY(putFile(text, "not a program"));
+    QCOMPARE(int(ExternalLauncher::executableKind(text)), int(ExternalLauncher::Kind::Unknown));
+    const QString notepad = qEnvironmentVariable("SystemRoot") + "/notepad.exe";
+    if (QFile::exists(notepad))
+        QCOMPARE(int(ExternalLauncher::executableKind(notepad)), int(ExternalLauncher::Kind::Gui));
+}
+
+void DeviceOperationTests::externalLauncherReportsMissingFile()
+{
+    const QString error = ExternalLauncher::launch(fixturePath + "/missing.exe", fixturePath);
+    QVERIFY2(error.contains("找不到"), qPrintable(error));
+}
+
 void DeviceOperationTests::configRejectsUnsafeInputs()
 {
     QVERIFY(putFile(fixturePath + "/download_config.txt",
@@ -371,24 +399,86 @@ void DeviceOperationTests::configTimeoutRetryRestoresButton()
 void DeviceOperationTests::configExistingExeWithoutHashCanLaunch()
 {
     QVERIFY(putFile(fixturePath + "/download_config.txt", "header\n1|exe|adb.exe|https://example.test/tool\n"));
+    QVERIFY(QDir().mkpath(fixturePath + "/config-tools/1"));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                        fixturePath + "/config-tools/1/adb.exe"));
     ConfigWindow window;
     window.downloadFile(1);
-    QTRY_VERIFY(audit().contains("[\"adb\"]"));
+    // 控制台程序由 ShellExecuteEx 启动，审计文件写入其独立目录。
+    QTRY_VERIFY_WITH_TIMEOUT(audit().contains("[\"adb\"]"), 10000);
     QVERIFY(window.buttons[0]->isEnabled());
     QVERIFY(window.activeDownloadPaths.isEmpty());
 }
 
-void DeviceOperationTests::configConflictingDestinationRejected()
+void DeviceOperationTests::configRejectsInvalidCachedExe()
+{
+    const QString toolDir = fixturePath + "/config-tools/1";
+    QVERIFY(QDir().mkpath(toolDir));
+    QVERIFY(putFile(toolDir + "/tool.exe", "<html>not an exe</html>"));
+    QVERIFY(putFile(fixturePath + "/download_config.txt",
+        "header\n1|exe|tool.exe|https://example.test/tool\n"));
+    ConfigWindow window;
+    window.downloadFile(1);
+    QVERIFY(!QFile::exists(toolDir + "/tool.exe"));
+    QCOMPARE(window.activeDownloadPaths.value(1), toolDir + "/tool.exe");
+    // 离线代理让重下失败，按钮恢复可用即可证明走了重新下载分支。
+    QTRY_VERIFY_WITH_TIMEOUT(window.activeDownloadPaths.isEmpty(), 5000);
+    QVERIFY(window.buttons[0]->isEnabled());
+}
+
+void DeviceOperationTests::configEntriesUseIndependentDirectories()
 {
     QVERIFY(putFile(fixturePath + "/download_config.txt",
-        "header\n1|zip|tool.exe|https://example.test/one\n2|zip|TOOL.exe|https://example.test/two\n"));
+        "header\n1|exe|adb.exe|https://example.test/one\n2|exe|adb.exe|https://example.test/two\n"));
+    QVERIFY(QDir().mkpath(fixturePath + "/config-tools/1"));
+    QVERIFY(QDir().mkpath(fixturePath + "/config-tools/2"));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                        fixturePath + "/config-tools/1/adb.exe"));
+    QVERIFY(putFile(fixturePath + "/config-tools/2/adb.exe", "<html>not an exe</html>"));
     ConfigWindow window;
-    window.activeDownloadPaths[1] = fixturePath + "/tool.zip";
     window.downloadFile(2);
-    QVERIFY(window.downloadingFiles.isEmpty());
-    QVERIFY(window.activeDownloadPaths.contains(1));
+    // 2 号无效缓存被删除并重下，绝不复用 1 号目录中的同名可执行文件。
+    QVERIFY(!QFile::exists(fixturePath + "/config-tools/2/adb.exe"));
+    QCOMPARE(window.activeDownloadPaths.value(2), fixturePath + "/config-tools/2/adb.exe");
+    QVERIFY(QFile::exists(fixturePath + "/config-tools/1/adb.exe"));
+    QTRY_VERIFY_WITH_TIMEOUT(window.activeDownloadPaths.isEmpty(), 5000);
     QVERIFY(window.buttons[1]->isEnabled());
-    QVERIFY(lastMessage.contains("正在下载"));
+}
+
+void DeviceOperationTests::configZipExtractsToIsolatedDirectory()
+{
+    const QString toolDir = fixturePath + "/config-tools/5";
+    const QString appDir = toolDir + "/app";
+    QVERIFY(QDir().mkpath(toolDir));
+    // 假 7z：记录参数并生成带 payload 子目录的目标文件。
+    QVERIFY(QDir().mkpath(fixturePath + "/bin/7zip"));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                        fixturePath + "/bin/7zip/7z.exe"));
+    QVERIFY(putFile(fixturePath + "/bin/7zip/7z.dll", "stub"));
+    QVERIFY(putFile(toolDir + "/target.zip",
+                    QByteArray("PK\x03\x04", 4) + "fake archive"));
+    QVERIFY(putFile(fixturePath + "/download_config.txt",
+        "header\n5|zip|target.exe|https://example.test/archive\n"));
+    QVERIFY(QDir().mkpath(fixturePath + "/config-tools/2"));
+    QVERIFY(putFile(fixturePath + "/config-tools/2/sentinel.txt", "keep"));
+    const QByteArray adbHash = QCryptographicHash::hash(
+        readFile(fixturePath + "/adb.exe"), QCryptographicHash::Sha256);
+
+    ConfigWindow window;
+    window.downloadFile(5);
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(appDir + "/payload/target-started.txt"), 10000);
+
+    const QJsonArray expected{"7z", "x", "-y", "-bd", "-sccUTF-8",
+        "-o" + QDir::toNativeSeparators(appDir), "--",
+        QDir::toNativeSeparators(toolDir + "/target.zip")};
+    QVERIFY2(audit().contains(QString::fromUtf8(
+                 QJsonDocument(expected).toJson(QJsonDocument::Compact))),
+             qPrintable(audit()));
+    // 解压只影响本编号目录，根目录内置工具与其它编号保持不变。
+    QCOMPARE(QCryptographicHash::hash(readFile(fixturePath + "/adb.exe"),
+                                      QCryptographicHash::Sha256), adbHash);
+    QVERIFY(QFile::exists(fixturePath + "/config-tools/2/sentinel.txt"));
+    QVERIFY(!QDir(fixturePath + "/config-tools/2/app").exists());
 }
 
 void DeviceOperationTests::initTestCase()
@@ -1587,6 +1677,20 @@ int helperMain(QCoreApplication &application)
     const QByteArray record = QJsonDocument(command).toJson(QJsonDocument::Compact);
     if (auditFile.write(record) != record.size() || !auditFile.flush()) return 91;
     auditFile.close();
+    if (base == "7z") {
+        // 假 7z：把自身复制成解压目标，模拟压缩包内的多层目录。
+        QString outputDir;
+        for (const QString &arg : args) {
+            if (arg.startsWith("-o")) { outputDir = arg.mid(2); break; }
+        }
+        if (outputDir.isEmpty() || !QDir().mkpath(outputDir + "/payload")) return 92;
+        const QString target = outputDir + "/payload/target.exe";
+        QFile::remove(target);
+        return QFile::copy(application.applicationFilePath(), target) ? 0 : 93;
+    }
+    if (base == "target") {
+        return putFile(directory + "/target-started.txt", "yes") ? 0 : 94;
+    }
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }
     const QByteArray mode = readFile(directory + "/mode.txt");
     if (args.value(0) == "devices") {
@@ -1683,7 +1787,7 @@ int helperMain(QCoreApplication &application)
 int main(int argc, char **argv)
 {
     const QString base = QFileInfo(QString::fromLocal8Bit(argv[0])).baseName();
-    if (base == "adb" || base == "fastboot") {
+    if (base == "adb" || base == "fastboot" || base == "7z" || base == "target") {
         QCoreApplication application(argc, argv);
         return helperMain(application);
     }

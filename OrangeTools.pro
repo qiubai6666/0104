@@ -9,7 +9,8 @@ TARGET = "Orange Tools"
 INCLUDEPATH += $$PWD/src/app $$PWD/src/ui $$PWD/src/services
 
 # 投屏导航条用 DWM 可见边框跟随窗口，避免 GetWindowRect 的不可见缩放边框。
-win32: LIBS += -ldwmapi
+# shell32/ole32 用于通过系统 Shell 打开下载工具（UAC、控制台窗口、文件关联）。
+win32: LIBS += -ldwmapi -lshell32 -lole32
 
 # 设置程序图标和资源
 win32 {
@@ -34,7 +35,8 @@ SOURCES += \
     src/services/resourceextractor.cpp \
     src/ui/uihelper.cpp \
     src/services/devicemanager.cpp \
-    src/services/integritychecker.cpp
+    src/services/integritychecker.cpp \
+    src/services/externallauncher.cpp
 
 HEADERS += \
     src/ui/menuwidget.h \
@@ -54,7 +56,8 @@ HEADERS += \
     src/app/version.h \
     src/ui/uihelper.h \
     src/services/devicemanager.h \
-    src/services/integritychecker.h
+    src/services/integritychecker.h \
+    src/services/externallauncher.h
 
 include($$PWD/ouga.pri)
 SOURCES += $$PWD/src/services/deviceoperationlease.cpp
