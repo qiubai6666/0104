@@ -86,7 +86,7 @@ private:
   Task m_task = Task::None;
   bool m_loading = false, m_stopRequested = false, m_session = false;
   bool m_fullSession = false, m_restoreMonitoring = false, m_flashCancelled = false;
-  bool m_flashTask = false;
+  bool m_flashTask = false, m_waitPromptOpen = false;
   quint64 m_generation = 0;
   QString m_selectedTargetSlot;
   QWidget *m_canvas = nullptr, *m_validation = nullptr;
@@ -156,6 +156,8 @@ private:
   void prepareFlash();
   void discoverDevice();
   void serviceFinished(bool success, const QString &message);
+  void deviceWaitTimedOut(const QString &title, int timeoutSeconds);
+  bool confirmWaitTimeout(const QString &title, int timeoutSeconds);
   void buildAndExecute();
   bool prepareFullImages();
   void resetFlashProgress();

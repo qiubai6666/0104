@@ -73,6 +73,7 @@ QString auxiliaryImage(const QString &name) {
 void OugaFlashWindow::initializeServices(OugaCommandRunner *runner) {
   m_service =
       new OugaFlashService(runner ? runner : new OugaProcessRunner(this), this);
+  m_service->setManualWaitResume(true);
   m_prepare = new OugaPreparation(this);
   m_rom = new OugaRomService(this);
   connect(m_service, &OugaFlashService::log, this, &OugaFlashWindow::log);
@@ -159,6 +160,8 @@ void OugaFlashWindow::initializeServices(OugaCommandRunner *runner) {
           [this](const Device &device) { m_device = device; });
   connect(m_service, &OugaFlashService::finished, this,
           &OugaFlashWindow::serviceFinished);
+  connect(m_service, &OugaFlashService::deviceWaitTimedOut, this,
+          &OugaFlashWindow::deviceWaitTimedOut, Qt::QueuedConnection);
   connect(m_prepare, &OugaPreparation::prepared, this,
           [this](const QVector<Partition> &images, const QString &directory) {
             QVector<Partition> copy = images;
@@ -1178,6 +1181,26 @@ bool OugaFlashWindow::validateProcessorFeatures() {
   }
   log("设备处理器：" + QString(m_device.platform == Platform::MediaTek ? "联发科" : "高通骁龙"));
   return true;
+}
+
+void OugaFlashWindow::deviceWaitTimedOut(const QString &title, int timeoutSeconds) {
+  if (m_waitPromptOpen || m_task == Task::None || !m_service->busy() ||
+      !m_service->waitPaused())
+    return;
+  if (isMinimized()) showNormal();
+  raise();
+  activateWindow();
+  m_waitPromptOpen = true;
+  const bool resume = confirmWaitTimeout(title, timeoutSeconds);
+  m_waitPromptOpen = false;
+  if (!m_service->busy() || !m_service->waitPaused())
+    return;
+  if (m_stopRequested) {
+    requestStop();
+    return;
+  }
+  if (resume) m_service->resumeDeviceWait();
+  else requestStop();
 }
 
 void OugaFlashWindow::requestStop() {

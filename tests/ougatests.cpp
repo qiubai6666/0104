@@ -1561,6 +1561,7 @@ private slots:
     timing.pollMs = 1; timing.modeTimeoutMs = timing.stableWindowMs = 250; timing.stableSamples = 1;
     timing.readTimeoutMs = 20; timing.waitScale = 0;
     service.setTiming(timing);
+    service.setManualWaitResume(true);
     auto opts = options(FlashMode::AfterSalesFastbootd, pf);
     opts.clearData = flags & 1; opts.autoReboot = flags & 2; opts.miscImage = miscImage();
     Plan plan; QString error;
@@ -1578,9 +1579,11 @@ private slots:
     };
     QSignalSpy done(&service, &OugaFlashService::finished);
     QSignalSpy logs(&service, &OugaFlashService::log);
+    QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
     service.execute(plan);
     QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
     QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    QCOMPARE(paused.count(), 0);
     QVERIFY(runner.trace.contains("flash modem_b " + dir + "/modem.img"));
     QVERIFY(runner.trace.contains("reboot fastboot"));
     for (const QString command : {"erase userdata", "erase metadata", "-w", "erase frp", "reboot"})
@@ -3923,6 +3926,114 @@ private slots:
       QCOMPARE(runner.deviceLists, 3);
     QVERIFY(!DeviceOperationLease::owner());
   }
+  void manualWaitResumeDevice() {
+    FakeRunner runner;
+    runner.multipleDevices = false;
+    bool visible = false;
+    runner.deviceList = [&](int) {
+      return visible ? runner.device.serial + "\tfastboot\n" : QString();
+    };
+    OugaFlashService service(&runner);
+    configure(service);
+    OugaFlashService::Timing timing;
+    timing.pollMs = 1;
+    timing.modeTimeoutMs = timing.stableWindowMs = 200;
+    timing.waitScale = 0;
+    timing.readTimeoutMs = 10;
+    service.setTiming(timing);
+    service.setManualWaitResume(true);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    QSignalSpy found(&service, &OugaFlashService::devicesFound);
+    QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
+    QSignalSpy waits(&service, &OugaFlashService::deviceWaitStarted);
+    service.discover();
+    QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 1, 2000);
+    QVERIFY(service.busy());
+    QVERIFY(service.waitPaused());
+    QCOMPARE(done.count(), 0);
+    const int pausedLists = runner.deviceLists;
+    QTest::qWait(300);
+    QCOMPARE(runner.deviceLists, pausedLists);
+    QCOMPARE(done.count(), 0);
+    service.resumeDeviceWait();
+    QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 2, 2000);
+    QVERIFY(service.waitPaused());
+    QCOMPARE(done.count(), 0);
+    visible = true;
+    service.resumeDeviceWait();
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 2000);
+    QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    QCOMPARE(found.count(), 1);
+    QCOMPARE(found[0][0].toStringList(), QStringList{"TEST-SERIAL"});
+    QCOMPARE(waits.count(), 3);
+    QVERIFY(!service.waitPaused());
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+  void manualWaitResumeStable() {
+    FakeRunner runner;
+    runner.multipleDevices = false;
+    runner.device.userspace = true;
+    bool visible = false;
+    runner.deviceList = [&](int) {
+      return visible ? runner.device.serial + "\tfastboot\n" : QString();
+    };
+    OugaFlashService service(&runner);
+    configure(service);
+    OugaFlashService::Timing timing;
+    timing.pollMs = 1;
+    timing.modeTimeoutMs = timing.stableWindowMs = 200;
+    timing.stableSamples = 2;
+    timing.waitScale = 0;
+    timing.readTimeoutMs = 10;
+    service.setTiming(timing);
+    service.setManualWaitResume(true);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    QSignalSpy ready(&service, &OugaFlashService::deviceReady);
+    QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
+    service.probe(runner.device.serial, false, true);
+    QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 1, 2000);
+    QVERIFY(service.waitPaused());
+    QCOMPARE(paused[0][0].toString(), QString("等待设备连接稳定..."));
+    QCOMPARE(ready.count(), 0);
+    QCOMPARE(done.count(), 0);
+    visible = true;
+    service.resumeDeviceWait();
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 2000);
+    QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    QCOMPARE(ready.count(), 1);
+    QVERIFY(!service.waitPaused());
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+  void manualWaitStopWhilePaused() {
+    FakeRunner runner;
+    runner.multipleDevices = false;
+    runner.deviceList = [](int) { return QString(); };
+    OugaFlashService service(&runner);
+    configure(service);
+    OugaFlashService::Timing timing;
+    timing.pollMs = 1;
+    timing.modeTimeoutMs = timing.stableWindowMs = 150;
+    timing.waitScale = 0;
+    timing.readTimeoutMs = 10;
+    service.setTiming(timing);
+    service.setManualWaitResume(true);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
+    service.discover();
+    QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 1, 2000);
+    QVERIFY(service.waitPaused());
+    const int pausedLists = runner.deviceLists;
+    service.requestStop();
+    QCOMPARE(done.count(), 1);
+    QVERIFY(!done[0][0].toBool());
+    QCOMPARE(done[0][1].toString(), QString("任务已按用户请求停止."));
+    QVERIFY(!service.busy());
+    QVERIFY(!service.waitPaused());
+    QVERIFY(!DeviceOperationLease::owner());
+    QTest::qWait(120);
+    QCOMPARE(done.count(), 1);
+    QCOMPARE(runner.deviceLists, pausedLists);
+  }
   void referencePreparationQueries_data() {
     QTest::addColumn<QString>("scenario");
     for (const QString scenario : {"full", "locked", "unknown-unlock", "unknown-slot", "only-fbd",
@@ -4337,6 +4448,72 @@ private slots:
     QCOMPARE(progress.last()[0].toInt(), plan.flashCount);
     QCOMPARE(progress.last()[1].toInt(), plan.flashCount);
     QCOMPARE(runner.device.slot, slot);
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+  void manualWaitResumeMidFlash() {
+    FakeRunner runner;
+    runner.device = standardFbdDevice(Platform::Qualcomm, "a", 1);
+    runner.multipleDevices = false;
+    bool hidden = false;
+    runner.after = [&](const QStringList &args) {
+      if (args == QStringList{"reboot", "bootloader"}) hidden = true;
+      if (args == QStringList{"reboot", "fastboot"}) hidden = false;
+    };
+    runner.deviceList = [&](int) {
+      return hidden ? QString() : runner.device.serial + "\tfastboot\n";
+    };
+    for (const QString name : {"mke2fs.exe", "make_f2fs.exe", "mke2fs.conf"})
+      QVERIFY(put(dir + "/" + name, "fixture-only"));
+    OugaFlashService service(&runner);
+    configure(service);
+    OugaFlashService::Timing timing;
+    timing.pollMs = 1;
+    timing.modeTimeoutMs = 250;
+    timing.stableWindowMs = 1000;
+    timing.stableSamples = 2;
+    timing.waitScale = 0;
+    timing.readTimeoutMs = 10;
+    service.setTiming(timing);
+    service.setManualWaitResume(true);
+    auto opts = options(FlashMode::Normal, Platform::Qualcomm);
+    opts.clearData = opts.autoReboot = opts.formatToolsReady = true;
+    Plan plan;
+    QString error;
+    QVERIFY2(OugaFlashPlanner::build(standardFbdImages("a", 1), runner.device, opts, &plan, &error),
+             qPrintable(error));
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
+    QSignalSpy progress(&service, &OugaFlashService::progress);
+    service.execute(plan);
+    QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 1, 3000);
+    QVERIFY(service.busy());
+    QVERIFY(service.waitPaused());
+    QCOMPARE(done.count(), 0);
+    QCOMPARE(DeviceOperationLease::owner(), &service);
+    QVERIFY(paused[0][0].toString().startsWith("等待Fastboot设备连接..."));
+    auto count = [&](const QString &prefix) {
+      return int(std::count_if(runner.trace.cbegin(), runner.trace.cend(),
+                               [&](const QString &line) { return line.startsWith(prefix); }));
+    };
+    QCOMPARE(count("reboot bootloader"), 1);
+    QCOMPARE(count("flash boot_a "), 1);
+    QCOMPARE(count("flash modem_backup_a "), 1);
+    QCOMPARE(count("flash system_a "), 1);
+    QCOMPARE(count("flash modem_a "), 0);
+    const int pausedLists = runner.deviceLists;
+    QTest::qWait(300);
+    QCOMPARE(runner.deviceLists, pausedLists);
+    QCOMPARE(done.count(), 0);
+    hidden = false;
+    service.resumeDeviceWait();
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 6000);
+    QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    QCOMPARE(count("flash modem_a "), 1);
+    QCOMPARE(count("flash modem_b "), 1);
+    QCOMPARE(count("flash boot_a "), 1);
+    QCOMPARE(count("reboot bootloader"), 1);
+    QCOMPARE(progress.last()[0].toInt(), plan.flashCount);
+    QVERIFY(!service.waitPaused());
     QVERIFY(!DeviceOperationLease::owner());
   }
   void standardFbdFailureBoundary_data() {
@@ -7952,6 +8129,83 @@ private slots:
     }), scenario != "multiple-wait");
     for (const QString &command : runner.boundTrace)
       QVERIFY(command == "devices" || command.startsWith("-s TEST-SERIAL "));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(window.close());
+  }
+  void manualWaitResumeDialog() {
+    FakeRunner runner;
+    runner.multipleDevices = false;
+    bool visible = false;
+    runner.deviceList = [&](int) {
+      return visible ? runner.device.serial + "\tfastboot\n" : QString();
+    };
+    QVERIFY(put(dir + "/boot.img", QByteArray(512, 'b')));
+    QVERIFY(put(dir + "/xbl.img", QByteArray(512, 'x')));
+    const QString tool = dir + "/fake-fastboot.exe";
+    QVERIFY(put(tool, "Injected runner only"));
+    QSettings().setValue("Ouga/fastboot", tool);
+    OugaFlashWindow window(nullptr, &runner, dir + "/logs");
+    window.show();
+    auto service = window.findChild<OugaFlashService *>();
+    QVERIFY(service);
+    configure(*service);
+    OugaFlashService::Timing timing;
+    timing.pollMs = 20;
+    timing.modeTimeoutMs = 300;
+    timing.stableWindowMs = 1000;
+    timing.waitScale = 0;
+    timing.readTimeoutMs = 30;
+    service->setTiming(timing);
+    auto folder = window.findChild<QLineEdit *>("FolderPathTextBox");
+    QVERIFY(folder);
+    folder->setText(dir);
+    QVERIFY(QMetaObject::invokeMethod(folder, "editingFinished"));
+    QTRY_VERIFY(!window.isBusy());
+    window.findChild<QCheckBox *>("ClearDataCheckBox")->setChecked(false);
+    window.findChild<QCheckBox *>("AutoRebootOugaCheckBox")->setChecked(false);
+    int prompts = 0;
+    bool busyDuringPrompt = true, leaseDuringPrompt = true;
+    bool screenshotSaved = false, continueMissing = false;
+    QTimer answer;
+    connect(&answer, &QTimer::timeout, &window, [&] {
+      auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog || dialog->objectName() != "OugaWaitTimeoutDialog" ||
+          dialog->property("handled").toBool())
+        return;
+      dialog->setProperty("handled", true);
+      ++prompts;
+      busyDuringPrompt &= window.isBusy();
+      leaseDuringPrompt &= DeviceOperationLease::owner() == service;
+      if (prompts == 1) {
+        screenshotSaved = dialog->grab().save(dir + "/wait-timeout-dialog.png");
+        dialog->reject();
+        return;
+      }
+      visible = true;
+      if (auto button = dialog->findChild<QPushButton *>("OugaWaitTimeoutContinue"))
+        button->click();
+      else {
+        continueMissing = true;
+        dialog->reject();
+      }
+    });
+    answer.start(10);
+    window.findChild<QPushButton *>("StartFlashButton")->click();
+    QTRY_COMPARE_WITH_TIMEOUT(prompts, 2, 8000);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isBusy(), 10000);
+    answer.stop();
+    QVERIFY(busyDuringPrompt);
+    QVERIFY(leaseDuringPrompt);
+    QVERIFY(screenshotSaved);
+    QVERIFY(!continueMissing);
+    QVERIFY(visible);
+    auto log = window.findChild<QPlainTextEdit *>("OugaFlashLogTextBox");
+    const QString text = log->toPlainText();
+    QVERIFY(text.contains("等待超时，任务已暂停"));
+    QVERIFY(text.contains("用户选择继续等待设备连接"));
+    QCOMPARE(text.count("等待Fastboot设备连接..."), 3);
+    QVERIFY(std::any_of(runner.trace.cbegin(), runner.trace.cend(),
+                        [](const QString &command) { return command.startsWith("flash "); }));
     QVERIFY(!DeviceOperationLease::owner());
     QVERIFY(window.close());
   }

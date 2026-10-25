@@ -154,6 +154,77 @@ bool OugaFlashWindow::confirmIncompletePackage() {
   return dialog.exec() == QDialog::Accepted;
 }
 
+bool OugaFlashWindow::confirmWaitTimeout(const QString &title, int timeoutSeconds) {
+  QDialog dialog(this);
+  dialog.setObjectName("OugaWaitTimeoutDialog");
+  dialog.setFont(QFont("Microsoft YaHei UI"));
+  dialog.setStyleSheet("QDialog { background:white; }");
+  dialog.setWindowTitle("等待设备超时");
+  dialog.setWindowModality(Qt::ApplicationModal);
+  dialog.setWindowFlag(Qt::WindowContextHelpButtonHint, false);
+  dialog.setFixedWidth(480);
+  auto layout = new QVBoxLayout(&dialog);
+  layout->setContentsMargins(24, 20, 24, 20);
+  auto heading = new QLabel("等待设备连接超时", &dialog);
+  heading->setStyleSheet("font-size:17px; font-weight:600; color:#263142;");
+  layout->addWidget(heading);
+  auto warning = new QGroupBox(&dialog);
+  warning->setStyleSheet("QGroupBox { background:#FAFBFD; border:1px solid #E2E8F0; border-radius:8px; }");
+  auto content = new QVBoxLayout(warning);
+  content->setContentsMargins(14, 12, 14, 12);
+  QString stage = title;
+  while (stage.endsWith('.')) stage.chop(1);
+  auto question = new QLabel(
+      QString("「%1」已等待 %2 秒仍未检测到设备，任务已暂停。")
+          .arg(stage).arg(timeoutSeconds), warning);
+  question->setWordWrap(true);
+  question->setStyleSheet("font-size:12px; color:#334155;");
+  content->addWidget(question);
+  auto detail = new QLabel(
+      "已完成的刷写进度、任务计划和当前步骤均已保留；继续后不会重新刷写已完成的分区。",
+      warning);
+  detail->setWordWrap(true);
+  detail->setStyleSheet("font-size:11.5px; color:#334155;");
+  content->addWidget(detail);
+  auto caution = new QLabel(
+      "请检查数据线、USB 接口和驱动，并确认设备已进入对应模式。继续等待将重新获得完整的检测时间；若再次超时，本提示会再次出现。",
+      warning);
+  caution->setWordWrap(true);
+  caution->setStyleSheet("color:#D97706; font-size:11.5px;");
+  content->addWidget(caution);
+  layout->addWidget(warning);
+  auto hint = new QLabel(
+      "直接关闭本窗口或按 Esc 视为继续等待；停止任务会结束本次刷写，已写入的分区不会回滚。",
+      &dialog);
+  hint->setWordWrap(true);
+  hint->setStyleSheet("color:#718192; font-size:11px;");
+  layout->addWidget(hint);
+  auto buttons = new QHBoxLayout;
+  buttons->setContentsMargins(0, 16, 0, 0);
+  buttons->setSpacing(10);
+  buttons->addStretch();
+  auto stop = new QPushButton("停止任务", &dialog);
+  stop->setObjectName("OugaWaitTimeoutStop");
+  auto proceed = new QPushButton("继续等待", &dialog);
+  proceed->setObjectName("OugaWaitTimeoutContinue");
+  proceed->setDefault(true);
+  stop->setFixedSize(88, 32);
+  stop->setStyleSheet("background:white; color:#475569; border:1px solid #CBD5E1;");
+  proceed->setFixedSize(98, 32);
+  proceed->setStyleSheet("background:#B876DD; color:white; border:1px solid #B876DD;");
+  buttons->addWidget(stop);
+  buttons->addWidget(proceed);
+  layout->addLayout(buttons);
+  bool stopRequested = false;
+  connect(stop, &QPushButton::clicked, &dialog, [&] {
+    stopRequested = true;
+    dialog.accept();
+  });
+  connect(proceed, &QPushButton::clicked, &dialog, &QDialog::accept);
+  dialog.exec();
+  return !stopRequested;
+}
+
 void OugaFlashWindow::arbDialog() {
   if (isBusy())
     return;

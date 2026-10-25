@@ -34,6 +34,7 @@ OugaFlashService::OugaFlashService(OugaCommandRunner *runner, QObject *parent)
   m_wait.setSingleShot(true);
   m_countdown.setInterval(200);
   connect(&m_countdown, &QTimer::timeout, this, [this] {
+    if (m_waitPaused || !m_countdown.isActive()) return;
     const qint64 elapsed = m_connectionReady ? m_stableClock.elapsed() : m_modeClock.elapsed();
     const int timeout = m_connectionReady ? m_timing.stableWindowMs : m_timing.modeTimeoutMs;
     updateDeviceWaitLog(QString::number(qMax<qint64>(0, (timeout - elapsed + 999) / 1000)) + "s", 0);
@@ -144,6 +145,7 @@ void OugaFlashService::updateTransferOutput(const QString &text) {
 bool OugaFlashService::acquire() {
   if (m_busy)
     return false;
+  clearPausedWait();
   QString error;
   if (!DeviceOperationLease::acquire(this, &error)) {
     emit finished(false, error);
@@ -207,6 +209,7 @@ void OugaFlashService::logPartitionSummary() {
 }
 void OugaFlashService::finish(bool success, const QString &message) {
   ++m_generation;
+  clearPausedWait();
   m_wait.stop();
   if (m_countdown.isActive()) updateDeviceWaitLog(m_stop ? "已停止." : "等待超时.", -1);
   m_modeClock.invalidate();
@@ -570,6 +573,34 @@ void OugaFlashService::updateDeviceWaitLog(const QString &result, int state) {
     m_deviceWaitLine = -1;
   }
 }
+void OugaFlashService::pauseDeviceWait(const QString &title, int timeoutMs, bool stable,
+                                       std::function<void()> resume) {
+  if (m_waitPaused || !resume) return;
+  m_waitPaused = true;
+  m_pausedTimeoutMs = timeoutMs;
+  m_pausedStable = stable;
+  m_resumeWait = std::move(resume);
+  writeLog("设备连接等待超时，任务已暂停；已完成的刷写进度和当前步骤已保留，不会重新开始.");
+  emit deviceWaitTimedOut(title, (timeoutMs + 999) / 1000);
+}
+void OugaFlashService::clearPausedWait() {
+  m_resumeWait = {};
+  m_waitPaused = false;
+  m_pausedTimeoutMs = 0;
+  m_pausedStable = false;
+}
+void OugaFlashService::resumeDeviceWait() {
+  if (!m_busy || !m_waitPaused) return;
+  if (m_stop) { finish(false, "任务已按用户请求停止."); return; }
+  const bool stable = m_pausedStable;
+  const int seconds = (m_pausedTimeoutMs + 999) / 1000;
+  writeLog(QString("用户选择继续等待%1，最长再等待 %2 秒；已完成的刷写进度保持不变.")
+               .arg(stable ? "设备连接稳定" : "设备连接").arg(seconds));
+  if (!m_busy || !m_waitPaused || m_stop) return;
+  auto resume = std::move(m_resumeWait);
+  clearPausedWait();
+  if (resume) resume();
+}
 void OugaFlashService::waitDevice(std::optional<bool> userspace, std::function<void()> ready,
                                   std::function<void()> failed, bool showSerial, const QString &title) {
   m_requiredMode = userspace;
@@ -582,7 +613,23 @@ void OugaFlashService::waitDevice(std::optional<bool> userspace, std::function<v
 }
 void OugaFlashService::pollDevice(std::function<void()> ready, std::function<void()> failed, bool showSerial) {
   if (m_stop) { finish(false, {}); return; }
+  if (m_waitPaused) return;
   if (m_modeClock.elapsed() >= m_timing.modeTimeoutMs) {
+    const QString title = m_deviceWaitTitle;
+    const int timeoutMs = m_timing.modeTimeoutMs;
+    if (m_manualWaitResume && !failed) {
+      updateDeviceWaitLog("等待超时，任务已暂停.", -1);
+      m_modeClock.invalidate();
+      pauseDeviceWait(title, timeoutMs, false,
+          [this, ready, failed, showSerial, title, timeoutMs] {
+            m_connectionReady = false;
+            m_stableClock.invalidate();
+            m_modeClock.start();
+            startDeviceWaitLog(title, timeoutMs);
+            pollDevice(ready, failed, showSerial);
+          });
+      return;
+    }
     updateDeviceWaitLog("等待超时.", -1);
     m_modeClock.invalidate();
     if (failed) failed();
@@ -632,7 +679,25 @@ void OugaFlashService::probeStable(std::optional<bool> userspace,
 void OugaFlashService::pollStable(std::function<void(const Device &)> ready,
                                   std::function<void()> failed) {
   if (m_stop) { finish(false, {}); return; }
+  if (m_waitPaused) return;
   if (m_stableClock.elapsed() >= m_timing.stableWindowMs) {
+    const QString title = m_deviceWaitTitle;
+    const int timeoutMs = m_timing.stableWindowMs;
+    if (m_manualWaitResume && !failed) {
+      updateDeviceWaitLog("等待超时，任务已暂停.", -1);
+      m_stableClock.invalidate();
+      m_connectionReady = false;
+      pauseDeviceWait(title, timeoutMs, true,
+          [this, ready, failed, title, timeoutMs] {
+            m_stable = 0;
+            m_connectionReady = true;
+            m_modeClock.invalidate();
+            m_stableClock.start();
+            startDeviceWaitLog(title, timeoutMs);
+            pollStable(ready, failed);
+          });
+      return;
+    }
     updateDeviceWaitLog("等待超时.", -1);
     m_stableClock.invalidate();
     m_connectionReady = false;
@@ -745,6 +810,10 @@ void OugaFlashService::requestStop() {
     return;
   }
   m_stop = true;
+  if (m_waitPaused) {
+    finish(false, "任务已按用户请求停止.");
+    return;
+  }
   const QString target = m_runner->running() && !m_commandFlashTarget.isEmpty()
       ? m_commandFlashTarget : QString("当前分区");
   writeLog("已请求停止，将在 " + target + " 刷入完成后终止后续分区任务");

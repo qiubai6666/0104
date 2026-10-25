@@ -34,6 +34,9 @@ public:
   void saveFlashSession(const QString &interfaceLog);
   void setPostActions(bool clearData, bool autoReboot);
   void requestStop();
+  void setManualWaitResume(bool enabled) { m_manualWaitResume = enabled; }
+  bool waitPaused() const { return m_waitPaused; }
+  void resumeDeviceWait();
 signals:
   void devicesFound(const QStringList &serials);
   void deviceReady(const Ouga::Device &device);
@@ -45,6 +48,7 @@ signals:
   void coolingProgress(int remainingSeconds);
   void deviceWaitStarted(const QString &title, int remainingSeconds);
   void deviceWaitUpdated(const QString &result, int state);
+  void deviceWaitTimedOut(const QString &title, int timeoutSeconds);
   void nativeLog(const QString &text, bool error);
   void executionFinishing();
   void resetProgress();
@@ -80,6 +84,9 @@ private:
   QTimer m_countdown;
   QString m_deviceWaitTitle;
   std::optional<bool> m_requiredMode;
+  bool m_manualWaitResume = false, m_waitPaused = false, m_pausedStable = false;
+  int m_pausedTimeoutMs = 0;
+  std::function<void()> m_resumeWait;
   quint64 m_generation = 0;
   std::function<void(int, bool, const QString &)> m_callback;
   bool acquire();
@@ -105,6 +112,9 @@ private:
   void queryMode(std::function<void(bool)> ready);
   void startDeviceWaitLog(const QString &title, int timeoutMs);
   void updateDeviceWaitLog(const QString &result, int state);
+  void pauseDeviceWait(const QString &title, int timeoutMs, bool stable,
+                       std::function<void()> resume);
+  void clearPausedWait();
   void next();
   void clearData();
   void cleanCowPartitions();
