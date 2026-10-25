@@ -5,6 +5,21 @@
 #include "resourceextractor.h"
 #include <QDir>
 
+namespace {
+// scrcpy 的音频播放失败（例如 Windows 没有可用的 WASAPI 端点）会让整个
+// 进程退出；识别这类输出后改用 --no-audio 重试，视频投屏可以继续。
+bool isAudioPlaybackFailure(const QByteArray &error)
+{
+    const QString text = QString::fromLocal8Bit(error);
+    if (!text.contains(QStringLiteral("audio"), Qt::CaseInsensitive)) return false;
+    return text.contains(QStringLiteral("wasapi"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("endpoint"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("could not open"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("failed to open"), Qt::CaseInsensitive)
+        || text.contains(QStringLiteral("audio playback"), Qt::CaseInsensitive);
+}
+}
+
 ScreenCastController::ScreenCastController(QObject *parent) : QObject(parent)
 {
     // Failed/disconnected sessions still back off while ADB may report a
@@ -60,6 +75,8 @@ void ScreenCastController::toggle()
 {
     if (m_autoCastEnabled || m_state != Idle) { stop(); return; }
     m_autoCastEnabled = true;
+    m_audioDisabled = false;
+    m_scrcpyError.clear();
     m_stopStatus.clear();
     setState(WaitingForDevice, QStringLiteral("自动投屏已开启，等待 ADB 设备；请允许 USB 调试，再次点击取消自动投屏"));
     // Queue startup so the button paints its spinner before launching scrcpy.
@@ -97,6 +114,8 @@ bool ScreenCastController::startWireless(const QString &serial, QString *error)
     m_autoCastEnabled = false;
     m_retryTimer.stop();
     m_startTimer.stop();
+    m_audioDisabled = false;
+    m_scrcpyError.clear();
     m_stopStatus.clear();
     m_wireless = true;
     m_serial = target;
@@ -116,16 +135,22 @@ bool ScreenCastController::startScrcpyProcess()
     m_process = process;
     process->setProperty("orangeNonBlockingTool", true);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
-    // Drain output throughout the session; scrcpy logs must not accumulate.
+    // Drain stdout; keep a bounded tail of stderr so an audio-endpoint failure
+    // can be detected when scrcpy exits.
     connect(process, &QProcess::readyReadStandardOutput, this, [process] { process->readAllStandardOutput(); });
-    connect(process, &QProcess::readyReadStandardError, this, [process] { process->readAllStandardError(); });
+    connect(process, &QProcess::readyReadStandardError, this, [this, process] {
+        if (process != m_process) return;
+        m_scrcpyError += process->readAllStandardError();
+        if (m_scrcpyError.size() > 8192) m_scrcpyError = m_scrcpyError.right(8192);
+    });
     connect(process, &QProcess::started, this, [this, process] {
         if (process != m_process) return;
         if (m_state == Stopping) { process->kill(); return; }
         m_startTimer.stop();
+        const QString audioSuffix = m_audioDisabled ? QStringLiteral("（无声音）") : QString();
         setState(Streaming, m_wireless
-                 ? QStringLiteral("无线投屏中；重新打开无线投屏页可管理会话")
-                 : QStringLiteral("正在投屏；断开后自动重连，再次点击取消自动投屏"));
+                 ? QStringLiteral("无线投屏中%1；重新打开无线投屏页可管理会话").arg(audioSuffix)
+                 : QStringLiteral("正在投屏%1；断开后自动重连，再次点击取消自动投屏").arg(audioSuffix));
         emit sessionWindowAppeared(process->processId());
     });
     connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
@@ -154,23 +179,54 @@ bool ScreenCastController::startScrcpyProcess()
                                   QStringLiteral("正在启动投屏；再次点击取消自动投屏"));
     if (m_process != process || m_state != Starting) return false;
     m_startTimer.start();
-    process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"),
-                   {"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial});
+    m_scrcpyError.clear();
+    QStringList arguments{"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
+    if (m_audioDisabled) arguments << "--no-audio";
+    process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"), arguments);
     return true;
 }
 
 void ScreenCastController::finish(QProcess *process, const QString &status, bool normalExit)
 {
     if (process != m_process) return;
+    // scrcpy 的音频端点错误在退出前写入 stderr；先把剩余内容读入缓冲区。
+    m_scrcpyError += process->readAllStandardError();
+    if (m_scrcpyError.size() > 8192) m_scrcpyError = m_scrcpyError.right(8192);
+
+    const bool wasStreaming = m_state == Streaming;
+    const bool wasWireless = m_wireless;
     auto *manager = DeviceManager::instance();
-    const bool restartSameDevice = normalExit && m_state == Streaming &&
+    const bool restartSameDevice = normalExit && wasStreaming &&
         manager->currentMode() == DeviceManager::ADB && manager->deviceSerial() == m_serial;
+    // 只有非正常退出、正在投屏且不是我们主动停止时，才尝试一次无声音降级。
+    const bool audioFailed = !normalExit && wasStreaming && m_stopStatus.isEmpty()
+        && !m_audioDisabled && isAudioPlaybackFailure(m_scrcpyError);
+    if (audioFailed) m_audioDisabled = true;
+
     m_startTimer.stop();
     disconnect(process, nullptr, this, nullptr);
     m_process = nullptr;
-    m_serial.clear();
-    m_wireless = false;
+    if (!audioFailed) {
+        m_serial.clear();
+        m_wireless = false;
+    }
     process->deleteLater();
+
+    if (audioFailed) {
+        emit sessionEnded();
+        if (m_autoCastEnabled) {
+            setState(WaitingForDevice, QStringLiteral("音频设备不可用，已自动切换为无声音投屏…"));
+            QTimer::singleShot(0, this, &ScreenCastController::tryStart);
+        } else {
+            setState(Starting, QStringLiteral("正在尝试无声音无线投屏…"));
+            QTimer::singleShot(0, this, [this] {
+                if (m_state != Starting || !m_wireless) return;
+                startScrcpyProcess();
+            });
+        }
+        return;
+    }
+
     const QString finalStatus = m_stopStatus.isEmpty() ? status : m_stopStatus;
     m_stopStatus.clear();
     if (m_autoCastEnabled) {
@@ -181,6 +237,9 @@ void ScreenCastController::finish(QProcess *process, const QString &status, bool
         else m_retryTimer.start();
         setState(WaitingForDevice, finalStatus);
     } else {
+        // 无线会话只有在已经降级后仍失败时才报告错误；普通异常仍按原逻辑重连。
+        if (wasWireless && wasStreaming && !normalExit && m_audioDisabled)
+            emit wirelessStartFailed(finalStatus);
         setState(Idle, QStringLiteral("点击开始投屏"));
     }
     emit sessionEnded();
@@ -212,6 +271,8 @@ void ScreenCastController::stop()
     m_autoCastEnabled = false;
     m_retryTimer.stop();
     m_stopStatus.clear();
+    m_audioDisabled = false;
+    m_scrcpyError.clear();
     stopCurrentProcess();
 }
 

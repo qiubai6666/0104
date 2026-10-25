@@ -862,6 +862,57 @@ private slots:
         QVERIFY(!menu.screenCastController->m_autoCastEnabled);
         QVERIFY(!menu.screenCastController->m_retryTimer.isActive());
     }
+    void audioFailureFallsBackToNoAudio() {
+        QVERIFY(writeFile(fixturePath + "/behavior.txt", "audio-fail"));
+        ScreenCastController controller;
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_VERIFY_WITH_TIMEOUT(controller.state() == ScreenCastController::Streaming
+                                     && controller.statusText().contains(QStringLiteral("无声音")),
+                                 5000);
+        QTRY_COMPARE(scrcpyCommands().size(), 2);
+        int withAudio = 0;
+        int withoutAudio = 0;
+        for (const auto &command : scrcpyCommands()) {
+            if (command.contains(QStringLiteral("--no-audio"))) ++withoutAudio;
+            else ++withAudio;
+        }
+        QCOMPARE(withAudio, 1);
+        QCOMPARE(withoutAudio, 1);
+
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+        QVERIFY(writeFile(fixturePath + "/behavior.txt", ""));
+        controller.toggle();
+        QTRY_COMPARE_WITH_TIMEOUT(controller.state(), ScreenCastController::Streaming, 5000);
+        QTRY_COMPARE(scrcpyCommands().size(), 3);
+        withAudio = withoutAudio = 0;
+        for (const auto &command : scrcpyCommands()) {
+            if (command.contains(QStringLiteral("--no-audio"))) ++withoutAudio;
+            else ++withAudio;
+        }
+        QCOMPARE(withAudio, 2);
+        QCOMPARE(withoutAudio, 1);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
+    void wirelessAudioFailureFallsBackToNoAudio() {
+        QVERIFY(writeFile(fixturePath + "/behavior.txt", "audio-fail"));
+        ScreenCastController controller;
+        QVERIFY(controller.startWireless("PHONE_A"));
+        QTRY_VERIFY_WITH_TIMEOUT(controller.state() == ScreenCastController::Streaming
+                                     && controller.statusText().contains(QStringLiteral("无声音")),
+                                 5000);
+        QTRY_COMPARE(scrcpyCommands().size(), 2);
+        QVERIFY(controller.isWireless());
+        QCOMPARE(controller.currentSerial(), QString("PHONE_A"));
+        int withoutAudio = 0;
+        for (const auto &command : scrcpyCommands())
+            if (command.contains(QStringLiteral("--no-audio"))) ++withoutAudio;
+        QCOMPARE(withoutAudio, 1);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
     void disconnectAndReplacementReconnectCurrentSession_data() {
         QTest::addColumn<int>("mode"); QTest::addColumn<QString>("serial");
         QTest::newRow("disconnect") << int(DeviceManager::None) << QString();
@@ -1353,7 +1404,11 @@ int helperMain(QCoreApplication &application) {
         });
         closeRequest.start();
         const auto behavior = readFile(directory + "/behavior.txt").trimmed();
-        if (behavior == "fail") {
+        if (behavior == "audio-fail" && !args.contains(QStringLiteral("--no-audio"))) {
+            std::fputs("Could not open audio device: WASAPI can't find requested audio endpoint: Element not found\n", stderr);
+            std::fflush(stderr);
+            QTimer::singleShot(300, &application, [&application] { application.exit(1); });
+        } else if (behavior == "fail") {
             QTimer::singleShot(300, &application, [&application] { application.exit(1); });
         } else if (behavior == "crash") QTimer::singleShot(300, &application, [] { std::abort(); });
         return application.exec();

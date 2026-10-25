@@ -1,6 +1,7 @@
 #ifndef SCREENCASTCONTROLLER_H
 #define SCREENCASTCONTROLLER_H
 
+#include <QByteArray>
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
@@ -53,6 +54,9 @@ private:
     QProcess *m_process = nullptr;
     QTimer m_startTimer;
     QTimer m_retryTimer;
+    // 首次尝试保留声音；音频端点不可用时本会话降级为 --no-audio。
+    bool m_audioDisabled = false;
+    QByteArray m_scrcpyError;
 };
 
 #endif
