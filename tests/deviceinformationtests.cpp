@@ -58,6 +58,17 @@ QStringList audit() {
 int queryCount(const QString &property) {
     int count = 0; for (const QString &record : audit()) if (record.contains(property)) ++count; return count;
 }
+int commandCount(const QString &tool, const QString &verb) {
+    int count = 0;
+    for (const QString &file : QDir(fixturePath).entryList({"command-*.json"})) {
+        const QJsonArray record = QJsonDocument::fromJson(load(fixturePath + "/" + file)).array();
+        if (record.size() < 2 || record.at(0).toString() != tool) continue;
+        int index = 1;
+        if (record.at(index).toString() == QStringLiteral("-s")) index += 2;
+        if (index < record.size() && record.at(index).toString() == verb) ++count;
+    }
+    return count;
+}
 }
 QString ResourceExtractor::getResourcePath() { return fixturePath; }
 QString ResourceExtractor::getAdbPath() { return fixturePath + (unavailable ? "/missing-adb.exe" : "/adb.exe"); }
@@ -163,6 +174,77 @@ private slots:
         QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QCOMPARE(queryCount("product"), 1);
+    }
+    void fastbootEmptyProbesAreDebouncedBeforeDisconnect() {
+        setting("mode", "fastboot");
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        manager->m_deviceDetails = QStringLiteral("sentinel");
+        QSignalSpy modeSpy(manager, &DeviceManager::deviceModeChanged);
+        QSignalSpy listSpy(manager, &DeviceManager::deviceListChanged);
+        setting("fastboot.devices", "");
+
+        for (int i = 1; i <= 2; ++i) {
+            manager->checkDeviceStatus();
+            QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+            QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+            QCOMPARE(manager->deviceSerial(), QString("first"));
+            QCOMPARE(manager->getDeviceDetails(), QStringLiteral("sentinel"));
+            QCOMPARE(manager->m_fastbootMissStreak, i);
+        }
+        QCOMPARE(modeSpy.count(), 0);
+        QCOMPARE(listSpy.count(), 0);
+        QCOMPARE(commandCount("fastboot", "getvar"), 0);
+
+        manager->checkDeviceStatus();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+        QCOMPARE(manager->currentMode(), DeviceManager::None);
+        QVERIFY(manager->getDeviceDetails().isEmpty());
+        QCOMPARE(manager->m_fastbootMissStreak, 0);
+        QCOMPARE(modeSpy.count(), 1);
+        QCOMPARE(listSpy.count(), 1);
+    }
+    void fastbootMissStreakResetsAfterSuccessfulProbe() {
+        setting("mode", "fastboot");
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        setting("fastboot.devices", "");
+        for (int i = 1; i <= 2; ++i) {
+            manager->checkDeviceStatus();
+            QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+            QCOMPARE(manager->m_fastbootMissStreak, i);
+        }
+        setting("fastboot.devices", "first\tfastboot\n");
+        manager->checkDeviceStatus();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+        QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+        QCOMPARE(manager->m_fastbootMissStreak, 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_infoQueryActive, 6000);
+
+        setting("fastboot.devices", "");
+        for (int i = 1; i <= 2; ++i) {
+            manager->checkDeviceStatus();
+            QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+            QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+            QCOMPARE(manager->m_fastbootMissStreak, i);
+        }
+        manager->checkDeviceStatus();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking, 5000);
+        QCOMPARE(manager->currentMode(), DeviceManager::None);
+    }
+    void fastbootInfoQuerySuppressesDeviceProbes() {
+        setting("mode", "fastboot");
+        setting("product.delay", 2500);
+        select(DeviceManager::Fastboot, "first");
+        QTRY_VERIFY_WITH_TIMEOUT(manager->m_infoQueryActive && manager->m_infoStep == 0, 3000);
+        const int adbDevices = commandCount("adb", "devices");
+        const int fastbootDevices = commandCount("fastboot", "devices");
+        manager->checkDeviceStatus();
+        QTest::qWait(300);
+        QVERIFY(!manager->m_isChecking);
+        QCOMPARE(commandCount("adb", "devices"), adbDevices);
+        QCOMPARE(commandCount("fastboot", "devices"), fastbootDevices);
+        QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_infoQueryActive, 6000);
+        QCOMPARE(manager->getDeviceInfo(), snapshot("alpha"));
     }
     void slotFailuresAndEmptyValues_data() {
         QTest::addColumn<QString>("value"); QTest::addColumn<int>("exitCode"); QTest::addColumn<QString>("expected");

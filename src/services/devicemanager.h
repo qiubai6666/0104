@@ -149,6 +149,8 @@ private:
     int m_fullModeRefCount;   // 全模式监控的引用计数
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
+    // Fastboot 目标短暂缺席的连续轮次；达到确认次数前保持原状态，避免界面闪烁。
+    int m_fastbootMissStreak = 0;
     QString m_deviceInfo;
     QString m_deviceDetails;
     QString m_extendedDeviceDetails;

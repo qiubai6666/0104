@@ -12,6 +12,8 @@ DeviceManager* DeviceManager::m_instance = nullptr;
 namespace {
 // 设备检测每秒轮询一次，探测超时与解析正则必须复用，避免反复构造。
 constexpr int kProbeTimeoutMs = 5000;
+// Fastboot 目标需连续缺席三轮才切换状态，吸收 USB 枚举或并发查询造成的单轮空结果。
+constexpr int kFastbootDisconnectConfirmations = 3;
 const QRegularExpression &lineSplitter()
 {
     static const QRegularExpression re(QStringLiteral("[\\r\\n]+"));
@@ -209,6 +211,7 @@ void DeviceManager::stopMonitoring()
         }
     }
     m_isChecking = false;
+    m_fastbootMissStreak = 0;
 }
 
 void DeviceManager::pauseMonitoring()
@@ -226,6 +229,7 @@ void DeviceManager::pauseMonitoring()
         }
     }
     m_isChecking = false;
+    m_fastbootMissStreak = 0;
 }
 
 void DeviceManager::resumeMonitoring(QObject *waitingOwner)
@@ -254,6 +258,10 @@ void DeviceManager::checkDeviceStatus()
 {
     // 如果正在检测或已暂停，跳过本次
     if (m_isChecking || m_isPaused) {
+        return;
+    }
+    // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
+    if (m_currentMode == Fastboot && m_infoQueryActive) {
         return;
     }
     // 上一次被看门狗强杀的进程可能仍在退出（ClosingState），
@@ -301,6 +309,7 @@ void DeviceManager::onProbeWatchdog()
     // 进程可 kill，若不复位，监控将从此永久停摆。
     m_pendingAdbEntries.clear();
     m_isChecking = false;
+    m_fastbootMissStreak = 0;
     if (killed) {
         qWarning() << "DeviceManager 设备检测进程超时，已强制结束并恢复监控";
     }
@@ -388,6 +397,22 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
 
     // fastboot 探测是本轮检测的最后一步，结束后停掉看门狗。
     m_probeWatchdog->stop();
+    // USB 枚举或并发 getvar 可能让单轮 devices 返回空。Fastboot 目标短暂缺席时
+    // 保持原状态，连续确认后才切换，避免界面在连接/未连接之间闪烁。
+    const bool targetMissingFromFastboot = m_currentMode == Fastboot
+        && !m_deviceSerial.isEmpty() && !targetInFastboot
+        && !pendingSerials.contains(m_deviceSerial)
+        && DeviceOperationLease::owner() == nullptr;
+    if (targetMissingFromFastboot) {
+        if (++m_fastbootMissStreak < kFastbootDisconnectConfirmations) {
+            qWarning() << "Fastboot 暂未发现目标，保留状态:" << m_deviceSerial
+                       << "(" << m_fastbootMissStreak << "/"
+                       << kFastbootDisconnectConfirmations << ")";
+            m_isChecking = false;
+            return;
+        }
+    }
+    m_fastbootMissStreak = 0;
     if (targetInFastboot || (!fastbootSerials.isEmpty() && pendingSerials.isEmpty())) {
         setDetectedEntries(Fastboot, fastbootEntries);
     } else if (!pendingAdb.isEmpty()) {
@@ -415,8 +440,19 @@ void DeviceManager::onFastbootCheckError(QProcess::ProcessError error)
 
     m_probeWatchdog->stop();
     const QVector<DeviceEntry> pendingAdb = m_pendingAdbEntries;
-    m_pendingAdbEntries.clear();
     const QStringList pendingSerials = operableSerials(pendingAdb);
+    m_pendingAdbEntries.clear();
+    // 与正常探测一致：Fastboot 目标短暂缺席先保留状态，连续确认后再回退。
+    const bool targetMissingFromFastboot = m_currentMode == Fastboot
+        && !m_deviceSerial.isEmpty() && !pendingSerials.contains(m_deviceSerial)
+        && DeviceOperationLease::owner() == nullptr;
+    if (targetMissingFromFastboot) {
+        if (++m_fastbootMissStreak < kFastbootDisconnectConfirmations) {
+            m_isChecking = false;
+            return;
+        }
+    }
+    m_fastbootMissStreak = 0;
     setDetectedEntries(pendingAdb.isEmpty() ? None : (pendingSerials.isEmpty() ? None : ADB),
                        pendingAdb);
     m_isChecking = false;
@@ -457,6 +493,8 @@ void DeviceManager::setDetectedEntries(DeviceMode mode, const QVector<DeviceEntr
         normalized.append(entry);
     }
     const QStringList serials = operableSerials(normalized);
+    if (mode != Fastboot || m_deviceSerial.isEmpty() || serials.contains(m_deviceSerial))
+        m_fastbootMissStreak = 0;
     // 设备操作期间目标可能在重启中短暂消失；保持该序列号，避免把界面临时
     // 切到另一台手机，也避免后续命令落到非用户选择的设备上。
     const bool holdSelection = DeviceOperationLease::owner() != nullptr && !m_deviceSerial.isEmpty();
@@ -562,6 +600,7 @@ bool DeviceManager::selectDevice(const QString &serial, QString *error)
     }
     m_infoRefreshTimer.invalidate();
     cancelInfoQuery();
+    m_fastbootMissStreak = 0;
     m_deviceSerial = target;
     // 列表中的型号可立即显示，不必等待完整信息查询。
     m_deviceDisplayName = selected->model;
@@ -670,6 +709,12 @@ void DeviceManager::updatePolledDeviceInfo()
 void DeviceManager::updateDeviceInfo()
 {
     if (m_isPaused || m_currentMode == None) return;
+    // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
+    if (m_currentMode == Fastboot
+        && (m_adbCheckProcess->state() != QProcess::NotRunning
+            || m_fastbootCheckProcess->state() != QProcess::NotRunning)) {
+        return;
+    }
     // Polling checks connectivity, but must not interrupt a slow property query.
     if (m_infoQueryActive && m_infoMode == m_currentMode && m_infoSerial == m_deviceSerial) return;
     cancelInfoQuery();
