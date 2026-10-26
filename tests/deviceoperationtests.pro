@@ -3,6 +3,7 @@ CONFIG += c++11 testcase console
 CONFIG -= app_bundle
 TARGET = DeviceOperationTests
 DEFINES += ORANGE_PAYLOAD_TEST_HOOKS
+DEFINES += ORANGE_DEVICE_OPERATION_TEST_HOOKS
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
 # 投屏导航条用 DWM 可见边框跟随窗口。
 # shell32/ole32 用于 ConfigWindow 的 Shell 启动回退。

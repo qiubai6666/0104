@@ -201,6 +201,12 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
         if (error) *error = QStringLiteral("未检测到可操作的设备，请连接 USB 并确认已授权。");
         return false;
     }
+    if (request.serial.isEmpty() || request.serial != serial ||
+        (request.mode == QStringLiteral("ADB") ? mode != DeviceManager::ADB
+         : !request.mode.startsWith(QStringLiteral("Fastboot")) || mode != DeviceManager::Fastboot)) {
+        if (error) *error = QStringLiteral("目标设备或模式已变化，请重新读取分区表并确认。");
+        return false;
+    }
     if (request.kind == VisualFlash::JobKind::Readback && mode != DeviceManager::ADB) {
         if (error)
             *error = QStringLiteral("回读只能在开机 ADB 模式下进行；Fastboot 没有读取分区的命令。");
@@ -258,6 +264,20 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
         if (!dir.exists() && !QDir().mkpath(request.outputDirectory)) {
             if (error) *error = QStringLiteral("无法创建回读目录：%1").arg(request.outputDirectory);
             return false;
+        }
+    }
+
+    if (request.kind == VisualFlash::JobKind::Readback) {
+        if (request.extension != QStringLiteral(".img") && request.extension != QStringLiteral(".bin")) {
+            if (error) *error = QStringLiteral("回读格式无效。");
+            return false;
+        }
+        for (const Job &job : jobs) {
+            const QFileInfo target(QDir(request.outputDirectory).filePath(job.name + request.extension));
+            if (target.exists() || target.isSymLink()) {
+                if (error) *error = QStringLiteral("备份文件已存在，未覆盖：%1。请选择新的保存目录。").arg(target.fileName());
+                return false;
+            }
         }
     }
 
@@ -405,8 +425,12 @@ bool VisualFlashService::openOutput(const Job &job)
 {
     const QString path = QDir(m_outputDirectory)
                              .filePath(job.name + m_extension);
-    m_output = new QSaveFile(path, this);
-    return m_output->open(QIODevice::WriteOnly);
+    // 唯一暂存文件 + 不覆盖目标的 rename，防止预检后出现的同名备份被替换。
+    const QFileInfo target(path);
+    if (target.exists() || target.isSymLink()) return false;
+    m_outputPath = path;
+    m_output.reset(new QTemporaryFile(QDir(m_outputDirectory).filePath(QStringLiteral(".readback-XXXXXX"))));
+    return m_output->open();
 }
 
 void VisualFlashService::startFlashItem(const Job &job)
@@ -848,6 +872,7 @@ void VisualFlashService::handleItemResult(int code, bool normal)
 
 void VisualFlashService::completeItem(bool success, const QString &detail)
 {
+    QString resultDetail = detail;
     m_watchdog->stop();
     m_streaming = false;
     m_writeClosed = true;
@@ -855,12 +880,18 @@ void VisualFlashService::completeItem(bool success, const QString &detail)
 
     if (m_output) {
         if (success && m_output->isOpen()) {
-            if (!m_output->commit()) {
+            if (!m_output->flush()) {
                 success = false;
-                m_output->cancelWriting();
+                resultDetail = QStringLiteral("回读文件保存失败：%1").arg(m_output->errorString());
+            } else {
+                m_output->close();
+                if (!m_output->rename(m_outputPath)) {
+                    success = false;
+                    resultDetail = QStringLiteral("无法发布回读文件（目标可能已存在），已保留原文件并删除本次半成品：%1").arg(m_outputPath);
+                } else {
+                    m_output->setAutoRemove(false);
+                }
             }
-        } else {
-            m_output->cancelWriting();
         }
     }
     closeStreams();
@@ -873,7 +904,7 @@ void VisualFlashService::completeItem(bool success, const QString &detail)
         ++m_failCount;
         m_doneBytes += m_transferBytes;
     }
-    emit itemFinished(m_current.name, success, detail);
+    emit itemFinished(m_current.name, success, resultDetail);
     ++m_index;
     QTimer::singleShot(0, this, &VisualFlashService::startNextItem);
 }
@@ -932,9 +963,6 @@ void VisualFlashService::closeStreams()
         m_input->deleteLater();
         m_input = nullptr;
     }
-    if (m_output) {
-        if (m_output->isOpen()) m_output->cancelWriting();
-        m_output->deleteLater();
-        m_output = nullptr;
-    }
+    m_output.reset();
+    m_outputPath.clear();
 }

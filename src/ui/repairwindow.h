@@ -102,6 +102,9 @@ private:
     ModuleInstallStep moduleInstallStep;
     RootManager rootManagerType;
     QString operationSerial;
+    QTimer commandWatchdog;
+    int commandTimeoutMs = 120000;
+    void onCommandTimeout();
 };
 
 #endif // REPAIRWINDOW_H

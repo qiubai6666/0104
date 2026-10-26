@@ -99,11 +99,13 @@ QApplication
       锁定浅色配色（Windows 深色主题下 Qt 会下发深色调色板，
       而全部窗口按浅色绘制，未显式设色的控件会白底白字）
   → 设置应用名称 / 组织 / 版本
+  → 取得用户数据目录中的 orange-tools.instance.lock（锁保留到主进程结束）
+      已有实例或无法取得锁：退出，避免重建/清理另一实例的资源
   → IntegrityChecker::verifyIntegrity()
       检测到调试器，或关键嵌入资源缺失/为空：报错退出
   → ResourceExtractor::extractResources()
       重建用户数据目录中的 qiubai 文件夹并提取工具
-      失败仅记录日志，启动流程仍继续
+      任一资源提取失败：提示并退出
   → 注册 aboutToQuit 受管进程清理
   → PasswordDialog
       取消 / 验证未通过：退出
@@ -190,6 +192,8 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 
 修复窗口一次复用一个 `repairProcess`，因此操作期间禁用菜单按钮。APK/模块的枚举状态在 `repairwindow.h` 中，避免只看“0/1/2/3”猜当前步骤。
 
+修复与 IMG 提取命令连续 120 秒无输出时，停止本地 ADB 命令，待其退出后释放设备操作锁并恢复按钮；不继续后续步骤，设备端结果需人工核对。IMG 的检索和拉取都使用同一序列号 `-s`，每步前复核目标连接，检索失败不会进入拉取。APK 安装必须正常退出、退出码为 0 且有独立的 `Success` 行；模块安装必须正常退出且退出码为 0，明确的失败输出也会判为失败，失败批次不自动重启。
+
 ## 3. 功能与使用方法
 
 | 菜单 | 实际行为 | 使用前提 |
@@ -240,6 +244,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 - **回读**：仅 ADB 模式，`adb exec-out` + `dd` 把裸块流式写入本地 `.img` / `.bin`，按分区大小显示进度与速率；`dd` 会按分区字节数限定块数，接收端再按同一长度截断，设备端 `dd` 打印到 stdout 的 `records in/out ... copied` 统计不会被写进镜像。Fastboot 没有读取分区的命令，按钮禁用并给出原因。
 - **保护分区**：`gpt`、`prog_*`、`frp`、`misc`、`super_empty`、`payload` 永久只读，只能回读；`userdata`、`metadata`、`persist`、`modemst1/2`、`fsg`、`fsc`、`oplusdycnvbk`、`oplusstanvbk` 等由「保护分区」开关控制，默认勾选，取消勾选需二次确认。分区名与块路径同时做正则校验，外部输入不会直接拼进命令。
 - **反馈与中止**：写入/擦除只在分区边界停止，回读可立即中止并删除半成品；运行中进度上限 99%，全部成功后才显示 100%；日志按分区原地标记 `OK` / `Error`；任务进行中禁止关闭窗口，设备换机或模式变化立即中止并提示分区可能不完整。
+- **目标与文件保护**：操作绑定读取分区表时的序列号和模式；选择文件、目录或确认过程中设备/分区表变化会取消旧计划。回读不覆盖已有同名备份，先写唯一暂存文件，完成时再次以不覆盖方式发布；失败时清理本次半成品。
 
 边界：ADB 写入、擦除与回读需要设备已 Root；开机系统下写逻辑分区可能导致系统崩溃，建议改用 FastbootD；回读结果是裸块快照而不是文件系统备份，不生成 GPT 备份或 `rawprogram.xml`，也不做小米 BAT 脚本可视化（见「小米线刷」）；不自动解锁、不绕过 AVB、不进入 EDL。
 

@@ -19,6 +19,20 @@
 #include <QFileInfo>
 #include <QStandardPaths>
 #include <QPointer>
+#include <QRegularExpression>
+
+namespace {
+bool installationSucceeded(QProcess *process, const QString &output, bool apk)
+{
+    if (process->exitStatus() != QProcess::NormalExit || process->exitCode() != 0) return false;
+    static const QRegularExpression failure(QStringLiteral(R"(\b(?:error|failed|failure|unsuccessful|not installed)\b|失败|错误)"),
+                                             QRegularExpression::CaseInsensitiveOption);
+    if (failure.match(output).hasMatch()) return false;
+    static const QRegularExpression apkSuccess(QStringLiteral(R"((?:^|[\r\n])\s*Success\s*(?:$|[\r\n]))"),
+                                                QRegularExpression::CaseInsensitiveOption);
+    return !apk || apkSuccess.match(output).hasMatch();
+}
+}
 
 RepairWindow::RepairWindow(QWidget *parent, OpenListService *openListService)
     : QWidget(parent)
@@ -52,11 +66,16 @@ RepairWindow::RepairWindow(QWidget *parent, OpenListService *openListService)
     setWindowTitle("修复");
 
     setupUI();
+    commandWatchdog.setSingleShot(true);
+    connect(&commandWatchdog, &QTimer::timeout, this, &RepairWindow::onCommandTimeout);
     DeviceManager::instance()->ensureAdbOnlyMonitoring();
 }
 
 RepairWindow::~RepairWindow()
 {
+    commandWatchdog.stop();
+    if (repairProcess) disconnect(repairProcess, nullptr, this, nullptr);
+    DeviceOperationLease::release(this);
     DeviceManager::instance()->releaseAdbOnlyMonitoring();
     if (repairProcess) {
         repairProcess->kill();
@@ -160,6 +179,7 @@ bool RepairWindow::setButtonsEnabled(bool enabled)
 {
     if (!enabled && !DeviceOperationLease::acquire(this)) return false;
     if (enabled) {
+        commandWatchdog.stop();
         DeviceOperationLease::release(this);
         operationSerial.clear();
         buttons[UsbFix]->setText("USB修复");
@@ -230,8 +250,33 @@ void RepairWindow::startAdbCommand(const QStringList &arguments)
             setButtonsEnabled(true);
             UIHelper::showCenteredMessageBox(QMessageBox::Warning, "启动失败", error, this);
         });
+        // 每次命令重接看门狗，避免复用进程时积累连接。
+        disconnect(process, &QProcess::readyReadStandardOutput, &commandWatchdog, nullptr);
+        disconnect(process, &QProcess::readyReadStandardError, &commandWatchdog, nullptr);
+        disconnect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &commandWatchdog, nullptr);
+        connect(process, &QProcess::readyReadStandardOutput, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
+        connect(process, &QProcess::readyReadStandardError, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
+        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &commandWatchdog, [this] { commandWatchdog.stop(); });
+        commandWatchdog.start(commandTimeoutMs);
         process->start(ResourceExtractor::getAdbPath(), adbArguments(arguments));
     });
+}
+
+void RepairWindow::onCommandTimeout()
+{
+    QProcess *process = repairProcess;
+    if (!process || operationSerial.isEmpty()) return;
+    disconnect(process, nullptr, this, nullptr);
+    auto finish = [this, process] {
+        disconnect(process, nullptr, this, nullptr);
+        setButtonsEnabled(true);
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "操作超时",
+            "设备命令长时间无响应，已停止本地 ADB 命令，未继续后续步骤。设备端操作结果未确认，请检查手机和临时文件后重试。", this);
+    };
+    if (process->state() == QProcess::NotRunning) { finish(); return; }
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [finish](int, QProcess::ExitStatus) { finish(); });
+    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) finish(); });
+    process->kill();
 }
 
 QStringList RepairWindow::adbArguments(const QStringList &arguments) const
@@ -647,7 +692,7 @@ void RepairWindow::onApkInstallStepFinished()
         break;
 
     case ApkInstallStep::InstallWithSuC:  // install with -c 完成
-        if (output.contains("Success") || output.contains("success") || error.contains("Success") || error.contains("success")) {
+        if (installationSucceeded(repairProcess, output + "\n" + error, true)) {
             successCount++;
             qDebug() << "安装成功:" << apkName;
             // 删除临时文件
@@ -662,7 +707,7 @@ void RepairWindow::onApkInstallStepFinished()
         break;
 
     case ApkInstallStep::InstallWithSuS:  // install with -s 完成
-        if (output.contains("Success") || output.contains("success") || error.contains("Success") || error.contains("success")) {
+        if (installationSucceeded(repairProcess, output + "\n" + error, true)) {
             successCount++;
             qDebug() << "安装成功(su -s):" << apkName;
         } else {
@@ -924,15 +969,8 @@ void RepairWindow::onModuleInstallStepFinished()
     case ModuleInstallStep::Install:  // install完成
         {
             // 检查安装结果
-            bool success = false;
             QString combined = output + error;
-
-            // Magisk 成功标志
-            if (combined.contains("Done") || combined.contains("Success") ||
-                combined.contains("success") || combined.contains("installed") ||
-                (exitCode == 0 && !combined.contains("Error") && !combined.contains("error") && !combined.contains("failed"))) {
-                success = true;
-            }
+            const bool success = installationSucceeded(repairProcess, combined, false);
 
             if (success) {
                 moduleSuccessCount++;

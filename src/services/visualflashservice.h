@@ -7,9 +7,10 @@
 #include <QByteArray>
 #include <QElapsedTimer>
 #include <QObject>
-#include <QSaveFile>
 #include <QStringDecoder>
 #include <QTimer>
+#include <QTemporaryFile>
+#include <memory>
 
 class QFile;
 class QProcess;
@@ -110,7 +111,8 @@ private:
     Job m_current;
     EraseStage m_eraseStage = EraseStage::Probe;
     QFile *m_input = nullptr;
-    QSaveFile *m_output = nullptr;
+    std::unique_ptr<QTemporaryFile> m_output;
+    QString m_outputPath;
     qint64 m_bytesFed = 0;
     qint64 m_currentBytes = 0;
     qint64 m_doneBytes = 0;

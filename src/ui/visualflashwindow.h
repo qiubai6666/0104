@@ -36,6 +36,7 @@ protected:
     void closeEvent(QCloseEvent *event) override;
 
 private:
+    friend class DeviceOperationTests;
     void setupUi();
     void updateDeviceCard();
     void updateSummary();
@@ -55,6 +56,7 @@ private:
     bool chooseBackupFormat(const QString &title, QString *extension);
     void applyTable(const VisualFlash::TableSnapshot &table);
     void resetTable(const QString &reason);
+    bool validateSnapshot(const VisualFlash::TableSnapshot &snapshot, quint64 generation);
     void onServiceFinished(bool success, const QString &summary);
     QVector<VisualFlash::PartitionEntry> selectedItems() const;
     bool allVisibleSelected() const;
@@ -90,6 +92,7 @@ private:
 
     QHash<QString, QTextBlock> m_stepBlocks;
     VisualFlash::TableSnapshot m_snapshot;
+    quint64 m_snapshotGeneration = 0;
     QString m_readbackDirectory;
     QString m_backupDirectory;
     bool m_autoReadDone = false;

@@ -588,6 +588,7 @@ void VisualFlashWindow::autoReadTable()
 
 void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
 {
+    ++m_snapshotGeneration;
     m_snapshot = table;
     m_stepBlocks.clear();
     m_model->setEntries(table.partitions);
@@ -612,6 +613,7 @@ void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
 
 void VisualFlashWindow::resetTable(const QString &reason)
 {
+    ++m_snapshotGeneration;
     m_model->clearEntries();
     m_snapshot = VisualFlash::TableSnapshot();
     m_stepBlocks.clear();
@@ -620,8 +622,23 @@ void VisualFlashWindow::resetTable(const QString &reason)
     if (!reason.isEmpty()) appendLog(reason);
 }
 
+bool VisualFlashWindow::validateSnapshot(const VisualFlash::TableSnapshot &snapshot, quint64 generation)
+{
+    const auto manager = DeviceManager::instance();
+    const bool adb = snapshot.mode == QStringLiteral("ADB");
+    if (!snapshot.serial.isEmpty() && generation == m_snapshotGeneration &&
+        manager->deviceSerial() == snapshot.serial &&
+        manager->currentMode() == (adb ? DeviceManager::ADB : DeviceManager::Fastboot))
+        return true;
+    QMessageBox::warning(this, QStringLiteral("设备已变化"),
+                         QStringLiteral("设备、模式或分区表已变化，已取消本次操作，请重新读取并确认。"));
+    return false;
+}
+
 void VisualFlashWindow::pickImage(int sourceRow)
 {
+    const auto snapshot = m_snapshot;
+    const auto generation = m_snapshotGeneration;
     const VisualFlash::PartitionEntry entry = m_model->entryAt(sourceRow);
     if (entry.name.isEmpty()) return;
     QString start = entry.imagePath.isEmpty() ? QString() : QFileInfo(entry.imagePath).absolutePath();
@@ -629,6 +646,7 @@ void VisualFlashWindow::pickImage(int sourceRow)
         this, QStringLiteral("为 %1 选择镜像").arg(entry.name), start,
         QStringLiteral("镜像文件 (*.img *.bin);;所有文件 (*)"));
     if (path.isEmpty()) return;
+    if (!validateSnapshot(snapshot, generation)) return;
     m_model->setImage(sourceRow, path);
     updateSummary();
     updateActions();
@@ -751,6 +769,8 @@ bool VisualFlashWindow::chooseBackupFormat(const QString &title, QString *extens
 void VisualFlashWindow::writeSelected()
 {
     if (m_service->isBusy()) return;
+    const auto snapshot = m_snapshot;
+    const auto generation = m_snapshotGeneration;
     if (m_model->rowCount() == 0) {
         QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
                                  QStringLiteral("请先点击「读取分区表」，再勾选要写入的分区。"));
@@ -782,9 +802,11 @@ void VisualFlashWindow::writeSelected()
             QMessageBox::Yes | QMessageBox::No, QMessageBox::Yes);
         if (reply != QMessageBox::Yes) return;
         for (const QString &name : missing) {
+            if (!validateSnapshot(snapshot, generation)) return;
             const int row = m_model->rowOf(name);
             if (row < 0) continue;
             pickImage(row);
+            if (!validateSnapshot(snapshot, generation)) return;
             if (m_model->entryAt(row).imagePath.isEmpty()) break;  // 用户取消，停止继续追问
         }
         items = selectedItems();
@@ -800,10 +822,13 @@ void VisualFlashWindow::writeSelected()
         }
     }
 
-    if (!confirmWrite(items)) return;
+    if (!validateSnapshot(snapshot, generation) || !confirmWrite(items) ||
+        !validateSnapshot(snapshot, generation)) return;
 
     VisualFlash::Request request;
     request.kind = VisualFlash::JobKind::Flash;
+    request.serial = snapshot.serial;
+    request.mode = snapshot.mode;
     request.items = items;
     request.protectPartitions = m_protect->isChecked();
     m_model->resetStatuses();
@@ -824,16 +849,21 @@ void VisualFlashWindow::writeSelected()
 void VisualFlashWindow::eraseSelected()
 {
     if (m_service->isBusy()) return;
+    const auto snapshot = m_snapshot;
+    const auto generation = m_snapshotGeneration;
     const auto items = selectedItems();
     const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法擦除"), reason);
         return;
     }
-    if (!confirmErase(items)) return;
+    if (!validateSnapshot(snapshot, generation) || !confirmErase(items) ||
+        !validateSnapshot(snapshot, generation)) return;
 
     VisualFlash::Request request;
     request.kind = VisualFlash::JobKind::Erase;
+    request.serial = snapshot.serial;
+    request.mode = snapshot.mode;
     request.items = items;
     request.protectPartitions = m_protect->isChecked();
     m_model->resetStatuses();
@@ -854,6 +884,8 @@ void VisualFlashWindow::eraseSelected()
 void VisualFlashWindow::readbackSelected()
 {
     if (m_service->isBusy()) return;
+    const auto snapshot = m_snapshot;
+    const auto generation = m_snapshotGeneration;
     if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
         QMessageBox::warning(this, QStringLiteral("无法回读"),
                              QStringLiteral("回读只能在开机 ADB 模式下进行，"
@@ -870,9 +902,12 @@ void VisualFlashWindow::readbackSelected()
         m_readbackDirectory.isEmpty() ? QString() : m_readbackDirectory);
     if (directory.isEmpty()) return;
     m_readbackDirectory = directory;
+    if (!validateSnapshot(snapshot, generation)) return;
 
     VisualFlash::Request request;
     request.kind = VisualFlash::JobKind::Readback;
+    request.serial = snapshot.serial;
+    request.mode = snapshot.mode;
     request.items = items;
     request.outputDirectory = directory;
     request.extension = extension;
@@ -895,6 +930,8 @@ void VisualFlashWindow::readbackSelected()
 void VisualFlashWindow::backupAllPartitions()
 {
     if (m_service->isBusy()) return;
+    const auto snapshot = m_snapshot;
+    const auto generation = m_snapshotGeneration;
     if (m_model->rowCount() == 0) {
         QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
                                  QStringLiteral("请先读取分区表，再备份字库。"));
@@ -964,10 +1001,12 @@ void VisualFlashWindow::backupAllPartitions()
             &QWidget::setEnabled);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    if (dialog.exec() != QDialog::Accepted) return;
+    if (dialog.exec() != QDialog::Accepted || !validateSnapshot(snapshot, generation)) return;
 
     VisualFlash::Request request;
     request.kind = VisualFlash::JobKind::Readback;
+    request.serial = snapshot.serial;
+    request.mode = snapshot.mode;
     request.items = items;
     request.outputDirectory = directory;
     request.extension = extension;

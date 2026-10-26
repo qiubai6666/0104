@@ -50,6 +50,7 @@
 #include <QPushButton>
 #include <QHeaderView>
 #include <QTableView>
+#include <QLockFile>
 
 namespace {
 QString fixturePath;
@@ -249,6 +250,17 @@ private slots:
     void xiaomiMenuAndSingleWindow();
     void visualFlashMenuAndSingleWindow();
     void visualFlashReadbackRunsAndFinishes();
+    void visualFlashRejectsChangedTarget();
+    void visualFlashModalRejectsChangedTable();
+    void visualFlashReadbackKeepsExistingFile_data();
+    void visualFlashReadbackKeepsExistingFile();
+    void installationFailureIsNotSuccess_data();
+    void installationFailureIsNotSuccess();
+    void repairTimeoutRestoresControls_data();
+    void repairTimeoutRestoresControls();
+    void imgExtractionStopsSafely_data();
+    void imgExtractionStopsSafely();
+    void instanceLockExcludesOtherProcess();
     void openListMenuAndSingleWindow();
     void openListApplicationExit_data();
     void openListApplicationExit();
@@ -1031,6 +1043,8 @@ void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
 
     VisualFlash::Request request;
     request.kind = VisualFlash::JobKind::Readback;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
     request.items = QVector<VisualFlash::PartitionEntry>{entry};
     request.outputDirectory = output.path();
     request.extension = QStringLiteral(".img");
@@ -1046,6 +1060,240 @@ void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
     // dd 的 "records in/out ... copied" 统计必须被丢弃，文件保持 16 字节。
     QCOMPARE(image.size(), qint64(16));
     QCOMPARE(image.readAll(), QByteArray("VISUALFLASH0001!"));
+}
+
+void DeviceOperationTests::instanceLockExcludesOtherProcess()
+{
+    const QString lockPath = fixturePath + "/orange-tools.instance.lock";
+    QLockFile lock(lockPath);
+    lock.setStaleLockTime(0);
+    QVERIFY(lock.tryLock(0));
+    QProcess probe;
+    probe.setWorkingDirectory(fixturePath);
+    probe.start(ResourceExtractor::getAdbPath(), {"--instance-lock-probe", lockPath});
+    QVERIFY(probe.waitForFinished(5000));
+    QCOMPARE(probe.exitStatus(), QProcess::NormalExit);
+    QCOMPARE(probe.exitCode(), 73);
+    QVERIFY(QFile::exists(lockPath));
+    lock.unlock();
+    probe.start(ResourceExtractor::getAdbPath(), {"--instance-lock-probe", lockPath});
+    QVERIFY(probe.waitForFinished(5000));
+    QCOMPARE(probe.exitCode(), 0);
+    QVERIFY(!QFile::exists(lockPath));
+}
+
+void DeviceOperationTests::visualFlashRejectsChangedTarget()
+{
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    VisualFlashService service;
+    VisualFlash::PartitionEntry entry;
+    entry.name = "boot_a";
+    entry.blockPath = "/dev/block/by-name/boot_a";
+    entry.bytes = 16;
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Erase;
+    request.items = {entry};
+    request.serial = "old-device";
+    request.mode = "ADB";
+    QString error;
+    QVERIFY(!service.start(request, &error));
+    QVERIFY(error.contains(QStringLiteral("目标设备或模式已变化")));
+    request.serial = "mock-serial";
+    request.mode = "Fastboot";
+    QVERIFY(!service.start(request, &error));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!service.isBusy());
+}
+
+void DeviceOperationTests::visualFlashModalRejectsChangedTable()
+{
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    VisualFlashWindow window;
+    VisualFlash::TableSnapshot snapshot;
+    snapshot.serial = "mock-serial";
+    snapshot.mode = "ADB";
+    VisualFlash::PartitionEntry entry;
+    entry.name = "boot_a";
+    entry.blockPath = "/dev/block/by-name/boot_a";
+    entry.bytes = 16;
+    snapshot.partitions = {entry};
+    window.applyTable(snapshot);
+    window.m_model->setAllSelected(true);
+    QTimer change;
+    bool changed = false;
+    connect(&change, &QTimer::timeout, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->windowTitle() != QStringLiteral("确认擦除分区")) return;
+        // 即使序列号恢复成原值，旧确认框也不能跨分区表代次生效。
+        changed = true;
+        window.resetTable("test disconnect");
+        window.applyTable(snapshot);
+        dialog->accept();
+        change.stop();
+    });
+    change.start(10);
+    window.eraseSelected();
+    QVERIFY(changed);
+    QVERIFY(!window.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!audit().contains("exec-out"));
+}
+
+void DeviceOperationTests::visualFlashReadbackKeepsExistingFile_data()
+{
+    QTest::addColumn<bool>("late");
+    QTest::newRow("exists-at-start") << false;
+    QTest::newRow("created-during-readback") << true;
+}
+
+void DeviceOperationTests::visualFlashReadbackKeepsExistingFile()
+{
+    QFETCH(bool, late);
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    const QString target = output.filePath("boot_a.img");
+    if (!late) QVERIFY(putFile(target, "original-backup"));
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+    if (late) QVERIFY(putFile(fixturePath + "/competing-backup.txt", target.toUtf8()));
+    VisualFlash::PartitionEntry entry;
+    entry.name = "boot_a";
+    entry.blockPath = "/dev/block/by-name/boot_a";
+    entry.bytes = 16;
+    VisualFlash::Request request;
+    request.serial = "mock-serial";
+    request.mode = "ADB";
+    request.kind = VisualFlash::JobKind::Readback;
+    request.items = {entry};
+    request.extension = ".img";
+    request.outputDirectory = output.path();
+    QString error;
+    QCOMPARE(service.start(request, &error), late);
+    if (late) {
+        QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+        QVERIFY(!finished.first().at(0).toBool());
+        QCOMPARE(items.count(), 1);
+        QVERIFY(!items.first().at(1).toBool());
+    }
+    QCOMPARE(readFile(target), QByteArray("original-backup"));
+    QCOMPARE(QDir(output.path()).entryList(QDir::Files | QDir::Hidden).size(), 1);
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::installationFailureIsNotSuccess_data()
+{
+    QTest::addColumn<bool>("apk");
+    QTest::addColumn<QByteArray>("output");
+    QTest::addColumn<int>("code");
+    QTest::newRow("module-not-installed") << false << QByteArray("Error: module is not installed") << 1;
+    QTest::newRow("module-done-failure") << false << QByteArray("Done unpacking; installation failed") << 1;
+    QTest::newRow("module-zero-with-error") << false << QByteArray("Error: installation failed") << 0;
+    QTest::newRow("apk-unsuccessful") << true << QByteArray("Installation unsuccessful") << 0;
+    QTest::newRow("apk-success-nonzero") << true << QByteArray("Success") << 1;
+}
+
+void DeviceOperationTests::installationFailureIsNotSuccess()
+{
+    QFETCH(bool, apk);
+    QFETCH(QByteArray, output);
+    QFETCH(int, code);
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    QVERIFY(putFile(fixturePath + "/install-output.txt", output));
+    QVERIFY(putFile(fixturePath + "/install-code.txt", QByteArray::number(code)));
+    RepairWindow repair;
+    repair.repairProcess = ProcessManager::createProcess(&repair);
+    QVERIFY(repair.beginAdbOperation());
+    if (apk) {
+        repair.apkFilesToInstall = {fixturePath + "/test.apk"};
+        connect(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                &repair, &RepairWindow::onApkInstallStepFinished);
+        repair.startAdbCommand({"push", repair.apkFilesToInstall.first(), "/data/local/tmp/test.apk"});
+        QTRY_COMPARE_WITH_TIMEOUT(repair.currentApkIndex, 1, 5000);
+        QCOMPARE(repair.successCount, 0);
+        QCOMPARE(repair.failCount, 1);
+    } else {
+        repair.moduleFilesToInstall = {fixturePath + "/test.zip"};
+        repair.startModuleInstall();
+        QTRY_COMPARE_WITH_TIMEOUT(repair.currentModuleIndex, 1, 5000);
+        QCOMPARE(repair.moduleSuccessCount, 0);
+        QCOMPARE(repair.moduleFailCount, 1);
+    }
+    QVERIFY(!audit().contains("\"reboot\""));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::repairTimeoutRestoresControls_data()
+{
+    QTest::addColumn<QString>("stage");
+    QTest::newRow("push") << "push";
+    QTest::newRow("root-command") << "shell";
+}
+
+void DeviceOperationTests::repairTimeoutRestoresControls()
+{
+    QFETCH(QString, stage);
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    QVERIFY(putFile(fixturePath + (stage == "push" ? "/push-behavior.txt" : "/shell-behavior.txt"), "hang"));
+    RepairWindow repair;
+    repair.commandTimeoutMs = 150;
+    repair.repairProcess = ProcessManager::createProcess(&repair);
+    QVERIFY(repair.beginAdbOperation());
+    bool continued = false;
+    connect(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            &repair, [&](int, QProcess::ExitStatus) { continued = true; });
+    repair.startAdbCommand(stage == "push" ? QStringList{"push", "test.zip", "/data/local/tmp/test.zip"}
+                                           : QStringList{"shell", "su -c id"});
+    QTRY_VERIFY_WITH_TIMEOUT(repair.operationSerial.isEmpty(), 5000);
+    QVERIFY(!continued);
+    QCOMPARE(repair.repairProcess->state(), QProcess::NotRunning);
+    QVERIFY(!repair.commandWatchdog.isActive());
+    QVERIFY(repair.buttons[RepairWindow::InstallModule]->isEnabled());
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(lastMessage.contains(QStringLiteral("操作结果未确认")));
+}
+
+void DeviceOperationTests::imgExtractionStopsSafely_data()
+{
+    QTest::addColumn<QByteArray>("behavior");
+    QTest::newRow("listing-error") << QByteArray("ls-fail");
+    QTest::newRow("listing-hang") << QByteArray("ls-hang");
+    QTest::newRow("pull-hang") << QByteArray("pull-hang");
+    QTest::newRow("target-change") << QByteArray("change");
+    QTest::newRow("failed-start") << QByteArray("start-fail");
+}
+
+void DeviceOperationTests::imgExtractionStopsSafely()
+{
+    QFETCH(QByteArray, behavior);
+    DeviceCheckWindow detector;
+    awaitAdb(detector);
+    QVERIFY(putFile(fixturePath + "/img-behavior.txt", behavior));
+    MenuWidget menu;
+    menu.imgTimeoutMs = 150;
+    menu.imgDesktopForTest = fixturePath;
+    if (behavior == "start-fail") adbOverride = fixturePath + "/missing-adb.exe";
+    menu.extractImg();
+    QTRY_VERIFY_WITH_TIMEOUT(menu.imgSerial.isEmpty(), 5000);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(menu.buttons[MenuWidget::ExtractImg]->isEnabled());
+    QVERIFY(!menu.imgWatchdog.isActive());
+    QVERIFY(menu.imgProcess && menu.imgProcess->state() == QProcess::NotRunning);
+    const QString listing = QString::fromUtf8(QJsonDocument(QJsonArray{
+        "adb", "-s", "mock-serial", "shell", "ls", "-t", "-1", "/sdcard/Download/*.img"}).toJson(QJsonDocument::Compact));
+    if (behavior != "start-fail") QVERIFY(audit().contains(listing));
+    if (behavior == "pull-hang") {
+        QVERIFY(audit().contains("[\"adb\",\"-s\",\"mock-serial\",\"pull\""));
+    } else {
+        QVERIFY(!audit().contains("\"pull\""));
+    }
+    QVERIFY(messages > 0);
 }
 
 void DeviceOperationTests::openListMenuAndSingleWindow()
@@ -2053,6 +2301,11 @@ int helperMain(QCoreApplication &application)
     const QString base = QFileInfo(application.applicationFilePath()).baseName();
     const QString directory = application.applicationDirPath();
     QStringList args = application.arguments().mid(1);
+    if (args.value(0) == "--instance-lock-probe") {
+        QLockFile lock(args.value(1));
+        lock.setStaleLockTime(0);
+        return lock.tryLock(0) ? 0 : 73;
+    }
     QJsonArray command;
     command.append(base);
     for (const QString &arg : args) command.append(arg);
@@ -2169,6 +2422,8 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (base == "adb" && args.value(0) == "exec-out") {
+        const QString competing = QString::fromUtf8(readFile(directory + "/competing-backup.txt"));
+        if (!competing.isEmpty() && !putFile(competing, "original-backup")) return 98;
         // 分区回读替身：16 字节裸数据 + dd 打到 stdout 的统计信息，
         // 后者必须被接收端丢弃，不能进镜像。
         const char payload[16] = {'V', 'I', 'S', 'U', 'A', 'L', 'F', 'L',
@@ -2182,6 +2437,21 @@ int helperMain(QCoreApplication &application)
     }
     if (args.value(0) == "shell") {
         const QString shellCommand = args.join(QLatin1Char(' '));
+        if (readFile(directory + "/shell-behavior.txt") == "hang") return application.exec();
+        if ((shellCommand.contains("pm install") || shellCommand.contains("--install-module") ||
+             shellCommand.contains("module install")) && QFile::exists(directory + "/install-output.txt")) {
+            const QByteArray output = readFile(directory + "/install-output.txt");
+            std::puts(output.constData());
+            return readFile(directory + "/install-code.txt").toInt();
+        }
+        if (args.value(1) == "ls") {
+            const QByteArray behavior = readFile(directory + "/img-behavior.txt");
+            if (behavior == "ls-hang") return application.exec();
+            std::puts("/sdcard/Download/test.img");
+            if (behavior == "change") putFile(directory + "/serial.txt", "replacement-device");
+            if (behavior == "ls-fail") { std::fputs("permission denied\n", stderr); return 1; }
+            return 0;
+        }
         // Root 探测必须返回 0，否则 ADB 写入/擦除/回读会在预检阶段终止。
         if (shellCommand.contains(QStringLiteral("id -u"))) {
             std::puts("0");
@@ -2201,6 +2471,8 @@ int helperMain(QCoreApplication &application)
             std::puts("Success");
         }
     }
+    if (base == "adb" && args.value(0) == "pull" &&
+        readFile(directory + "/img-behavior.txt") == "pull-hang") return application.exec();
     return 0;
 }
 

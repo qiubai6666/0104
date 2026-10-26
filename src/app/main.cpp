@@ -1,6 +1,9 @@
 #include <QApplication>
 #include <QDebug>
 #include <QMessageBox>
+#include <QDir>
+#include <QLockFile>
+#include <QStandardPaths>
 #include "menuwidget.h"
 #include "deviceoperationlease.h"
 #include "passworddialog.h"
@@ -23,6 +26,19 @@ int main(int argc, char *argv[])
     application.setOrganizationName(APP_ORGANIZATION);
     application.setApplicationVersion(APP_VERSION);
 
+    // 锁放在资源目录之外，防止另一实例重建或清理正在使用的工具。
+    const QString lockRoot = QStandardPaths::writableLocation(QStandardPaths::GenericDataLocation);
+    if (lockRoot.isEmpty() || !QDir().mkpath(lockRoot)) {
+        QMessageBox::critical(nullptr, "启动失败", "无法创建应用锁目录。");
+        return -1;
+    }
+    QLockFile instanceLock(QDir(lockRoot).filePath(QStringLiteral("orange-tools.instance.lock")));
+    instanceLock.setStaleLockTime(0);
+    if (!instanceLock.tryLock(0)) {
+        QMessageBox::warning(nullptr, "无法启动", "程序已在运行，或无法取得应用锁。请先关闭已有实例。");
+        return -1;
+    }
+
     // 程序完整性验证
     IntegrityChecker::CheckResult integrityResult = IntegrityChecker::verifyIntegrity();
     if (!integrityResult.success) {
@@ -40,7 +56,8 @@ int main(int argc, char *argv[])
 
     // 提取嵌入的资源文件
     if (!ResourceExtractor::extractResources()) {
-        qDebug() << "资源提取失败，程序可能无法正常工作";
+        QMessageBox::critical(nullptr, "启动失败", "资源提取失败，已停止启动，避免使用不完整的工具。");
+        return -1;
     }
 
     // 覆盖正常退出方式；仅清理当前应用持有的进程对象。

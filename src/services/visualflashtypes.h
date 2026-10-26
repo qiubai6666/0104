@@ -42,6 +42,8 @@ struct TableSnapshot {
 
 struct Request {
   JobKind kind = JobKind::ReadTable;
+  QString serial;              // 读表时的设备，禁止在确认后重新选择目标
+  QString mode;                // 读表时的传输模式
   QVector<PartitionEntry> items;
   QString outputDirectory;
   QString extension = QStringLiteral(".img");

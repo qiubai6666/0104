@@ -47,6 +47,7 @@
 #include <QDialog>
 #include <QDropEvent>
 #include <QMimeData>
+#include <QPointer>
 #include <QDynamicPropertyChangeEvent>
 #include <algorithm>
 #include <functional>
@@ -458,6 +459,8 @@ MenuWidget::MenuWidget(QWidget *parent)
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(APP_NAME);
+    imgWatchdog.setSingleShot(true);
+    connect(&imgWatchdog, &QTimer::timeout, this, &MenuWidget::onImgTimeout);
 
     setupUI();
     // Scope the application filter to our submenus, including their controls
@@ -479,6 +482,9 @@ MenuWidget::MenuWidget(QWidget *parent)
 
 MenuWidget::~MenuWidget()
 {
+    imgWatchdog.stop();
+    if (imgProcess) disconnect(imgProcess, nullptr, this, nullptr);
+    DeviceOperationLease::release(this);
     qApp->removeEventFilter(this);
     screenCastSpinnerTimer->stop();
     delete screenCastController;
@@ -1691,87 +1697,117 @@ void MenuWidget::openAuthorImage()
 void MenuWidget::extractImg()
 {
     if (DeviceOperationLease::busyFor(this)) return;
-    // 检查设备连接
-    if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "未检测到设备，请检查设备连接与授权。", this);
+    QString error;
+    const QString serial = DeviceManager::instance()->operableDeviceSerial(&error);
+    if (serial.isEmpty() || DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法提取",
+            error.isEmpty() ? QStringLiteral("请连接并选择已授权的 ADB 设备。") : error, this);
         return;
     }
-
     if (!DeviceOperationLease::acquire(this)) return;
-
-    // 禁用提取IMG按钮
+    imgSerial = serial;
     buttons[ExtractImg]->setEnabled(false);
     buttons[ExtractImg]->setToolTip("检索中...");
-
-    // 创建进程对象
     if (imgProcess) {
+        disconnect(imgProcess, nullptr, this, nullptr);
         imgProcess->deleteLater();
     }
     imgProcess = ProcessManager::createProcess(this);
-    connect(imgProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if (e==QProcess::FailedToStart) { DeviceOperationLease::release(this); buttons[ExtractImg]->setEnabled(true); buttons[ExtractImg]->setToolTip("提取IMG"); } });
     imgProcess->setWorkingDirectory(ResourceExtractor::getResourcePath());
-
-    QString adbPath = ResourceExtractor::getAdbPath();
-
-    connect(imgProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, &MenuWidget::onLsProcessFinished);
-
-    imgProcess->start(adbPath, QStringList() << "shell" << "ls" << "-t" << "-1" << "/sdcard/Download/*.img");
+    startImgCommand({"shell", "ls", "-t", "-1", "/sdcard/Download/*.img"}, true);
 }
 
-void MenuWidget::onLsProcessFinished(int exitCode, QProcess::ExitStatus)
+void MenuWidget::startImgCommand(const QStringList &arguments, bool listing)
 {
-    Q_UNUSED(exitCode);
-
-    disconnect(imgProcess, nullptr, this, nullptr);
-
-    QString output = imgProcess->readAllStandardOutput();
-    QStringList files = output.split('\n', Qt::SkipEmptyParts);
-
-    if (files.isEmpty()) {
-        DeviceOperationLease::release(this);
-        buttons[ExtractImg]->setEnabled(true);
-        buttons[ExtractImg]->setToolTip("提取IMG");
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "手机 /sdcard/Download 目录下没有 .img 文件。");
-        return;
-    }
-
-    latestImgFile = files.first().trimmed();
-
-    // 获取桌面路径并创建 IMG 文件夹
-    QString desktopPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-    imgOutputPath = desktopPath + "/IMG";
-
-    QDir dir;
-    if (!dir.exists(imgOutputPath)) {
-        dir.mkpath(imgOutputPath);
-    }
-
-    buttons[ExtractImg]->setToolTip("提取中...");
-
-    QString adbPath = ResourceExtractor::getAdbPath();
-
-    connect(imgProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, &MenuWidget::onPullProcessFinished);
-
-    connect(imgProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if(e==QProcess::FailedToStart){ DeviceOperationLease::release(this); buttons[ExtractImg]->setEnabled(true); } });
-    imgProcess->start(adbPath, QStringList() << "pull" << latestImgFile << imgOutputPath);
+    const QPointer<QProcess> process(imgProcess);
+    const QString serial = imgSerial;
+    DeviceManager::instance()->verifyOperationTarget(DeviceManager::ADB, serial, this,
+        [this, process, serial, arguments, listing](const QString &error) {
+        if (!process || process != imgProcess || serial != imgSerial) return;
+        if (!error.isEmpty()) { finishImgExtraction(error); return; }
+        disconnect(process, nullptr, this, nullptr);
+        connect(process, &QProcess::readyReadStandardOutput, this, [this] { imgWatchdog.start(imgTimeoutMs); });
+        connect(process, &QProcess::readyReadStandardError, this, [this] { imgWatchdog.start(imgTimeoutMs); });
+        connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError code) {
+            if (code == QProcess::FailedToStart) finishImgExtraction(imgProcess->errorString());
+        });
+        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, listing](int code, QProcess::ExitStatus status) {
+            imgWatchdog.stop();
+            if (listing) onLsProcessFinished(code, status);
+            else onPullProcessFinished(code, status);
+        });
+        QStringList scopedArguments{"-s", serial};
+        scopedArguments += arguments;
+        imgWatchdog.start(imgTimeoutMs);
+        process->start(ResourceExtractor::getAdbPath(), scopedArguments);
+    });
 }
 
-void MenuWidget::onPullProcessFinished(int exitCode, QProcess::ExitStatus)
+void MenuWidget::finishImgExtraction(const QString &error)
 {
+    imgWatchdog.stop();
+    if (imgProcess) disconnect(imgProcess, nullptr, this, nullptr);
+    imgSerial.clear();
     DeviceOperationLease::release(this);
-    disconnect(imgProcess, nullptr, this, nullptr);
-
     buttons[ExtractImg]->setEnabled(true);
     buttons[ExtractImg]->setToolTip("提取IMG");
+    if (!error.isEmpty()) UIHelper::showCenteredMessageBox(QMessageBox::Warning, "提取失败", error, this);
+}
 
-    if (exitCode == 0) {
-        // 提取成功，直接打开 IMG 文件夹
-        QDesktopServices::openUrl(QUrl::fromLocalFile(imgOutputPath));
-    } else {
-        UIHelper::showCenteredMessageBox(QMessageBox::Critical, "错误", "提取失败，请检查设备连接或权限。");
+void MenuWidget::onImgTimeout()
+{
+    if (!imgProcess || imgSerial.isEmpty()) return;
+    disconnect(imgProcess, nullptr, this, nullptr);
+    auto finish = [this] {
+        finishImgExtraction(QStringLiteral("设备命令长时间无响应，已停止本地 ADB 命令。提取结果可能不完整，请检查后重试，不要刷入未完成的镜像。"));
+    };
+    if (imgProcess->state() == QProcess::NotRunning) { finish(); return; }
+    connect(imgProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [finish](int, QProcess::ExitStatus) { finish(); });
+    imgProcess->kill();
+}
+
+void MenuWidget::onLsProcessFinished(int exitCode, QProcess::ExitStatus status)
+{
+    const QString output = QString::fromUtf8(imgProcess->readAllStandardOutput());
+    const QString error = QString::fromUtf8(imgProcess->readAllStandardError()).trimmed();
+    if (status != QProcess::NormalExit || exitCode != 0) {
+        finishImgExtraction(error.isEmpty() ? QStringLiteral("检索失败，请检查设备连接或权限。") : error);
+        return;
     }
+    const QStringList files = output.split('\n', Qt::SkipEmptyParts);
+    if (files.isEmpty()) {
+        finishImgExtraction(QStringLiteral("手机 /sdcard/Download 目录下没有 .img 文件。"));
+        return;
+    }
+    latestImgFile = files.first().trimmed();
+    if (!latestImgFile.startsWith(QStringLiteral("/sdcard/Download/")) ||
+        !latestImgFile.endsWith(QStringLiteral(".img")) ||
+        QFileInfo(latestImgFile).path() != QStringLiteral("/sdcard/Download")) {
+        finishImgExtraction(QStringLiteral("设备返回的镜像路径无效，已停止提取。"));
+        return;
+    }
+    QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
+#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
+    if (!imgDesktopForTest.isEmpty()) desktop = imgDesktopForTest;
+#endif
+    imgOutputPath = QDir(desktop).filePath(QStringLiteral("IMG"));
+    if (desktop.isEmpty() || !QDir().mkpath(imgOutputPath)) {
+        finishImgExtraction(QStringLiteral("无法创建桌面 IMG 目录。"));
+        return;
+    }
+    buttons[ExtractImg]->setToolTip("提取中...");
+    startImgCommand({"pull", latestImgFile, imgOutputPath}, false);
+}
+
+void MenuWidget::onPullProcessFinished(int exitCode, QProcess::ExitStatus status)
+{
+    const QString error = QString::fromUtf8(imgProcess->readAllStandardError()).trimmed();
+    const bool success = status == QProcess::NormalExit && exitCode == 0;
+    finishImgExtraction(success ? QString() : error.isEmpty()
+        ? QStringLiteral("提取失败，请检查设备连接或权限。未完成的镜像不可用于刷写。") : error);
+    if (success) QDesktopServices::openUrl(QUrl::fromLocalFile(imgOutputPath));
 }
 
 void MenuWidget::closeEvent(QCloseEvent *event)

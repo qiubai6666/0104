@@ -5,6 +5,7 @@
 #include <QVector>
 #include <QHash>
 #include <QProcess>
+#include <QTimer>
 
 class QPushButton;
 class QStackedWidget;
@@ -73,6 +74,9 @@ private:
     void updatePosition();
     void positionPanel();
     void extractImg();
+    void startImgCommand(const QStringList &arguments, bool listing);
+    void finishImgExtraction(const QString &error = QString());
+    void onImgTimeout();
     void cleanupAndExit();
     void openAuthorImage();
     void updateDeviceRow();
@@ -129,6 +133,12 @@ private:
     OpenListService *openListService;
 
     QProcess *imgProcess;
+    QString imgSerial;
+    QTimer imgWatchdog;
+    int imgTimeoutMs = 120000;
+#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
+    QString imgDesktopForTest;
+#endif
     QString latestImgFile;
     QString imgOutputPath;
 };
