@@ -518,7 +518,10 @@ void VisualFlashWindow::updateActions()
     bool allBound = hasSelection;
     for (const auto &item : items)
         if (item.imagePath.isEmpty()) allBound = false;
-    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+    const bool tableAdb = m_snapshot.mode.isEmpty() ? adb : m_snapshot.mode == QStringLiteral("ADB");
+    const QString reason = VisualFlash::writeBlockedReason(
+        items, m_protect->isChecked(),
+        tableAdb ? VisualFlash::Transport::Adb : VisualFlash::Transport::Fastboot);
 
     m_search->setEnabled(!busy);
     m_protect->setEnabled(!busy);
@@ -782,7 +785,10 @@ void VisualFlashWindow::writeSelected()
                                  QStringLiteral("请先勾选要写入的分区（表格第一列的复选框）。"));
         return;
     }
-    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+    const QString reason = VisualFlash::writeBlockedReason(
+        items, m_protect->isChecked(),
+        snapshot.mode == QStringLiteral("ADB") ? VisualFlash::Transport::Adb
+                                               : VisualFlash::Transport::Fastboot);
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法写入"), reason);
         return;
@@ -852,7 +858,10 @@ void VisualFlashWindow::eraseSelected()
     const auto snapshot = m_snapshot;
     const auto generation = m_snapshotGeneration;
     const auto items = selectedItems();
-    const QString reason = VisualFlash::writeBlockedReason(items, m_protect->isChecked());
+    const QString reason = VisualFlash::writeBlockedReason(
+        items, m_protect->isChecked(),
+        snapshot.mode == QStringLiteral("ADB") ? VisualFlash::Transport::Adb
+                                               : VisualFlash::Transport::Fastboot);
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法擦除"), reason);
         return;

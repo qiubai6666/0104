@@ -10,7 +10,6 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QProcess>
-#include <QRegularExpression>
 
 namespace {
 
@@ -28,16 +27,6 @@ QString actionName(VisualFlash::JobKind kind)
     case VisualFlash::JobKind::ReadTable:break;
     }
     return QStringLiteral("读取分区表");
-}
-
-bool hasStreamError(const QString &text)
-{
-    static const QRegularExpression pattern(
-        QStringLiteral("Permission denied|No space left|I/O error|Broken pipe|"
-                       "Read-only file system|No such file|Operation not permitted|"
-                       "cannot open|failed to write"),
-        QRegularExpression::CaseInsensitiveOption);
-    return pattern.match(text).hasMatch();
 }
 
 }  // namespace
@@ -211,6 +200,19 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
         if (error)
             *error = QStringLiteral("回读只能在开机 ADB 模式下进行；Fastboot 没有读取分区的命令。");
         return false;
+    }
+
+    if (request.kind == VisualFlash::JobKind::Flash ||
+        request.kind == VisualFlash::JobKind::Erase) {
+        const VisualFlash::Transport transport = mode == DeviceManager::ADB
+                                                     ? VisualFlash::Transport::Adb
+                                                     : VisualFlash::Transport::Fastboot;
+        const QString blocked = VisualFlash::writeBlockedReason(
+            request.items, request.protectPartitions, transport);
+        if (!blocked.isEmpty()) {
+            if (error) *error = blocked;
+            return false;
+        }
     }
 
     QVector<Job> jobs;
@@ -813,8 +815,9 @@ void VisualFlashService::handleTableResult(int code, bool normal)
 void VisualFlashService::handleItemResult(int code, bool normal)
 {
     const QString stderrText = QString::fromUtf8(m_stderr).trimmed();
+    const QString streamError = VisualFlash::streamErrorLine(stderrText);
     if (m_task == Task::Erase && !m_fastbootMode && m_eraseStage == EraseStage::Probe) {
-        if (normal && !m_failSeen) {
+        if (normal && !m_failSeen && streamError.isEmpty()) {
             completeItem(true, QStringLiteral("TRIM 擦除完成"));
             return;
         }
@@ -822,13 +825,16 @@ void VisualFlashService::handleItemResult(int code, bool normal)
             startEraseFill(m_current);
             return;
         }
-        completeItem(false, stderrText.isEmpty()
-                                ? QStringLiteral("该分区不支持 TRIM 擦除，且无法获取分区大小。")
-                                : stderrText);
+        completeItem(false, !streamError.isEmpty()
+                                ? QStringLiteral("设备端报告错误：%1").arg(streamError)
+                                : stderrText.isEmpty()
+                                      ? QStringLiteral("该分区不支持 TRIM 擦除，且无法获取分区大小。")
+                                      : stderrText);
         return;
     }
 
-    bool success = normal && !m_failSeen;
+    const bool writeTask = m_task == Task::Flash || m_task == Task::Erase;
+    bool success = normal && !m_failSeen && !(writeTask && !streamError.isEmpty());
     QString detail = m_resultDetail;
     if (m_task == Task::Readback) {
         if (success && m_currentBytes > 0 && m_transferBytes != m_currentBytes) {
@@ -859,14 +865,15 @@ void VisualFlashService::handleItemResult(int code, bool normal)
     }
 
     if (!success && detail.isEmpty()) {
-        if (hasStreamError(stderrText)) detail = stderrText;
+        if (!streamError.isEmpty())
+            detail = QStringLiteral("设备端报告错误：%1").arg(streamError);
         else if (!stderrText.isEmpty())
             detail = QStringLiteral("失败：%1").arg(stderrText.left(240));
         else
             detail = QStringLiteral("命令返回 %1，写入结果无法确认。").arg(code);
     }
     if (success && detail.isEmpty() && m_task == Task::Flash)
-        detail = QStringLiteral("写入完成");
+        detail = QStringLiteral("写入完成（未做写后校验）");
     completeItem(success, detail);
 }
 
@@ -944,9 +951,12 @@ QString VisualFlashService::summaryText(bool success) const
                            : m_task == Task::Erase   ? QStringLiteral("擦除")
                            : m_task == Task::Readback ? QStringLiteral("回读")
                                                       : QStringLiteral("读取");
-    return QStringLiteral("%1%2：%3。")
+    QString summary = QStringLiteral("%1%2：%3。")
         .arg(action, success ? QStringLiteral("完成") : QStringLiteral("结束"),
              parts.join(QStringLiteral("，")));
+    if (success && m_task == Task::Flash)
+        summary += QStringLiteral("未做写后校验，请以设备实际启动结果为准。");
+    return summary;
 }
 
 void VisualFlashService::updateProgress(double fraction)

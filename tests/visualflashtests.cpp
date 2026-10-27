@@ -19,9 +19,12 @@ private slots:
     void classifiesProtection();
     void validatesNamesAndPaths();
     void blocksWrites();
+    void blocksAdbUnsafeWrites();
+    void detectsStreamErrorLines();
     void detectsSparseMagic();
     void parsesFastbootTable();
     void parsesAdbTable();
+    void parsesAdbTableWithoutMounts();
     void rejectsIncompleteAdbOutput();
     void parsesFastbootProgressLines();
     void computesWeightedPercent();
@@ -83,31 +86,109 @@ void VisualFlashTests::validatesNamesAndPaths()
 void VisualFlashTests::blocksWrites()
 {
     QVector<VisualFlash::PartitionEntry> items;
-    QVERIFY(!VisualFlash::writeBlockedReason(items, true).isEmpty());
+    QVERIFY(!VisualFlash::writeBlockedReason(items, true,
+                                             VisualFlash::Transport::Fastboot)
+                 .isEmpty());
 
     VisualFlash::PartitionEntry boot;
     boot.name = QStringLiteral("boot_a");
     VisualFlash::applyProtection(&boot);
     items.append(boot);
-    QVERIFY(VisualFlash::writeBlockedReason(items, true).isEmpty());
+    QVERIFY(VisualFlash::writeBlockedReason(items, true,
+                                            VisualFlash::Transport::Fastboot)
+                .isEmpty());
 
     VisualFlash::PartitionEntry data;
     data.name = QStringLiteral("userdata");
     VisualFlash::applyProtection(&data);
     items.append(data);
-    const QString protectedReason = VisualFlash::writeBlockedReason(items, true);
+    const QString protectedReason =
+        VisualFlash::writeBlockedReason(items, true, VisualFlash::Transport::Fastboot);
     QVERIFY(protectedReason.contains(QStringLiteral("userdata")));
     QVERIFY(protectedReason.contains(QStringLiteral("保护分区")));
-    QVERIFY(VisualFlash::writeBlockedReason(items, false).isEmpty());
+    QVERIFY(VisualFlash::writeBlockedReason(items, false,
+                                            VisualFlash::Transport::Fastboot)
+                .isEmpty());
 
     QVector<VisualFlash::PartitionEntry> hardOnly;
     VisualFlash::PartitionEntry frp;
     frp.name = QStringLiteral("frp");
     VisualFlash::applyProtection(&frp);
     hardOnly.append(frp);
-    const QString hardReason = VisualFlash::writeBlockedReason(hardOnly, false);
+    const QString hardReason =
+        VisualFlash::writeBlockedReason(hardOnly, false, VisualFlash::Transport::Fastboot);
     QVERIFY(hardReason.contains(QStringLiteral("frp")));
     QVERIFY(hardReason.contains(QStringLiteral("仅支持回读")));
+}
+
+void VisualFlashTests::blocksAdbUnsafeWrites()
+{
+    VisualFlash::PartitionEntry super;
+    super.name = QStringLiteral("super");
+    super.blockPath = QStringLiteral("/dev/block/by-name/super");
+    VisualFlash::applyProtection(&super);
+    const QVector<VisualFlash::PartitionEntry> superItems{super};
+    QVERIFY(VisualFlash::writeBlockedReason(superItems, false,
+                                            VisualFlash::Transport::Fastboot)
+                .isEmpty());
+    const QString superReason =
+        VisualFlash::writeBlockedReason(superItems, false, VisualFlash::Transport::Adb);
+    QVERIFY(superReason.contains(QStringLiteral("super")));
+    QVERIFY(superReason.contains(QStringLiteral("Fastboot")));
+
+    VisualFlash::PartitionEntry boot;
+    boot.name = QStringLiteral("boot_a");
+    boot.mounted = true;
+    VisualFlash::applyProtection(&boot);
+    const QVector<VisualFlash::PartitionEntry> bootItems{boot};
+    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true,
+                                            VisualFlash::Transport::Fastboot)
+                .isEmpty());
+    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true, VisualFlash::Transport::Adb)
+                .contains(QStringLiteral("挂载")));
+
+    VisualFlash::PartitionEntry data;
+    data.name = QStringLiteral("userdata");
+    data.mounted = true;
+    VisualFlash::applyProtection(&data);
+    const QString mountedReason = VisualFlash::writeBlockedReason(
+        QVector<VisualFlash::PartitionEntry>{data}, true, VisualFlash::Transport::Adb);
+    QVERIFY(mountedReason.contains(QStringLiteral("挂载")));
+    QVERIFY(!mountedReason.contains(QStringLiteral("属于保护分区")));
+}
+
+void VisualFlashTests::detectsStreamErrorLines()
+{
+    QVERIFY(VisualFlash::streamErrorLine(QString()).isEmpty());
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("dd: error writing '/dev/block/by-name/boot_a': "
+                               "Input/output error"))
+                .contains(QStringLiteral("Input/output error")));
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("dd: writing '/dev/block/by-name/boot_a': I/O error"))
+                .contains(QStringLiteral("I/O error")));
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("dd: writing '/dev/block/by-name/boot_a': "
+                               "No space left on device"))
+                .contains(QStringLiteral("No space left")));
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("FAILED (remote: 'Partition not found')"))
+                .contains(QStringLiteral("FAILED")));
+    QCOMPARE(VisualFlash::streamErrorLine(
+                 QStringLiteral("first line\nNo such file\nPermission denied")),
+             QStringLiteral("No such file"));
+
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("2+0 records in\n2+0 records out\n"
+                               "16 bytes (16 B) copied, 0.001 s, 16 kB/s"))
+                .isEmpty());
+    QVERIFY(VisualFlash::streamErrorLine(
+                QStringLiteral("OKAY\nSending 'boot' (16 KB)\nWriting 'boot'\n"
+                               "Erasing 'boot'"))
+                .isEmpty());
+    QVERIFY(VisualFlash::streamErrorLine(QStringLiteral("adb: warning: something"))
+                .isEmpty());
+    QVERIFY(VisualFlash::streamErrorLine(QStringLiteral("0 errors")).isEmpty());
 }
 
 void VisualFlashTests::detectsSparseMagic()
@@ -204,6 +285,7 @@ void VisualFlashTests::parsesAdbTable()
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 super -> /dev/block/sde20\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 system_a -> /dev/block/dm-0\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 persist -> /dev/block/sda3\n"
+        "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 userdata -> /dev/block/sda4\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 slot_metadata -> /dev/block/sde3\n"
         "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 sda -> /dev/block/sda\n"
         "__QF_PROC__\n"
@@ -213,18 +295,27 @@ void VisualFlashTests::parsesAdbTable()
         " 259       12     524288 sde12\n"
         " 259       20   20971520 sde20\n"
         " 253        0   10485760 dm-0\n"
-        "   8        3      32768 sda3\n");
+        "   8        3      32768 sda3\n"
+        "   8        4    8388608 sda4\n"
+        "__QF_MOUNTS__\n"
+        "/dev/block/dm-0 /system ext4 rw,seclabel,relatime 0 0\n"
+        "/dev/block/sda3 /mnt/vendor/persist ext4 rw,seclabel,relatime 0 0\n"
+        "/dev/block/dm-4 /data f2fs rw,seclabel,relatime 0 0\n"
+        "tmpfs /mnt/vendor tmpfs rw 0 0\n");
 
     VisualFlash::TableSnapshot table;
     QString error;
     QVERIFY2(VisualFlash::parseAdbTable(output, &table, &error), qPrintable(error));
     QCOMPARE(table.mode, QStringLiteral("ADB"));
     QCOMPARE(table.product, QStringLiteral("marble"));
-    QCOMPARE(table.partitions.size(), 4);
+    QCOMPARE(table.partitions.size(), 5);
     QVERIFY(table.unlockKnown);
     QVERIFY(table.unlocked);
     // slot_metadata 与整盘节点 sda 被过滤，但仍会留下提示。
     QVERIFY(table.warnings.filter(QStringLiteral("已忽略")).size() == 1);
+    QVERIFY(table.warnings.join(QStringLiteral("\n")).contains(QStringLiteral("挂载")));
+    QVERIFY(VisualFlash::adbTableScript().contains(QStringLiteral("__QF_MOUNTS__")));
+    QVERIFY(VisualFlash::adbTableScript().contains(QStringLiteral("/proc/mounts")));
 
     for (const auto &entry : table.partitions) {
         if (entry.name == QStringLiteral("boot_a")) {
@@ -232,13 +323,48 @@ void VisualFlashTests::parsesAdbTable()
             QCOMPARE(entry.blockPath, QStringLiteral("/dev/block/by-name/boot_a"));
             QCOMPARE(entry.slot, QStringLiteral("a"));
             QVERIFY(!entry.logical);
+            QVERIFY(!entry.mounted);
         } else if (entry.name == QStringLiteral("system_a")) {
             QVERIFY(entry.logical);
             QCOMPARE(entry.bytes, qint64(10485760) * 1024);
+            QVERIFY(entry.mounted);
         } else if (entry.name == QStringLiteral("persist")) {
             QVERIFY(entry.softProtected);
+            QVERIFY(entry.mounted);
+        } else if (entry.name == QStringLiteral("userdata")) {
+            QVERIFY(entry.softProtected);
+            QCOMPARE(entry.bytes, qint64(8388608) * 1024);
+            // /data 常来自 dm-4，只能靠挂载点映射到 userdata。
+            QVERIFY(entry.mounted);
+        } else if (entry.name == QStringLiteral("super")) {
+            QVERIFY(!entry.mounted);
         }
     }
+}
+
+void VisualFlashTests::parsesAdbTableWithoutMounts()
+{
+    const QString output = QStringLiteral(
+        "__QF_SLOT__\n"
+        "a\n"
+        "__QF_PRODUCT__\n"
+        "marble\n"
+        "__QF_LOCKED__\n"
+        "0\n"
+        "__QF_LS__\n"
+        "__QF_ROOT=/dev/block/by-name\n"
+        "lrwxrwxrwx 1 root root 16 1970-01-01 00:00 boot_a -> /dev/block/sde12\n"
+        "__QF_PROC__\n"
+        "major minor  #blocks  name\n"
+        "\n"
+        " 259       12     524288 sde12\n");
+
+    VisualFlash::TableSnapshot table;
+    QString error;
+    QVERIFY2(VisualFlash::parseAdbTable(output, &table, &error), qPrintable(error));
+    QVERIFY(!table.partitions.isEmpty());
+    for (const auto &entry : table.partitions) QVERIFY(!entry.mounted);
+    QVERIFY(table.warnings.join(QStringLiteral("\n")).contains(QStringLiteral("无法确认")));
 }
 
 void VisualFlashTests::rejectsIncompleteAdbOutput()

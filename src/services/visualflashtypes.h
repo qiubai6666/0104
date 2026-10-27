@@ -14,6 +14,9 @@ enum class JobKind { ReadTable, Flash, Erase, Readback };
 
 enum class RowStatus { Idle, Queued, Running, Ok, Failed, Skipped };
 
+// Fastboot 同时覆盖 FastbootD；ADB 指开机系统下的 exec-in/exec-out。
+enum class Transport { Adb, Fastboot };
+
 struct PartitionEntry {
   QString name;                 // boot_a
   qint64 bytes = 0;             // 0 表示大小未知
@@ -24,6 +27,7 @@ struct PartitionEntry {
   QString note;                 // 最近一次状态补充说明
   bool selected = false;
   bool logical = false;
+  bool mounted = false;         // ADB 读表时 /proc/mounts 显示已挂载
   bool hardBlocked = false;     // 永久禁止写/擦
   bool softProtected = false;   // 关闭「保护分区」后可写/擦
   RowStatus status = RowStatus::Idle;
@@ -64,7 +68,11 @@ void applyProtection(PartitionEntry *entry);
 
 // 返回空串表示可以写入/擦除；否则给出面向用户的拒绝原因。
 // 回读不经过此判断，受保护分区仍然可以被读取。
-QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions);
+QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions,
+                           Transport transport);
+
+// 设备端输出中第一条明确的错误行；空串表示未发现错误。
+QString streamErrorLine(const QString &text);
 
 // Android sparse 镜像不能在 ADB 模式下直接 dd，判定同时看魔数与扩展名。
 bool isSparseImage(const QString &path);

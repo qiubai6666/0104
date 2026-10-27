@@ -18,6 +18,8 @@
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
+#include <fcntl.h>
+#include <io.h>
 #include "devicecheckwindow.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
@@ -250,6 +252,10 @@ private slots:
     void xiaomiMenuAndSingleWindow();
     void visualFlashMenuAndSingleWindow();
     void visualFlashReadbackRunsAndFinishes();
+    void visualFlashAdbWriteSucceeds();
+    void visualFlashAdbWriteFailsOnStderr();
+    void visualFlashRejectsUnsafeAdbWrite_data();
+    void visualFlashRejectsUnsafeAdbWrite();
     void visualFlashRejectsChangedTarget();
     void visualFlashModalRejectsChangedTable();
     void visualFlashReadbackKeepsExistingFile_data();
@@ -997,6 +1003,15 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
 
+    bool systemMounted = false;
+    bool bootMounted = true;
+    for (const auto &entry : first->m_model->entries()) {
+        if (entry.name == QStringLiteral("system")) systemMounted = entry.mounted;
+        if (entry.name == QStringLiteral("boot_a")) bootMounted = entry.mounted;
+    }
+    QVERIFY(systemMounted);
+    QVERIFY(!bootMounted);
+
     // slot_metadata 与整盘节点 sda 在解析阶段被忽略，逻辑分区 system 保留。
     QVERIFY(!first->findChild<QCheckBox *>(QStringLiteral("VisualFlashPhysicalOnlyCheckBox")));
 
@@ -1060,6 +1075,141 @@ void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
     // dd 的 "records in/out ... copied" 统计必须被丢弃，文件保持 16 字节。
     QCOMPARE(image.size(), qint64(16));
     QCOMPARE(image.readAll(), QByteArray("VISUALFLASH0001!"));
+}
+
+void DeviceOperationTests::visualFlashAdbWriteSucceeds()
+{
+    QTemporaryDir imageDir;
+    QVERIFY(imageDir.isValid());
+    const QString imagePath = imageDir.filePath(QStringLiteral("boot.img"));
+    QVERIFY(putFile(imagePath, QByteArrayLiteral("VISUALFLASH0001!")));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QVERIFY(putFile(fixturePath + "/exec-in-behavior.txt", "ok"));
+    DeviceManager *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("boot_a");
+    entry.bytes = 16;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/boot_a");
+    entry.imagePath = imagePath;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Flash;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() == 1, 10000);
+    QVERIFY(finished.first().value(0).toBool());
+    QCOMPARE(items.count(), 1);
+    QVERIFY(items.first().value(1).toBool());
+    QVERIFY(items.first().value(2).toString().contains(QStringLiteral("未做写后校验")));
+    QVERIFY(finished.first().value(1).toString().contains(QStringLiteral("未做写后校验")));
+    QCOMPARE(readFile(fixturePath + "/exec-in-bytes.txt").toLongLong(), qint64(16));
+    QVERIFY(audit().contains(QStringLiteral("\"exec-in\"")));
+    QVERIFY(audit().contains(QStringLiteral("dd of=/dev/block/by-name/boot_a")));
+}
+
+void DeviceOperationTests::visualFlashAdbWriteFailsOnStderr()
+{
+    QTemporaryDir imageDir;
+    QVERIFY(imageDir.isValid());
+    const QString imagePath = imageDir.filePath(QStringLiteral("boot.img"));
+    QVERIFY(putFile(imagePath, QByteArrayLiteral("VISUALFLASH0001!")));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QVERIFY(putFile(fixturePath + "/exec-in-behavior.txt", "io-error"));
+    DeviceManager *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("boot_a");
+    entry.bytes = 16;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/boot_a");
+    entry.imagePath = imagePath;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Flash;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() == 1, 10000);
+    QVERIFY(!finished.first().value(0).toBool());
+    QCOMPARE(items.count(), 1);
+    QVERIFY(!items.first().value(1).toBool());
+    QVERIFY(items.first().value(2).toString().contains(QStringLiteral("Input/output error")));
+    // 假 dd 已收完全部字节，失败只能来自 stderr 判定。
+    QCOMPARE(readFile(fixturePath + "/exec-in-bytes.txt").toLongLong(), qint64(16));
+}
+
+void DeviceOperationTests::visualFlashRejectsUnsafeAdbWrite_data()
+{
+    QTest::addColumn<QString>("name");
+    QTest::addColumn<bool>("mounted");
+    QTest::addColumn<bool>("protect");
+    QTest::addColumn<QString>("expected");
+    QTest::newRow("mounted-boot") << QStringLiteral("boot_a") << true << false
+                                  << QStringLiteral("挂载");
+    QTest::newRow("mounted-userdata") << QStringLiteral("userdata") << true << true
+                                      << QStringLiteral("挂载");
+    QTest::newRow("super") << QStringLiteral("super") << false << false
+                           << QStringLiteral("super");
+}
+
+void DeviceOperationTests::visualFlashRejectsUnsafeAdbWrite()
+{
+    QFETCH(QString, name);
+    QFETCH(bool, mounted);
+    QFETCH(bool, protect);
+    QFETCH(QString, expected);
+
+    QTemporaryDir imageDir;
+    QVERIFY(imageDir.isValid());
+    const QString imagePath = imageDir.filePath(QStringLiteral("boot.img"));
+    QVERIFY(putFile(imagePath, QByteArrayLiteral("VISUALFLASH0001!")));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    DeviceManager *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+
+    VisualFlashService service;
+    VisualFlash::PartitionEntry entry;
+    entry.name = name;
+    entry.bytes = 16;
+    entry.mounted = mounted;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/") + name;
+    entry.imagePath = imagePath;
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Flash;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+    request.protectPartitions = protect;
+
+    QString error;
+    QVERIFY(!service.start(request, &error));
+    QVERIFY2(error.contains(expected), qPrintable(error));
+    QVERIFY(!service.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
 }
 
 void DeviceOperationTests::instanceLockExcludesOtherProcess()
@@ -2435,6 +2585,28 @@ int helperMain(QCoreApplication &application)
         std::puts("16 bytes (16 B) copied, 0.001 s, 16 kB/s");
         return 0;
     }
+    if (base == "adb" && args.value(0) == "exec-in") {
+        // 写入替身：先 drain stdin 到 EOF，模拟 dd 吃完全部数据后才结束。
+        _setmode(_fileno(stdin), _O_BINARY);
+        qint64 received = 0;
+        char buffer[64 * 1024];
+        for (;;) {
+            const int count = _read(0, buffer, int(sizeof(buffer)));
+            if (count <= 0) break;
+            received += count;
+        }
+        if (!putFile(directory + "/exec-in-bytes.txt", QByteArray::number(received))) return 99;
+        if (readFile(directory + "/exec-in-behavior.txt") == "io-error") {
+            // 退出码仍为 0：服务必须靠 stderr 判失败。
+            std::fprintf(stderr,
+                         "dd: error writing '/dev/block/by-name/boot_a': Input/output error\n");
+            return 0;
+        }
+        std::fputs("1+0 records in\n1+0 records out\n"
+                   "16 bytes (16 B) copied, 0.001 s, 16 kB/s\n",
+                   stderr);
+        return 0;
+    }
     if (args.value(0) == "shell") {
         const QString shellCommand = args.join(QLatin1Char(' '));
         if (readFile(directory + "/shell-behavior.txt") == "hang") return application.exec();
@@ -2467,6 +2639,8 @@ int helperMain(QCoreApplication &application)
             std::puts(" 259        1     1024 sde1");
             std::puts(" 259        2     2048 sde2");
             std::puts(" 253        0     4096 dm-0");
+            std::puts("__QF_MOUNTS__");
+            std::puts("/dev/block/dm-0 /system ext4 rw,seclabel,relatime 0 0");
         } else {
             std::puts("Success");
         }

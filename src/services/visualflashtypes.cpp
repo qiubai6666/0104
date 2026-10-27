@@ -109,14 +109,20 @@ QVector<PartitionEntry> backupItems(const QVector<PartitionEntry> &visible,
   return result;
 }
 
-QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions) {
+QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions,
+                           Transport transport) {
   if (items.isEmpty()) return QStringLiteral("请先勾选要操作的分区。");
-  QStringList hard, soft, invalid;
+  QStringList hard, soft, invalid, adbSuper, adbMounted;
   for (const PartitionEntry &item : items) {
+    const bool adb = transport == Transport::Adb;
     if (!validPartitionName(item.name))
       invalid.append(item.name.isEmpty() ? QStringLiteral("(空名称)") : item.name);
     else if (item.hardBlocked || hardBlockedPartition(item.name))
       hard.append(item.name);
+    else if (adb && Ouga::baseName(item.name) == QStringLiteral("super"))
+      adbSuper.append(item.name);
+    else if (adb && item.mounted)
+      adbMounted.append(item.name);
     else if (protectPartitions && (item.softProtected || softProtectedPartition(item.name)))
       soft.append(item.name);
   }
@@ -125,9 +131,37 @@ QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPar
   if (!hard.isEmpty())
     return QStringLiteral("%1 仅支持回读，不能写入或擦除。")
         .arg(hard.join(QStringLiteral("、")));
+  if (!adbSuper.isEmpty())
+    return QStringLiteral("%1 在开机 ADB 模式下由动态分区占用，写入或擦除不会生效；"
+                          "请改用 Fastboot/FastbootD。")
+        .arg(adbSuper.join(QStringLiteral("、")));
+  if (!adbMounted.isEmpty())
+    return QStringLiteral("%1 当前正在挂载使用，ADB 模式下写入或擦除会被文件系统缓存覆盖；"
+                          "请改用 Fastboot/FastbootD（关闭「保护分区」也不能绕过）。")
+        .arg(adbMounted.join(QStringLiteral("、")));
   if (!soft.isEmpty())
     return QStringLiteral("%1 属于保护分区，请先关闭「保护分区」并确认风险。")
         .arg(soft.join(QStringLiteral("、")));
+  return QString();
+}
+
+QString streamErrorLine(const QString &text) {
+  static const QRegularExpression pattern(
+      QStringLiteral("Input/output error|I/O error|Permission denied|"
+                     "Operation not permitted|No space left|Read-only file system|"
+                     "Broken pipe|Transport endpoint is not connected|"
+                     "Device or resource busy|No such file|No such device|"
+                     "cannot open|can't open|failed to open|failed to write|"
+                     "failed to read|error writing|write error|read error|"
+                     "not a block device|Invalid argument|FAILED|FAILURE"),
+      QRegularExpression::CaseInsensitiveOption);
+  static const QRegularExpression newline(QStringLiteral("[\\r\\n]+"));
+  const QStringList lines = text.split(newline, Qt::SkipEmptyParts);
+  for (const QString &line : lines) {
+    const QString trimmed = line.trimmed();
+    if (!trimmed.isEmpty() && pattern.match(trimmed).hasMatch())
+      return trimmed.left(240);
+  }
   return QString();
 }
 
