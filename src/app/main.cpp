@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QLockFile>
 #include <QStandardPaths>
+#include <QStringList>
 #include "menuwidget.h"
 #include "deviceoperationlease.h"
 #include "passworddialog.h"
@@ -55,8 +56,18 @@ int main(int argc, char *argv[])
     }
 
     // 提取嵌入的资源文件
-    if (!ResourceExtractor::extractResources()) {
-        QMessageBox::critical(nullptr, "启动失败", "资源提取失败，已停止启动，避免使用不完整的工具。");
+    QStringList failedResources;
+    if (!ResourceExtractor::extractResources(&failedResources)) {
+        QString message = QStringLiteral("资源提取失败，已停止启动，避免使用不完整的工具。");
+        if (!failedResources.isEmpty()) {
+            message += QStringLiteral("\n\n未能写入: ") + failedResources.join(QStringLiteral(", "));
+            message += QStringLiteral("\n\n请结束占用上述文件的后台进程后重试（通常无需重启电脑）。"
+                                      "\n若为上次运行留下的 ADB 服务，可执行：\n\"%1\" kill-server")
+                           .arg(QDir::toNativeSeparators(ResourceExtractor::getAdbPath()));
+        } else {
+            message += QStringLiteral("\n\n请检查磁盘空间、目录权限或安全软件拦截后重试。");
+        }
+        QMessageBox::critical(nullptr, "启动失败", message);
         return -1;
     }
 

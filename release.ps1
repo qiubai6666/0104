@@ -137,7 +137,8 @@ try {
         $builds[$variant] = [pscustomobject]@{ Main=$main; Deployment=$deploy; Smoke=$smoke; Protection=$protection }
     }
     # Existing regressions use inert tools/fixtures or loopback servers, never real devices or external services.
-    foreach ($spec in @(@('processmanagertests','ProcessManagerTests'),@('deviceoperationtests','DeviceOperationTests'),
+    foreach ($spec in @(@('processmanagertests','ProcessManagerTests'),@('resourceextractortests','ResourceExtractorTests'),
+                        @('deviceoperationtests','DeviceOperationTests'),
                         @('ougadependencytests','OugaDependencyTests'),@('ougatests','OugaTests'),@('ouganetworktests','OugaNetworkTests'),@('xiaomitests','XiaomiTests'))) {
         Write-Host "Running regression: $($spec[1])"
         $build = Join-Path $stage ('regression\'+$spec[0])

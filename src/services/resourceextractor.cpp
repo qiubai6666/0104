@@ -1,5 +1,6 @@
 #include "resourceextractor.h"
 #include "version.h"
+#include <QCryptographicHash>
 #include <QFile>
 #include <QDir>
 #include <QStandardPaths>
@@ -17,13 +18,13 @@ bool ResourceExtractor::extractFile(const QString &resourcePath, const QString &
 {
     QFile resourceFile(resourcePath);
     if (!resourceFile.open(QIODevice::ReadOnly)) {
-        qDebug() << "无法打开资源文件:" << resourcePath;
+        qWarning() << "无法打开资源文件:" << resourcePath << resourceFile.errorString();
         return false;
     }
 
     QFile outputFile(outputPath);
     if (!outputFile.open(QIODevice::WriteOnly)) {
-        qDebug() << "无法创建输出文件:" << outputPath;
+        qWarning() << "无法创建输出文件:" << outputPath << outputFile.errorString();
         resourceFile.close();
         return false;
     }
@@ -31,22 +32,55 @@ bool ResourceExtractor::extractFile(const QString &resourcePath, const QString &
     const QByteArray data = resourceFile.readAll();
     const bool success = resourceFile.error() == QFileDevice::NoError &&
                          outputFile.write(data) == data.size() && outputFile.flush();
+    if (!success) {
+        qWarning() << "写入资源失败:" << outputPath << outputFile.errorString();
+    }
     outputFile.close();
     resourceFile.close();
 
     return success;
 }
 
-bool ResourceExtractor::extractResources()
+bool ResourceExtractor::isIdenticalToResource(const QString &resourcePath, const QString &outputPath)
 {
-    return extractResources(getResourcePath(), getNeilImagePath());
+    QFile resourceFile(resourcePath);
+    if (!resourceFile.open(QIODevice::ReadOnly)) {
+        return false;
+    }
+    const QByteArray data = resourceFile.readAll();
+    if (resourceFile.error() != QFileDevice::NoError) {
+        qWarning() << "无法读取资源文件:" << resourcePath << resourceFile.errorString();
+        return false;
+    }
+
+    QFile outputFile(outputPath);
+    if (!outputFile.open(QIODevice::ReadOnly) || outputFile.size() != data.size()) {
+        return false;
+    }
+
+    QCryptographicHash hash(QCryptographicHash::Sha256);
+    if (!hash.addData(&outputFile) || outputFile.error() != QFileDevice::NoError) {
+        return false;
+    }
+    return hash.result() == QCryptographicHash::hash(data, QCryptographicHash::Sha256);
 }
 
-bool ResourceExtractor::extractResources(const QString &targetPath, const QString &neilImagePath)
+bool ResourceExtractor::extractResources(QStringList *failedFiles)
 {
+    return extractResources(getResourcePath(), getNeilImagePath(), failedFiles);
+}
+
+bool ResourceExtractor::extractResources(const QString &targetPath, const QString &neilImagePath,
+                                         QStringList *failedFiles)
+{
+    if (failedFiles) {
+        failedFiles->clear();
+    }
+    QStringList failures;
+
     QDir targetDir(targetPath);
 
-    // 如果目录已存在，先删除
+    // 如果目录已存在，先删除；被运行中工具占用的文件会保留，后续按内容一致性复用。
     if (targetDir.exists()) {
         qDebug() << "资源目录已存在，删除旧目录:" << targetPath;
         if (!targetDir.removeRecursively()) {
@@ -57,7 +91,7 @@ bool ResourceExtractor::extractResources(const QString &targetPath, const QStrin
     // 创建目录
     QDir dir;
     if (!dir.mkpath(targetPath)) {
-        qDebug() << "无法创建目录:" << targetPath;
+        qWarning() << "无法创建目录:" << targetPath;
         return false;
     }
 
@@ -76,27 +110,36 @@ bool ResourceExtractor::extractResources(const QString &targetPath, const QStrin
         if (fileInfo.isFile()) {
             totalCount++;
             QString fileName = fileInfo.fileName();
+            const QString relativeName = resourceRoot.relativeFilePath(resourcePath);
             QString outputPath;
 
             // Neil.jpg 单独提取到 AppData/Local 目录
             if (fileName == "Neil.jpg") {
                 outputPath = neilImagePath;
             } else {
-                outputPath = targetDir.filePath(resourceRoot.relativeFilePath(resourcePath));
+                outputPath = targetDir.filePath(relativeName);
             }
 
             // 保留 bin/ 中解压及 Super 工具布局；设备工具在根目录共用一套。
-            if (dir.mkpath(QFileInfo(outputPath).absolutePath()) &&
-                extractFile(resourcePath, outputPath)) {
+            if (QFile::exists(outputPath) && isIdenticalToResource(resourcePath, outputPath)) {
+                // 运行中的工具会锁定自身文件；内容一致时直接复用，避免整体启动失败。
                 successCount++;
-                qDebug() << "提取成功:" << fileName;
+                qDebug() << "资源已存在且一致，跳过写入:" << relativeName;
+            } else if (dir.mkpath(QFileInfo(outputPath).absolutePath()) &&
+                       extractFile(resourcePath, outputPath)) {
+                successCount++;
+                qDebug() << "提取成功:" << relativeName;
             } else {
-                qDebug() << "提取失败:" << fileName;
+                failures.append(relativeName);
+                qDebug() << "提取失败:" << relativeName;
             }
         }
     }
 
     qDebug() << "资源提取完成:" << successCount << "/" << totalCount;
+    if (failedFiles) {
+        *failedFiles = failures;
+    }
     return totalCount > 0 && successCount == totalCount;
 }
 

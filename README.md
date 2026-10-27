@@ -104,8 +104,8 @@ QApplication
   → IntegrityChecker::verifyIntegrity()
       检测到调试器，或关键嵌入资源缺失/为空：报错退出
   → ResourceExtractor::extractResources()
-      重建用户数据目录中的 qiubai 文件夹并提取工具
-      任一资源提取失败：提示并退出
+      尽力删除并重建用户数据目录中的 qiubai 文件夹；内容一致且被占用的文件直接复用
+      仍有资源无法写入：列出文件名并退出（内容不同且被占用时需要先结束占用进程）
   → 注册 aboutToQuit 受管进程清理
   → PasswordDialog
       取消 / 验证未通过：退出
@@ -120,7 +120,7 @@ QApplication
   → QApplication::quit()
 ```
 
-**进程清理也接入 `aboutToQuit`**，覆盖正常退出方式；运行时目录删除仍属于主菜单“退出”按钮的流程。不再读取 `PID.txt`、按名称扫描进程或无条件停止共享 ADB Server。外部工具和 CMD 直接由本程序持有，不自动接管它们派生的进程；其他软件的同名实例不受影响。共享服务仍占用工具文件时，目录删除可能失败，程序不会为了删除目录而强杀共享服务。
+**进程清理也接入 `aboutToQuit`**，覆盖正常退出方式；运行时目录删除仍属于主菜单“退出”按钮的流程。不再读取 `PID.txt`、按名称扫描进程或无条件停止共享 ADB Server。外部工具和 CMD 直接由本程序持有，不自动接管它们派生的进程；其他软件的同名实例不受影响。共享服务仍占用工具文件时，目录删除可能失败，程序不会为了删除目录而强杀共享服务。下次启动时，被该服务占用且内容与内嵌资源一致的文件会直接复用，不再因无法覆盖而拒绝启动；只有内容不同且无法写入的文件才会被列出并阻止启动。
 
 ### 各部分的调用关系
 
@@ -214,12 +214,12 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | 位置 | 内容与生命周期 |
 | --- | --- |
 | 仓库 `qiubai/` | 编译输入：工具、依赖 DLL、脚本及图片；不要和运行时目录混淆 |
-| `%LOCALAPPDATA%/qiubai` | 每次启动重建并提取资源；也存放 `download_config.txt` 及各配置项下载物：`config-tools/<编号>/` 保存下载文件，`config-tools/<编号>/app/` 保存解压结果；点击“退出”尝试删除 |
+| `%LOCALAPPDATA%/qiubai` | 每次启动尽力删除并重建；被上一轮 ADB Server 占用且内容一致的文件直接复用。也存放 `download_config.txt` 及各配置项下载物：`config-tools/<编号>/` 保存下载文件，`config-tools/<编号>/app/` 保存解压结果；点击“退出”尝试删除 |
 | `%LOCALAPPDATA%/Neil.jpg` | 单独提取的作者图片，与运行时 qiubai 目录同级；退出清理不删除它 |
 | 系统桌面下的 `IMG/` | IMG 拉取和 Payload 提取输出；程序退出时保留 |
 | `OrangeToolsApp/` | 发布包，包含主 exe、Qt DLL、运行库、插件和 `qt.conf` |
 
-数据路径由 `QStandardPaths` 获取。工具资源**不是跨启动缓存**：当前实现每次启动都会尝试删除旧的运行时 qiubai 目录。
+数据路径由 `QStandardPaths` 获取。工具资源**不是跨启动缓存**：当前实现每次启动都会尝试删除旧的运行时 qiubai 目录；被占用且内容一致的文件会保留复用，避免共享 ADB Server 导致启动失败。
 
 ### 欧加线刷
 
@@ -534,6 +534,27 @@ try {
 
 测试副本与日志仅存在该构建目录，不属于发布文件。相同构建可重复运行；测试程序重新编译后请另用新目录，避免使用旧的 helper 副本。
 
+### 资源提取占用测试
+
+`tests/resourceextractortests.cpp` 只解包到测试自己的临时目录，不触碰 `%LOCALAPPDATA%`，不启动主程序、不连接设备。测试用拒绝写入/删除共享的只读句柄模拟运行中的 `adb.exe`，验证：内容一致且被占用的文件会被复用、缺失或不同的文件会被重写、半删除目录可以自愈、内容不同且被占用的文件会进入失败列表（`source.properties`、`Neil.jpg`）。运行前把 `TEMP`/`TMP` 指向项目 `TEMP/<task-id>`，否则 `initTestCase` 会拒绝执行。
+
+```powershell
+$resourceTestBuild = '.\build\resource-extractor-tests'
+if (Test-Path -LiteralPath $resourceTestBuild) { throw '请选择新的独立测试构建目录' }
+New-Item -ItemType Directory -Path $resourceTestBuild | Out-Null
+Push-Location $resourceTestBuild
+try {
+    & "$qtBin\qmake.exe" '..\..\tests\resourceextractortests.pro' 'CONFIG+=release' 'CONFIG-=debug'
+    if ($LASTEXITCODE -ne 0) { throw 'Resource test qmake failed' }
+    & "$compilerBin\mingw32-make.exe" -j2
+    if ($LASTEXITCODE -ne 0) { throw 'Resource test build failed' }
+    & '.\release\ResourceExtractorTests.exe' -o 'results.txt,txt'
+    $testExitCode = $LASTEXITCODE
+    Get-Content -LiteralPath 'results.txt'
+    if ($testExitCode -ne 0) { throw 'Resource extraction tests failed' }
+} finally { Pop-Location }
+```
+
 ### 发布目录加载检查
 
 `tests/deploymentsmoke.cpp` 创建隐藏的 Widgets 界面并抓取绘制结果，读取 PNG，检查 Windows 平台插件及 Schannel TLS 1.2 能力。不启动主程序、不解包资源、不显示窗口、不联网、不操作设备。
@@ -611,7 +632,7 @@ try {
 - 主启动流程没有独立的 ADB Server 预启动步骤。大部分命令是异步的，但配置窗口初次等待配置使用嵌套事件循环，部分进程清理使用短暂 `waitForFinished()`，不能称为“所有操作都完全非阻塞”。
 - 当前命令没有统一用 `-s` 选择设备，建议一次只连接一台设备。
 - 连接判断依赖共享缓存；部分流程只监听 `finished`，外部工具启动失败时的 `errorOccurred` 处理并不完整。
-- 资源提取的返回值表示“至少一个文件成功”，不是“所有文件都成功”；后续工具可用性需要实际检查。
+- 资源提取只有在每个内嵌文件都已存在且内容一致、或写入成功时才返回成功；被占用的工具需要内容一致才能复用，工具版本更新时仍可能要求先结束旧 ADB Server。
 - 调试器会被启动检查拒绝。此次整理保留该行为；如果要进行调试，请先明确如何调整检查策略。
 
 ## 8. 本次可读性整理
