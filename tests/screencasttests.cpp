@@ -6,12 +6,14 @@
 #include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
+#include <QGuiApplication>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QMimeData>
 #include <QPointer>
 #include <QPushButton>
+#include <QScreen>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -1378,6 +1380,21 @@ private slots:
         QVERIFY(qAbs(compare->width() - ndm->width()) <= 1);
         QVERIFY2(page.layout()->minimumSize().height() <= page.height(),
                  "config page layout overflows");
+    }
+    void mirrorCompareDialogOpensCentered() {
+        MirrorCompareDialog dialog;
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        QCoreApplication::processEvents();
+        QScreen *screen = dialog.screen() ? dialog.screen() : QGuiApplication::primaryScreen();
+        QVERIFY(screen);
+        const QPoint center = dialog.geometry().center();
+        const QPoint target = screen->availableGeometry().center();
+        QVERIFY2(qAbs(center.x() - target.x()) <= 2,
+                 qPrintable(QString("x %1 vs %2").arg(center.x()).arg(target.x())));
+        QVERIFY2(qAbs(center.y() - target.y()) <= 2,
+                 qPrintable(QString("y %1 vs %2").arg(center.y()).arg(target.y())));
+        dialog.close();
     }
     void mirrorCompareDialogReportsResults() {
         const QByteArray data(4096, 'A');

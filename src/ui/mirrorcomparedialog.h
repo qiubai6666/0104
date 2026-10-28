@@ -23,6 +23,7 @@ public:
     ~MirrorCompareDialog() override;
 
 protected:
+    void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private slots:
@@ -50,6 +51,7 @@ private:
     QSharedPointer<ImageCompare::Control> m_control;
     QTimer *m_progressTimer = nullptr;
     bool m_running = false;
+    bool m_placed = false;
 
     QLineEdit *m_pathA = nullptr;
     QLineEdit *m_pathB = nullptr;

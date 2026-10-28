@@ -11,6 +11,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFrame>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLayout>
@@ -19,7 +20,9 @@
 #include <QMimeData>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QScreen>
 #include <QSettings>
+#include <QShowEvent>
 #include <QSizePolicy>
 #include <QStyle>
 #include <QUrl>
@@ -659,6 +662,24 @@ void MirrorCompareDialog::saveSettings() const
     QSettings settings;
     settings.setValue(QString::fromLatin1(PathAKey), m_pathA->text().trimmed());
     settings.setValue(QString::fromLatin1(PathBKey), m_pathB->text().trimmed());
+}
+
+void MirrorCompareDialog::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    if (m_placed) return;
+    m_placed = true;
+    QScreen *screen = nullptr;
+    if (QWidget *owner = parentWidget()) {
+        screen = QGuiApplication::screenAt(owner->frameGeometry().center());
+    }
+    if (!screen) screen = QGuiApplication::primaryScreen();
+    if (!screen) return;
+    // 首次打开时在所在屏幕水平、垂直居中；按外框偏移校正标题栏。
+    const QRect area = screen->availableGeometry();
+    const QPoint frameOffset = frameGeometry().topLeft() - geometry().topLeft();
+    move(area.center().x() - width() / 2 - frameOffset.x(),
+         area.center().y() - height() / 2 - frameOffset.y());
 }
 
 void MirrorCompareDialog::closeEvent(QCloseEvent *event)
