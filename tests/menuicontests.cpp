@@ -12,7 +12,7 @@ namespace {
 const QStringList names = {"monitor-smartphone", "wrench", "package-open", "file-down",
     "smartphone", "sliders-horizontal", "message-circle", "power", "panel-right-close",
     "command", "heart", "chevron-left", "chevron-right", "usb", "folder", "package",
-    "blocks", "cpu", "zap", "cloud", "hard-drive", "shield", "external", "file"};
+    "blocks", "cpu", "zap", "cloud", "hard-drive", "shield", "external", "file", "git-compare"};
 const QList<qreal> scales = {1.0, 1.25, 1.5, 1.5625, 1.75, 2.0, 2.5, 3.0};
 QImage renderButton(MainMenuButton &button, qreal ratio = 1.0)
 {

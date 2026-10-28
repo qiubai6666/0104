@@ -45,6 +45,7 @@ private:
 
     void setupUI();
     void openNDM();
+    void openMirrorCompare();
     void openWebLink();
     void openGeekFlashTool();
     void downloadConfig();

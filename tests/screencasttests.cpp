@@ -1,19 +1,26 @@
 #include <QtTest>
 #include <QApplication>
+#include <QCryptographicHash>
 #include <QDir>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QElapsedTimer>
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QLineEdit>
+#include <QMimeData>
 #include <QPointer>
 #include <QPushButton>
 #include <QSettings>
 #include <QTemporaryDir>
+#include <QUrl>
 #include <QUuid>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
 #include "menuwidget.h"
+#include "mirrorcomparedialog.h"
 #include <QFocusEvent>
 #include <QStackedWidget>
 #include "repairwindow.h"
@@ -1347,6 +1354,156 @@ private slots:
         QCOMPARE(adbCommands(QStringLiteral("connect")).size(), 2);
         page->m_stopButton->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
+    }
+    void configPageShowsMirrorCompareEntry() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        MenuWidget menu;
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        ConfigWindow page(&menu);
+        page.resize(UIHelper::DrawerWidth, UIHelper::ControlCenterHeight);
+        QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
+        page.layout()->activate();
+
+        auto *geek = page.findChild<QPushButton *>(QStringLiteral("drawerAction6"));
+        auto *disk = page.findChild<QPushButton *>(QStringLiteral("drawerAction7"));
+        auto *ndm = page.findChild<QPushButton *>(QStringLiteral("drawerAction8"));
+        auto *compare = page.findChild<QPushButton *>(QStringLiteral("drawerAction9"));
+        QVERIFY(geek && disk && ndm && compare);
+        QCOMPARE(compare->text(), QStringLiteral("镜像对比"));
+        QVERIFY(!compare->icon().isNull());
+        QCOMPARE(geek->y(), disk->y());
+        QCOMPARE(ndm->y(), compare->y());
+        QVERIFY(ndm->y() > geek->y());
+        QVERIFY(compare->width() < page.width() / 2);
+        QVERIFY(qAbs(compare->width() - ndm->width()) <= 1);
+        QVERIFY2(page.layout()->minimumSize().height() <= page.height(),
+                 "config page layout overflows");
+    }
+    void mirrorCompareDialogReportsResults() {
+        const QByteArray data(4096, 'A');
+        QByteArray changed = data;
+        changed[100] = 'B';
+        QVERIFY(writeFile(fixturePath + "/same-a.img", data));
+        QVERIFY(writeFile(fixturePath + "/same-b.img", data));
+        QVERIFY(writeFile(fixturePath + "/changed.img", changed));
+
+        MirrorCompareDialog dialog;
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        auto *pathA = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathA"));
+        auto *pathB = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathB"));
+        auto *start = dialog.findChild<QPushButton *>(QStringLiteral("mirrorStartButton"));
+        auto *status = dialog.findChild<QLabel *>(QStringLiteral("mirrorStatusLabel"));
+        auto *shaA = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorSha256A"));
+        auto *shaB = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorSha256B"));
+        auto *diffOffset = dialog.findChild<QLabel *>(QStringLiteral("mirrorDiffOffset"));
+        QVERIFY(pathA && pathB && start && status && shaA && shaB && diffOffset);
+        QVERIFY(!start->isEnabled());
+
+        pathA->setText(QDir::toNativeSeparators(fixturePath + "/same-a.img"));
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/same-b.img"));
+        QVERIFY(start->isEnabled());
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 文件完全一致"), 10000);
+        const QString expected = QString::fromLatin1(
+            QCryptographicHash::hash(data, QCryptographicHash::Sha256).toHex());
+        QCOMPARE(shaA->text(), expected);
+        QCOMPARE(shaB->text(), expected);
+        QCOMPARE(diffOffset->text(), QStringLiteral("无差异"));
+        QVERIFY(start->isEnabled());
+
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/changed.img"));
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 文件不一致"), 10000);
+        QVERIFY2(diffOffset->text().contains(QStringLiteral("100 字节")), qPrintable(diffOffset->text()));
+        QVERIFY2(diffOffset->text().contains(QStringLiteral("0x00000064")), qPrintable(diffOffset->text()));
+        QCOMPARE(shaB->text(), QString::fromLatin1(
+            QCryptographicHash::hash(changed, QCryptographicHash::Sha256).toHex()));
+
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/missing.img"));
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 无法开始对比"), 10000);
+        auto *errorBox = dialog.findChild<QWidget *>(QStringLiteral("mirrorErrorBox"));
+        QVERIFY(errorBox);
+        QVERIFY(errorBox->isVisibleTo(&dialog));
+    }
+    void mirrorCompareDialogAcceptsSingleFileDrop() {
+        const QString file = fixturePath + "/drop.img";
+        QVERIFY(writeFile(file, "payload"));
+        MirrorCompareDialog dialog;
+        auto *pathA = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathA"));
+        auto *pathB = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathB"));
+        QVERIFY(pathA && pathB);
+
+        QMimeData single;
+        single.setUrls({QUrl::fromLocalFile(file)});
+        QDragEnterEvent singleEnter(QPoint(4, 4), Qt::CopyAction, &single,
+                                    Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pathA, &singleEnter);
+        QVERIFY(singleEnter.isAccepted());
+        QDropEvent singleDrop(QPointF(4, 4), Qt::CopyAction, &single,
+                              Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pathA, &singleDrop);
+        QVERIFY(singleDrop.isAccepted());
+        QCOMPARE(singleDrop.dropAction(), Qt::CopyAction);
+        QCOMPARE(pathA->text(), QDir::toNativeSeparators(file));
+
+        QMimeData multi;
+        multi.setUrls({QUrl::fromLocalFile(file), QUrl::fromLocalFile(file)});
+        QDragEnterEvent multiEnter(QPoint(4, 4), Qt::CopyAction, &multi,
+                                   Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pathB, &multiEnter);
+        QVERIFY(!multiEnter.isAccepted());
+
+        QMimeData folder;
+        folder.setUrls({QUrl::fromLocalFile(fixturePath)});
+        QDragEnterEvent folderEnter(QPoint(4, 4), Qt::CopyAction, &folder,
+                                    Qt::LeftButton, Qt::NoModifier);
+        QApplication::sendEvent(pathB, &folderEnter);
+        QVERIFY(!folderEnter.isAccepted());
+        QVERIFY(pathB->text().isEmpty());
+    }
+    void mirrorCompareDialogPreview() {
+        const QString dir = qEnvironmentVariable("MIRROR_COMPARE_PREVIEW");
+        if (dir.isEmpty()) QSKIP("MIRROR_COMPARE_PREVIEW not set");
+        QVERIFY(QDir().mkpath(dir));
+        const QByteArray data(512 * 1024, 'M');
+        QByteArray changed = data;
+        changed[12345] = 'X';
+        QVERIFY(writeFile(fixturePath + "/preview-a.img", data));
+        QVERIFY(writeFile(fixturePath + "/preview-b.img", data));
+        QVERIFY(writeFile(fixturePath + "/preview-diff.img", changed));
+
+        MirrorCompareDialog dialog;
+        dialog.setAttribute(Qt::WA_DontShowOnScreen);
+        dialog.show();
+        dialog.layout()->activate();
+        QCoreApplication::processEvents();
+        QVERIFY(dialog.grab().save(dir + "/dialog-idle.png"));
+
+        auto *pathA = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathA"));
+        auto *pathB = dialog.findChild<QLineEdit *>(QStringLiteral("mirrorPathB"));
+        auto *start = dialog.findChild<QPushButton *>(QStringLiteral("mirrorStartButton"));
+        auto *status = dialog.findChild<QLabel *>(QStringLiteral("mirrorStatusLabel"));
+        QVERIFY(pathA && pathB && start && status);
+        pathA->setText(QDir::toNativeSeparators(fixturePath + "/preview-a.img"));
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/preview-b.img"));
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 文件完全一致"), 10000);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog.grab().save(dir + "/dialog-identical.png"));
+
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/preview-diff.img"));
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 文件不一致"), 10000);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog.grab().save(dir + "/dialog-different.png"));
+
+        pathB->setText(QDir::toNativeSeparators(fixturePath + "/preview-missing.img"));
+        start->click();
+        QTRY_COMPARE_WITH_TIMEOUT(status->text(), QStringLiteral("● 无法开始对比"), 10000);
+        QCoreApplication::processEvents();
+        QVERIFY(dialog.grab().save(dir + "/dialog-error.png"));
+        dialog.close();
     }
 private:
     bool saveSnapshot(QWidget *widget, const QString &name) const {

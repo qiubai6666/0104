@@ -1,6 +1,7 @@
 #include "deviceoperationlease.h"
 #include "configwindow.h"
 #include "externallauncher.h"
+#include "mirrorcomparedialog.h"
 #include "ougacommandrunner.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
@@ -118,18 +119,18 @@ void ConfigWindow::setupUI()
         originalButtonTexts[id] = displayName;
     }
 
-    // 后3个按钮固定
+    // 后4个按钮固定
     buttonTexts.append("GeekFlashTool");
     buttonTexts.append("123网盘");
     buttonTexts.append("打开NDM");
+    buttonTexts.append("镜像对比");
 
     buttons = UIHelper::createDrawerButtons(this, mainLayout,
         QStringLiteral("配置与工具"), QStringLiteral(""), buttonTexts,
         6, QStringLiteral("下载资源"), QStringLiteral("外部工具"),
         parentWidget() == nullptr,
         QStringList{"hard-drive", "smartphone", "cpu", "shield", "wrench", "zap",
-                    "wrench", "cloud", "external"},
-        buttonTexts.size() - 1);
+                    "wrench", "cloud", "external", "git-compare"});
     for (QPushButton *button : buttons) {
         connect(button, &QPushButton::clicked, this, &ConfigWindow::onButtonClicked);
     }
@@ -158,6 +159,8 @@ void ConfigWindow::onButtonClicked()
         openWebLink();
     } else if (index == DownloadOptionCount + 2) {
         openNDM();
+    } else if (index == DownloadOptionCount + 3) {
+        openMirrorCompare();
     }
 }
 
@@ -203,6 +206,12 @@ void ConfigWindow::openNDM()
     } else {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "无法启动 NDM.exe！", this);
     }
+}
+
+void ConfigWindow::openMirrorCompare()
+{
+    MirrorCompareDialog dialog(this);
+    dialog.exec();
 }
 
 void ConfigWindow::downloadConfig()

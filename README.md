@@ -75,6 +75,8 @@
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
 | `src/ui/configwindow.cpp/.h` | 读取下载配置；按编号隔离下载/解压/启动工具；校验文件头、显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`extractZipAndOpen()`、`openExecutable()` |
+| `src/services/imagecompare.cpp/.h` | 逐字节比较两个镜像并计算双方 SHA-256；支持进度、取消与读取后大小复核 | `compare()`；大小不同也会完整读取双方 |
+| `src/ui/mirrorcomparedialog.cpp/.h` | 配置页「镜像对比」对话框：选择或拖入两个镜像、后台对比、结果与哈希展示 | `startCompare()`、`showResult()`；`DropPathEdit` 只接受单个本地文件 |
 | `src/services/externallauncher.cpp/.h` | 读取 PE 子系统并按 Windows Shell 启动外部程序；把常见 Win32 错误转换为中文提示 | `executableKind()`、`launch()`；不接管进程生命周期 |
 | `src/ui/uihelper.cpp/.h` | 统一菜单按钮样式、创建按钮、显示居中消息框 | `createMenuButtons()` 只管界面，各窗口自行连接业务信号 |
 | `src/services/devicemanager.cpp/.h` | 共享设备监控、设备模式和信息缓存 | 单例；全模式/仅 ADB 的引用计数；轮询和暂停/恢复 |
@@ -203,7 +205,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | PAYLOAD | 输入本地 payload.bin/OTA ZIP 路径，或支持 HTTP Range 的 HTTPS OTA 直链，提取到桌面 IMG | 本地路径用 payload-dumper-go.exe；远程直链按需读取、不落盘整包；魅族固件直链自动携带官方 Referer，欧加 OTA CDN 使用中性 UA；其他跳转/整包下载仍拒绝 |
 | 提取IMG | 从手机 `/sdcard/Download/*.img` 中拉取按时间排序的最新一个到桌面 IMG | 已检测到连接设备且目录可读；不是直接读取手机分区 |
 | 设备检测 | 查看模式/设备信息、选择重启方式、打开 CMD、刷写 boot/init_boot | 模式与命令必须匹配；刷写前确认镜像兼容性 |
-| 配置 | 前六项按下载配置获取工具；普通 GUI 工具受管启动，需提权或控制台程序交由 Windows Shell 启动；另有 GeekFlashTool、网盘、NDM 入口 | 网络可用，只使用可信下载来源 |
+| 配置 | 前六项按下载配置获取工具；普通 GUI 工具受管启动，需提权或控制台程序交由 Windows Shell 启动；另有 GeekFlashTool、网盘、NDM 与镜像对比入口 | 网络可用，只使用可信下载来源；镜像对比只读取本地文件 |
 | 联系作者 | 使用系统默认程序打开 Neil.jpg；失败时尝试 file URL | 图片已成功提取 |
 | 退出 / 收起 | 清理退出 / 最小化主窗口及可见子窗口 | 收起不会退出程序 |
 
@@ -247,6 +249,14 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 - **目标与文件保护**：操作绑定读取分区表时的序列号和模式；选择文件、目录或确认过程中设备/分区表变化会取消旧计划。回读不覆盖已有同名备份，先写唯一暂存文件，完成时再次以不覆盖方式发布；失败时清理本次半成品。
 
 边界：ADB 写入、擦除与回读需要设备已 Root；开机系统下写逻辑分区可能导致系统崩溃，建议改用 FastbootD；ADB 拒绝已挂载分区与 `super` 的写入/擦除；不做写后回读或哈希校验，无法发现静默写入错误，也无法保证写入后能通过 AVB/vbmeta 校验或在 A/B 槽位切换后生效；挂载状态来自读表时的 `/proc/mounts` 快照，读表后新挂载的分区不会被重新探测。回读结果是裸块快照而不是文件系统备份，不生成 GPT 备份或 `rawprogram.xml`，也不做小米 BAT 脚本可视化（见「小米线刷」）；不自动解锁、不绕过 AVB、不进入 EDL。
+
+### 镜像对比
+
+配置页「外部工具」分组第 4 项「镜像对比」打开对比对话框：通过「选择」按钮或直接把文件拖到路径框（两个路径框都支持，一次只接受一个本地文件）选择两个镜像，再点击「开始对比」。
+
+- **比较方式**：先比较大小，再按 1 MiB 分块逐字节比较；同时为两个文件计算 SHA-256。大小不同也会完整读取双方并给出哈希，首个差异偏移从 0 开始计数；长度不同且公共前缀相同时标注「较短文件在此结束」。只比较原始字节，不解析 sparse、分区或文件系统格式。
+- **结果**：显示是否一致、双方精确字节数与 IEC 大小、双方 SHA-256（可选中复制）以及首个差异偏移；两个路径指向同一文件时只读取一次并附注说明。
+- **运行**：对比在后台线程执行并显示百分比进度，「取消」在读取块边界停止；运行中关闭窗口会先请求取消再关闭，不同步等待慢速磁盘。QSettings 记忆上次两个路径（仅当文件仍存在时恢复）；只读取本地文件，不占用设备通道。
 
 ## 4. 构建与部署
 
@@ -491,6 +501,8 @@ try {
 ## 5. 回归测试
 
 `tests/readabilitytests.cpp` 验证 Orange Tools 应用名、公共菜单按钮的顺序/布局/样式、密码框外观、默认密码、空密码、错误后重试及三次错误退出；另逐项读取资源清单，将内嵌资源的长度和 SHA-256 与原始文件比对，确认不同资源配置下内容保持一致。主程序和测试使用同一份 `resources.pri`，默认均不压缩内嵌资源。测试仅在内存中读取/解压资源，不提取到运行目录、不启动主程序、不调用设备工具、不访问网络。
+
+`tests/imagecomparetests.cpp` 覆盖镜像对比的纯逻辑：完全一致、同大小不同内容、1 MiB 块边界上的差异偏移、大小不同但前缀相同、空文件、同一路径、缺失文件/目录与取消，并核对哈希与 `QCryptographicHash` 的独立计算结果一致。`tests/screencasttests.cpp` 另验证配置页 2×2 入口布局、对话框的对比结果与错误提示，以及拖拽只接受单个本地文件。
 
 在第 4 节设置好 `$qtBin`、`$compilerBin` 和 PATH 后执行：
 

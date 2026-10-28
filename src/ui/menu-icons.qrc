@@ -41,5 +41,6 @@
     <file alias="alert-triangle.svg">../../assets/menu/alert-triangle.svg</file>
     <file alias="unplug.svg">../../assets/menu/unplug.svg</file>
     <file alias="square.svg">../../assets/menu/square.svg</file>
+    <file alias="git-compare.svg">../../assets/menu/git-compare.svg</file>
   </qresource>
 </RCC>
