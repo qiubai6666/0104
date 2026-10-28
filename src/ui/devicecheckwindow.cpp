@@ -1119,6 +1119,23 @@ private:
     bool m_roundedTop = false;
 };
 
+QString decodeProcessOutput(QProcess *process)
+{
+    const QString out = QString::fromUtf8(process->readAllStandardOutput());
+    const QString err = QString::fromUtf8(process->readAllStandardError());
+    QString text = out;
+    if (!err.isEmpty())
+        text += (text.isEmpty() ? QString() : QStringLiteral("\n")) + err;
+    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
+    return text.trimmed();
+}
+
+bool isUsbWriteTimeout(const QString &output)
+{
+    return output.contains(QStringLiteral("AdbWriteEndpointSync"), Qt::CaseInsensitive)
+           || output.contains(QStringLiteral("(121)"));
+}
+
 } // namespace
 
 DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
@@ -2764,13 +2781,27 @@ void DeviceCheckWindow::onRebootButtonClicked()
     }
     QProcess *process = createOperationProcess();
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, [this, process](int exitCode, QProcess::ExitStatus status) {
-        const QString error = QString::fromLocal8Bit(process->readAllStandardError());
+            this, [this, process, mode](int exitCode, QProcess::ExitStatus status) {
+        const QString error = decodeProcessOutput(process);
         releaseOperationProcess(process);
-        finishOperation();
-        if (exitCode != 0 || status != QProcess::NormalExit) {
-            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "重启失败", error, this);
+        if (exitCode == 0 && status == QProcess::NormalExit) {
+            finishOperation();
+            return;
         }
+        // 传输报错不代表命令一定没生效：保持操作锁，先复核设备是否已离开原模式。
+        if (mode == DeviceManager::ADB) {
+            DeviceManager::instance()->pauseMonitoring();
+            monitoringPausedByOperation = true;
+        }
+        operationLabelText = QStringLiteral("正在确认设备状态…");
+        updateUIForMode(mode);
+        const QString serial = operationSerial;
+        confirmReboot(mode, serial, [this, mode, error](RebootOutcome outcome) {
+            finishOperation();
+            if (outcome == RebootOutcome::LeftMode) return;
+            showRebootFailureDialog(QStringLiteral("重启失败"), QString(), mode, error,
+                                    outcome == RebootOutcome::Unknown);
+        });
     });
     startDeviceCommand(process, mode, arguments);
 }
@@ -2850,14 +2881,28 @@ void DeviceCheckWindow::flashPartition(const QString &partition)
         QProcess *process = createOperationProcess();
         connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this, process](int exitCode, QProcess::ExitStatus status) {
-            const QString error = QString::fromLocal8Bit(process->readAllStandardError());
+            const QString error = decodeProcessOutput(process);
             releaseOperationProcess(process);
             if (exitCode == 0 && status == QProcess::NormalExit) {
                 waitForFastbootMode();
-            } else {
-                finishOperation();
-                UIHelper::showCenteredMessageBox(QMessageBox::Warning, "重启失败", error, this);
+                return;
             }
+            // 设备可能已经重启但 adb 报传输错误：复核后再决定继续等待还是中止。
+            DeviceManager::instance()->pauseMonitoring();
+            monitoringPausedByOperation = true;
+            operationLabelText = QStringLiteral("正在确认设备状态…");
+            updateUIForMode(DeviceManager::ADB);
+            const QString serial = operationSerial;
+            confirmReboot(DeviceManager::ADB, serial, [this, error](RebootOutcome outcome) {
+                if (outcome == RebootOutcome::LeftMode) {
+                    waitForFastbootMode();
+                    return;
+                }
+                finishOperation();
+                showRebootFailureDialog(QStringLiteral("重启失败"), QString(),
+                                        DeviceManager::ADB, error,
+                                        outcome == RebootOutcome::Unknown);
+            });
         });
         if (!validateOperation(DeviceManager::ADB)) {
             releaseOperationProcess(process);
@@ -2909,6 +2954,71 @@ void DeviceCheckWindow::waitForFastbootMode()
     waitTimer->start(500);
 }
 
+void DeviceCheckWindow::confirmReboot(DeviceManager::DeviceMode mode, const QString &serial,
+                                      std::function<void(RebootOutcome)> done)
+{
+    // 命令报错不代表一定没生效：给 USB 断开/重新枚举留出时间，再做两次探测，
+    // 以最后一次确定结果为准；单轮 fastboot devices 偶发为空，不能凭一次判定。
+    auto *manager = DeviceManager::instance();
+    auto stillCurrent = [this, serial]() {
+        return operationInProgress && operationSerial == serial;
+    };
+    QTimer::singleShot(1500, this, [this, manager, mode, serial, done, stillCurrent]() {
+        if (!stillCurrent()) return;
+        manager->probeTargetPresence(mode, serial, this,
+            [this, manager, mode, serial, done, stillCurrent](
+                DeviceManager::TargetPresence first, const QString &) {
+            if (!stillCurrent()) return;
+            if (first == DeviceManager::TargetPresence::Unknown) {
+                done(RebootOutcome::Unknown);
+                return;
+            }
+            QTimer::singleShot(2000, this,
+                               [this, manager, mode, serial, done, stillCurrent, first]() {
+                if (!stillCurrent()) return;
+                manager->probeTargetPresence(mode, serial, this,
+                    [this, done, stillCurrent, first](DeviceManager::TargetPresence second,
+                                                      const QString &) {
+                    if (!stillCurrent()) return;
+                    const auto last = second == DeviceManager::TargetPresence::Unknown
+                        ? first : second;
+                    done(last == DeviceManager::TargetPresence::Present
+                             ? RebootOutcome::StillInMode : RebootOutcome::LeftMode);
+                });
+            });
+        });
+    });
+}
+
+void DeviceCheckWindow::showRebootFailureDialog(const QString &title, const QString &lead,
+                                                DeviceManager::DeviceMode mode,
+                                                const QString &rawOutput, bool unverified)
+{
+    const QString modeName = mode == DeviceManager::ADB
+        ? QStringLiteral("ADB 模式") : QStringLiteral("Fastboot");
+    QString summary = unverified
+        ? QStringLiteral("重启命令执行失败，且未能确认设备状态")
+        : QStringLiteral("重启命令未送达设备");
+    if (isUsbWriteTimeout(rawOutput))
+        summary += QStringLiteral("（USB 写入超时，Windows 错误 121）");
+    if (!unverified)
+        summary += QStringLiteral("，设备仍停留在 %1").arg(modeName);
+    summary += QStringLiteral("。");
+    if (unverified) {
+        summary += QStringLiteral("如果手机已开始重启，可忽略此提示；若仍停留在 %1，请重新插拔数据线后重试。")
+                       .arg(modeName);
+    }
+    QString message = lead + summary;
+    message += QStringLiteral("\n\n请重新插拔数据线，直插主机后置 USB 口（避免 Hub、前置口和转接头）后重试；"
+                              "仍失败可更换数据线、长按电源键强制重启，或换一台电脑测试。");
+    if (!rawOutput.isEmpty()) {
+        const QString tail = rawOutput.size() > 600
+            ? QStringLiteral("…") + rawOutput.right(600) : rawOutput;
+        message += QStringLiteral("\n\n原始输出：\n") + tail;
+    }
+    UIHelper::showCenteredMessageBox(QMessageBox::Warning, title, message, this);
+}
+
 void DeviceCheckWindow::performFlash(const QString &partition, const QString &imagePath)
 {
     if (!operationInProgress || currentProcess) return;
@@ -2928,8 +3038,7 @@ void DeviceCheckWindow::performFlash(const QString &partition, const QString &im
     QProcess *process = createOperationProcess();
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process, partition](int exitCode, QProcess::ExitStatus status) {
-        const QString output = QString::fromLocal8Bit(process->readAllStandardOutput()) + "\n" +
-                               QString::fromLocal8Bit(process->readAllStandardError());
+        const QString output = decodeProcessOutput(process);
         releaseOperationProcess(process);
         if (exitCode != 0 || status != QProcess::NormalExit ||
                 output.contains("FAILED") || output.contains("error")) {
@@ -2950,12 +3059,24 @@ void DeviceCheckWindow::performFlash(const QString &partition, const QString &im
         QProcess *reboot = createOperationProcess();
         connect(reboot, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this, reboot](int code, QProcess::ExitStatus rebootStatus) {
-            const QString error = QString::fromLocal8Bit(reboot->readAllStandardError());
+            const QString error = decodeProcessOutput(reboot);
             releaseOperationProcess(reboot);
-            finishOperation();
-            if (code != 0 || rebootStatus != QProcess::NormalExit) {
-                UIHelper::showCenteredMessageBox(QMessageBox::Warning, "刷写后重启失败", error, this);
+            if (code == 0 && rebootStatus == QProcess::NormalExit) {
+                finishOperation();
+                return;
             }
+            // 刷写已完成，但重启命令可能只是传输报错：复核后再决定是否提示。
+            operationLabelText = QStringLiteral("正在确认设备状态…");
+            updateUIForMode(DeviceManager::Fastboot);
+            const QString serial = operationSerial;
+            confirmReboot(DeviceManager::Fastboot, serial, [this, error](RebootOutcome outcome) {
+                finishOperation();
+                if (outcome == RebootOutcome::LeftMode) return;
+                showRebootFailureDialog(QStringLiteral("刷写后重启失败"),
+                                        QStringLiteral("镜像已写入，但"),
+                                        DeviceManager::Fastboot, error,
+                                        outcome == RebootOutcome::Unknown);
+            });
         });
         if (!validateOperation(DeviceManager::Fastboot)) {
             releaseOperationProcess(reboot);

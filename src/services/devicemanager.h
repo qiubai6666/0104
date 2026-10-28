@@ -66,6 +66,10 @@ public:
     // Monitoring is paused while a lease is held. Re-enumerate before each command.
     void verifyOperationTarget(DeviceMode mode, const QString &serial, QObject *context,
                                std::function<void(const QString &)> completed);
+    // 目标序列号是否仍在指定模式的设备列表中；Unknown 表示探测失败、无法确认。
+    enum class TargetPresence { Present, Absent, Unknown };
+    void probeTargetPresence(DeviceMode mode, const QString &serial, QObject *context,
+                             std::function<void(TargetPresence, const QString &reason)> completed);
     bool monitoringEnabled() const { return m_checkTimer->isActive(); }
 
     // 确保监控已启动（引用计数）

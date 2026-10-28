@@ -223,6 +223,11 @@ public:
 private slots:
     void uniqueTargetReboot_data();
     void uniqueTargetReboot();
+    void rebootFailureWhileStillInFastbootReportsDecodedAdvice();
+    void rebootFailureWithDeviceGoneIsSilent_data();
+    void rebootFailureWithDeviceGoneIsSilent();
+    void rebootFailureWithUnverifiedStateExplains();
+    void postFlashRebootFailureWithDeviceGoneIsSilent();
     void multipleDevicesUseSelectedTarget_data();
     void multipleDevicesUseSelectedTarget();
     void physicalTargetChangeStopsOperation_data();
@@ -344,6 +349,73 @@ void DeviceOperationTests::uniqueTargetReboot()
     QTRY_VERIFY(!window.isOperationInProgress());
     const QJsonArray command{adb ? "adb" : "fastboot", "-s", "mock-serial", "reboot"};
     QVERIFY(audit().contains(QString::fromUtf8(QJsonDocument(command).toJson(QJsonDocument::Compact))));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::rebootFailureWhileStillInFastbootReportsDecodedAdvice()
+{
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-stay"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.onRebootButtonClicked();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QTRY_COMPARE(messages, 1);
+    // fastboot 的 UTF-8 错误文本必须按 UTF-8 解码，不能再出现 GBK 乱码。
+    QVERIFY(lastMessage.contains(QStringLiteral("信号灯超时时间已到")));
+    QVERIFY(lastMessage.contains(QStringLiteral("121")));
+    QVERIFY(lastMessage.contains(QStringLiteral("仍停留在 Fastboot")));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::rebootFailureWithDeviceGoneIsSilent_data()
+{
+    uniqueTargetReboot_data();
+}
+
+void DeviceOperationTests::rebootFailureWithDeviceGoneIsSilent()
+{
+    QFETCH(bool, adb);
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-reboot"));
+    DeviceCheckWindow window;
+    if (adb) awaitAdb(window); else awaitFastboot(window);
+    window.onRebootButtonClicked();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    // 传输报错但设备已经离开原模式：视为重启已生效，不再弹“重启失败”。
+    QTest::qWait(200);
+    QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::rebootFailureWithUnverifiedStateExplains()
+{
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-stay-unverified"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.onRebootButtonClicked();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QTRY_COMPARE(messages, 1);
+    QVERIFY(lastMessage.contains(QStringLiteral("未能确认设备状态")));
+    QVERIFY(lastMessage.contains(QStringLiteral("信号灯超时时间已到")));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::postFlashRebootFailureWithDeviceGoneIsSilent()
+{
+    QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-reboot"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QTest::qWait(200);
+    QCOMPARE(messages, 0);
+    QVERIFY(audit().contains(
+        "[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
+    QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]"));
     QVERIFY(!DeviceOperationLease::owner());
 }
 
@@ -2517,6 +2589,7 @@ int helperMain(QCoreApplication &application)
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }
     const QByteArray mode = readFile(directory + "/mode.txt");
     if (args.value(0) == "devices") {
+        if (readFile(directory + "/devices-behavior.txt") == "fail") return 1;
         const QByteArray serial = QFile::exists(directory + "/serial.txt")
             ? readFile(directory + "/serial.txt") : QByteArray("mock-serial");
         const bool multiple = QFile::exists(directory + "/multiple.txt");
@@ -2564,6 +2637,22 @@ int helperMain(QCoreApplication &application)
         return application.exec();
     }
     if (args.value(0) == "reboot") {
+        const QByteArray behavior = readFile(directory + "/reboot-behavior.txt");
+        if (behavior == "fail-stay" || behavior == "fail-reboot"
+            || behavior == "fail-stay-unverified") {
+            if (base == "fastboot") {
+                std::fputs("Rebooting                                  FAILED "
+                           "(AdbWriteEndpointSync failed: 信号灯超时时间已到。 (121))\n"
+                           "fastboot: error: Command failed\n", stderr);
+            } else {
+                std::fputs("error: closed\n", stderr);
+            }
+            if (behavior == "fail-stay-unverified")
+                putFile(directory + "/devices-behavior.txt", "fail");
+            if (behavior == "fail-reboot")
+                putFile(directory + "/mode.txt", base == "fastboot" ? "adb" : "none");
+            return 1;
+        }
         putFile(directory + "/mode.txt", args.contains("bootloader") ? "fastboot" : "adb");
         return 0;
     }

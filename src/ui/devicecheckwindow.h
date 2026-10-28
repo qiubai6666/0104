@@ -15,6 +15,7 @@
 #include <QPointer>
 #include <QStringList>
 #include <QHash>
+#include <functional>
 #include "devicemanager.h"
 
 class QMimeData;
@@ -107,6 +108,13 @@ private:
     void flashPartition(const QString &partition);
     void performFlash(const QString &partition, const QString &imagePath);
     void waitForFastbootMode();
+    // 重启命令失败后的设备状态复核结果。
+    enum class RebootOutcome { LeftMode, StillInMode, Unknown };
+    void confirmReboot(DeviceManager::DeviceMode mode, const QString &serial,
+                       std::function<void(RebootOutcome)> done);
+    void showRebootFailureDialog(const QString &title, const QString &lead,
+                                 DeviceManager::DeviceMode mode,
+                                 const QString &rawOutput, bool unverified);
     
     QVBoxLayout *mainLayout = nullptr;
     QWidget *deviceCard = nullptr;

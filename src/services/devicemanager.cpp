@@ -626,30 +626,51 @@ void DeviceManager::verifyOperationTarget(DeviceMode mode, const QString &serial
                                          QObject *context,
                                          std::function<void(const QString &)> completed)
 {
+    probeTargetPresence(mode, serial, context,
+                        [completed](TargetPresence presence, const QString &reason) {
+        switch (presence) {
+        case TargetPresence::Present:
+            completed(QString());
+            break;
+        case TargetPresence::Absent:
+            // 多设备本身不是错误：只确认本次操作锁定的序列号仍在目标模式中。
+            completed(QStringLiteral("原设备已断开、切换模式或序列号发生变化，未执行后续命令。"));
+            break;
+        case TargetPresence::Unknown:
+            completed(reason);
+            break;
+        }
+    });
+}
+
+void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
+                                        QObject *context,
+                                        std::function<void(TargetPresence, const QString &)> completed)
+{
     auto *process = ProcessManager::createProcess(context);
     auto *timer = new QTimer(process);
     timer->setSingleShot(true);
     auto done = std::make_shared<bool>(false);
-    auto finish = [process, timer, done, completed](const QString &error) {
+    auto finish = [process, timer, done, completed](TargetPresence presence, const QString &reason) {
         if (*done) return;
         *done = true;
         timer->stop();
         if (process->state() != QProcess::NotRunning) process->kill();
         process->deleteLater();
-        completed(error);
+        completed(presence, reason);
     };
     connect(timer, &QTimer::timeout, context, [finish] {
-        finish(QStringLiteral("复核设备连接超时，未执行后续命令。"));
+        finish(TargetPresence::Unknown, QStringLiteral("复核设备连接超时，未执行后续命令。"));
     });
     connect(process, &QProcess::errorOccurred, context,
             [finish](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
-            finish(QStringLiteral("无法启动设备连接复核，未执行后续命令。"));
+            finish(TargetPresence::Unknown, QStringLiteral("无法启动设备连接复核，未执行后续命令。"));
     });
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), context,
             [process, mode, serial, finish](int code, QProcess::ExitStatus status) {
         if (code != 0 || status != QProcess::NormalExit) {
-            finish(QStringLiteral("设备连接复核失败，未执行后续命令。"));
+            finish(TargetPresence::Unknown, QStringLiteral("设备连接复核失败，未执行后续命令。"));
             return;
         }
         QStringList serials;
@@ -660,13 +681,8 @@ void DeviceManager::verifyOperationTarget(DeviceMode mode, const QString &serial
                 serials.append(fields[0]);
         }
         serials.removeDuplicates();
-        // 多设备本身不是错误：只确认本次操作锁定的序列号仍在目标模式中，
-        // 其他设备是否在线不影响 -s 指定的命令。
-        if (!serials.contains(serial)) {
-            finish(QStringLiteral("原设备已断开、切换模式或序列号发生变化，未执行后续命令。"));
-        } else {
-            finish(QString());
-        }
+        finish(serials.contains(serial) ? TargetPresence::Present : TargetPresence::Absent,
+               QString());
     });
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     timer->start(5000);
