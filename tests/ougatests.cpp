@@ -6220,6 +6220,36 @@ private slots:
     QVERIFY(done[0][2].toString().contains("timed out"));
     QVERIFY(!runner.running());
   }
+  void runnerOutputEncoding() {
+    OugaProcessRunner runner;
+    QSignalSpy done(&runner, &OugaCommandRunner::completed);
+    QSignalSpy native(&runner, &OugaCommandRunner::nativeOutputLine);
+    runner.run(QCoreApplication::applicationFilePath(),
+               {"getvar", "orange-test-encoding"}, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
+    QCOMPARE(done[0][0].toInt(), 0);
+    QVERIFY(done[0][1].toBool());
+    const QString text = done[0][2].toString();
+    QVERIFY(text.contains(QStringLiteral("连接到系统上的设备没有发挥作用。")));
+    QVERIFY(text.contains(QStringLiteral("本地编码中文")));
+    QVERIFY(!text.contains(QStringLiteral("杩炲埌")));
+    QVERIFY(!text.contains(QChar(0xFFFD)));
+    bool utf8Line = false, localLine = false;
+    for (const auto &line : native) {
+      const QString value = line[0].toString();
+      if (value.contains(QStringLiteral("连接到系统上的设备没有发挥作用。"))) {
+        utf8Line = true;
+        QVERIFY(line[1].toBool());
+      }
+      if (value.contains(QStringLiteral("本地编码中文"))) {
+        localLine = true;
+        QVERIFY(!line[1].toBool());
+      }
+    }
+    QVERIFY(utf8Line);
+    QVERIFY(localLine);
+    QVERIFY(!runner.running());
+  }
   void referenceUnlockFallback_data() {
     QTest::addColumn<QString>("direct");
     QTest::addColumn<QString>("oem");
@@ -8654,6 +8684,20 @@ int main(int argc, char **argv) {
     // The real runner launches this test executable, never any device tool.
     std::this_thread::sleep_for(std::chrono::milliseconds(200));
     std::fprintf(stderr, "FAILED (remote: injected test result)\n");
+    return 0;
+  }
+  if (argc == 3 && std::strcmp(argv[2], "orange-test-encoding") == 0) {
+    const QByteArray utf8 = QStringLiteral("连接到系统上的设备没有发挥作用。").toUtf8();
+    std::fwrite(utf8.constData(), 1, 1, stderr);
+    std::fflush(stderr);
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    std::fwrite(utf8.constData() + 1, 1, size_t(utf8.size() - 1), stderr);
+    std::fprintf(stderr, " (31)\n");
+    std::fflush(stderr);
+    const QByteArray local = QStringLiteral("本地编码中文").toLocal8Bit();
+    std::fwrite(local.constData(), 1, size_t(local.size()), stdout);
+    std::fprintf(stdout, "\n");
+    std::fflush(stdout);
     return 0;
   }
   if (!qEnvironmentVariable("ORANGE_TEST_ARTIFACTS").isEmpty() && argc > 1) {

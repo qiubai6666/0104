@@ -2,6 +2,22 @@
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
+#include <QStringDecoder>
+namespace {
+QString decodeToolOutput(const QByteArray &bytes) {
+  bool ascii = true;
+  for (const char c : bytes) {
+    if (static_cast<unsigned char>(c) >= 0x80) {
+      ascii = false;
+      break;
+    }
+  }
+  if (ascii) return QString::fromLatin1(bytes);
+  QStringDecoder decoder(QStringDecoder::Utf8);
+  const QString text = decoder.decode(bytes);
+  return decoder.hasError() ? QString::fromLocal8Bit(bytes) : text;
+}
+} // namespace
 OugaProcessRunner::OugaProcessRunner(QObject *p) : OugaCommandRunner(p) {
   // Not registered with stopAllProcesses: an in-flight flash must never be
   // killed by cleanup.
@@ -63,19 +79,27 @@ void OugaProcessRunner::start(const QString &p, const QStringList &a, int timeou
 }
 bool OugaProcessRunner::running() const { return !m_done; }
 void OugaProcessRunner::captureOutput(bool standardError, bool flush) {
-  const QString text = QString::fromLocal8Bit(standardError
-      ? m_process.readAllStandardError() : m_process.readAllStandardOutput());
-  m_output += text;
-  if (!text.isEmpty()) {
-    emit output(text);
-    m_watchdog.start();
-  }
-  QString &pending = standardError ? m_stderrPending : m_stdoutPending;
-  pending += text;
-  int end;
-  while ((end = pending.indexOf(QRegularExpression("[\r\n]"))) >= 0) {
-    const QString line = pending.left(end);
+  const QByteArray bytes = standardError ? m_process.readAllStandardError()
+                                         : m_process.readAllStandardOutput();
+  if (!bytes.isEmpty()) m_watchdog.start();
+  QByteArray &pending = standardError ? m_stderrPending : m_stdoutPending;
+  pending += bytes;
+  // Decode complete lines only: a UTF-8 character may span readyRead chunks.
+  while (true) {
+    int end = -1;
+    for (int i = 0; i < pending.size(); ++i) {
+      if (pending.at(i) == '\r' || pending.at(i) == '\n') {
+        end = i;
+        break;
+      }
+    }
+    if (end < 0) break;
+    const QByteArray rawLine = pending.left(end);
+    const QChar separator(pending.at(end));
     pending.remove(0, end + 1);
+    const QString line = decodeToolOutput(rawLine);
+    m_output += line + separator;
+    emit output(line + separator);
     if (!line.trimmed().isEmpty()) emit nativeOutputLine(line, standardError);
     if (!m_done && m_acceptOkay && line.contains("OKAY", Qt::CaseInsensitive)) {
       m_acknowledged = true;
@@ -83,8 +107,13 @@ void OugaProcessRunner::captureOutput(bool standardError, bool flush) {
       m_process.kill();
     }
   }
-  if (flush && !pending.trimmed().isEmpty()) emit nativeOutputLine(pending, standardError);
-  if (flush) pending.clear();
+  if (flush && !pending.isEmpty()) {
+    const QString line = decodeToolOutput(pending);
+    pending.clear();
+    m_output += line;
+    emit output(line);
+    if (!line.trimmed().isEmpty()) emit nativeOutputLine(line, standardError);
+  }
 }
 void OugaProcessRunner::finish(int c, bool normal) {
   if (m_done)

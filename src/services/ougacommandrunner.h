@@ -1,5 +1,6 @@
 #ifndef OUGACOMMANDRUNNER_H
 #define OUGACOMMANDRUNNER_H
+#include <QByteArray>
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
@@ -45,7 +46,7 @@ private:
   QProcess m_process;
   QTimer m_watchdog, m_readDeadline;
   QString m_output;
-  QString m_stdoutPending, m_stderrPending;
+  QByteArray m_stdoutPending, m_stderrPending;
   bool m_done = true;
   bool m_acceptOkay = false, m_acknowledged = false, m_timedOut = false;
   bool m_controlled = false;
