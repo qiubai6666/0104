@@ -1,4 +1,5 @@
 #include "deviceoperationlease.h"
+#include "ougaziparchive.h"
 #include "ougaflashplanner.h"
 #include "ougaflashservice.h"
 #include "ougaflashwindow.h"
@@ -35,6 +36,7 @@
 #include <QStyle>
 #include <QTabWidget>
 #include <QTableWidget>
+#include <QTemporaryDir>
 #include <QThread>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -317,6 +319,86 @@ QByteArray zip64PayloadBytes(const QByteArray &payload) {
   le32(end, 0, 0x06054b50); le16(end, 8, 0xffff); le16(end, 10, 0xffff);
   le32(end, 12, 0xffffffff); le32(end, 16, 0xffffffff);
   return data + cd + record + locator + end;
+}
+// Generic OTA ZIP fixtures. zlib.h cannot be included here: its unistd.h
+// read() shadows this file's ::read helper. The DEFLATE payload below was
+// produced once with raw deflate (level 9) over deflateFixtureData().
+quint32 crcOf(const QByteArray &data) {
+  quint32 crc = 0xffffffffu;
+  for (const char ch : data) {
+    crc ^= quint8(ch);
+    for (int bit = 0; bit < 8; ++bit)
+      crc = (crc >> 1) ^ (0xedb88320u & (0u - (crc & 1u)));
+  }
+  return ~crc;
+}
+QByteArray deflateFixtureData() {
+  QByteArray data(256 * 1024, 0);
+  for (int i = 0; i < data.size(); ++i)
+    data[i] = char(97 + ((i * 7 + i / 4096) % 13));
+  return data;
+}
+QByteArray deflateFixturePayload() {
+  return QByteArray::fromHex(
+      "edd0b711c0300000a159e528a7fd5beff14749cb98cbb5dedbb3bfc7770e0000000"
+      "000000028c200000000000000401f0600000000000000fa3000000000000000d08701"
+      "000000000000803e0c00000000000000f46100000000000000a00f030000000000000"
+      "07d1800000000000000e8c300000000000000401f0600000000000000fa3000000000"
+      "000000d08701000000000000803e0c00000000000000f46100000000000000a00f030"
+      "00000000000007d1800000000000000e8c300000000000000401f060000000000000"
+      "0fa3000000000000000d08701000000000000803e0c00000000000000f46100000000"
+      "000000a00f03000000000000007d1800000000000000e8c300000000000000401f060"
+      "0000000000000fa3000000000000000d08701000000000000803e0c0000000000000"
+      "0f46100000000000000a00f03000000000000007d1800000000000000e8c300000000"
+      "000000401f0600000000000000fa3000000000000000d08701000000000000803e0c0"
+      "0000000000000f46100000000000000a00f03000000000000007d1800000000000000"
+      "e8c300000000000000401f0600000000000000fa3000000000000000d087010000000"
+      "00000803e0c00000000000000f46100000000000000a00f03000000000000007d1800"
+      "000000000000e8c300000000000000401f0600000000000000fa3000000000000000d"
+      "08701000000000000803e0c00000000000000f46100000000000000a00f0300000000"
+      "0000007d1800000000000000e8c300000000000000401f0600000000000000fa30000"
+      "00000000000d08701000000000000803e0c00000000000000f46100000000000000a0"
+      "0f03000000000000007dfc");
+}
+struct ZipFixtureEntry {
+  QByteArray name;
+  QByteArray data;    // Uncompressed bytes, used for the CRC.
+  QByteArray stored;  // Bytes placed in the archive.
+  quint16 method;
+};
+QByteArray zipFixture(const QVector<ZipFixtureEntry> &items) {
+  QByteArray out, cd;
+  for (const auto &item : items) {
+    QByteArray local(30, 0);
+    le32(local, 0, 0x04034b50);
+    le16(local, 4, 20);
+    le16(local, 6, 0x800);
+    le16(local, 8, item.method);
+    le32(local, 14, crcOf(item.data));
+    le32(local, 18, quint32(item.stored.size()));
+    le32(local, 22, quint32(item.data.size()));
+    le16(local, 26, quint16(item.name.size()));
+    QByteArray central(46, 0);
+    le32(central, 0, 0x02014b50);
+    le16(central, 4, 20);
+    le16(central, 6, 20);
+    le16(central, 8, 0x800);
+    le16(central, 10, item.method);
+    le32(central, 16, crcOf(item.data));
+    le32(central, 20, quint32(item.stored.size()));
+    le32(central, 24, quint32(item.data.size()));
+    le16(central, 28, quint16(item.name.size()));
+    le32(central, 42, quint32(out.size()));
+    cd += central + item.name;
+    out += local + item.name + item.stored;
+  }
+  QByteArray end(22, 0);
+  le32(end, 0, 0x06054b50);
+  le16(end, 8, quint16(items.size()));
+  le16(end, 10, quint16(items.size()));
+  le32(end, 12, quint32(cd.size()));
+  le32(end, 16, quint32(out.size()));
+  return out + cd + end;
 }
 // Local-only Range fixture: records exactly what extraction asked for. No
 // production ROM service, adb or fastboot is involved in these tests.
@@ -6147,6 +6229,177 @@ private slots:
     QVERIFY(put(file, payload));
     QCOMPARE(OugaPayloadExtractor::locate(file, &offset, &size),
              OugaPayloadExtractor::Zip::NotZip);
+  }
+  void zipArchiveListsAndExtracts() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString file = temp.path() + "/ota.zip";
+    const QString output = temp.path() + "/out";
+    const QByteArray boot(96 * 1024, 'b');
+    const QByteArray abl = deflateFixtureData();
+    const QByteArray deflated = deflateFixturePayload();
+    QVERIFY(!deflated.isEmpty());
+    QVERIFY(deflated.size() < abl.size());
+    QVERIFY(put(file, zipFixture(
+        {{"boot.img", boot, boot, 0},
+         {"firmware-update/abl.elf", abl, deflated, 8},
+         {"firmware-update/empty.bin", QByteArray(), QByteArray(), 0}})));
+    QString error;
+    OugaLocalFileReader reader(file, &error);
+    QVERIFY2(reader.valid(), qPrintable(error));
+    QVector<OugaZipEntry> entries;
+    quint64 cdOffset = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &entries, &cdOffset, &error),
+             OugaZipArchive::List::Ok);
+    QVERIFY2(error.isEmpty(), qPrintable(error));
+    QCOMPARE(entries.size(), 3);
+    QCOMPARE(entries.at(0).name, QStringLiteral("boot.img"));
+    QCOMPARE(entries.at(0).method, quint16(0));
+    QCOMPARE(entries.at(1).name, QStringLiteral("firmware-update/abl.elf"));
+    QCOMPARE(entries.at(1).method, quint16(8));
+    QCOMPARE(entries.at(1).uncompressed, quint64(abl.size()));
+    QVERIFY(entries.at(1).compressed < entries.at(1).uncompressed);
+    QCOMPARE(entries.at(2).uncompressed, quint64(0));
+
+    QVERIFY(QDir().mkpath(output));
+    auto shared = QSharedPointer<OugaLocalFileReader>::create(file, &error);
+    QVERIFY(shared->valid());
+    std::atomic_bool cancel{false};
+    quint64 done = 0, total = 0;
+    OugaZipArchive::Callbacks callbacks;
+    callbacks.progress = [&](quint64 d, quint64 t) {
+      done = d;
+      total = t;
+    };
+    const QString extractError = OugaZipArchive::extract(
+        shared, entries, cdOffset, output, cancel, callbacks);
+    QVERIFY2(extractError.isEmpty(), qPrintable(extractError));
+    QCOMPARE(read(output + "/boot.img"), boot);
+    QCOMPARE(read(output + "/firmware-update/abl.elf"), abl);
+    QFile empty(output + "/firmware-update/empty.bin");
+    QVERIFY(empty.open(QIODevice::ReadOnly));
+    QCOMPARE(empty.size(), qint64(0));
+    empty.close();
+    QCOMPARE(total, quint64(boot.size() + abl.size()));
+    QCOMPARE(done, total);
+    // A second run refuses to overwrite what the first one published.
+    const QString again = OugaZipArchive::extract(
+        shared, entries, cdOffset, output, cancel, callbacks);
+    QVERIFY2(again.contains(QStringLiteral("拒绝覆盖")), qPrintable(again));
+  }
+  void zipArchiveRejectsUnsafeNames_data() {
+    QTest::addColumn<QByteArray>("name");
+    QTest::newRow("parent") << QByteArray("../evil.bin");
+    QTest::newRow("absolute") << QByteArray("/abs.bin");
+    QTest::newRow("drive") << QByteArray("C:/evil.bin");
+    QTest::newRow("backslash-parent") << QByteArray("..\\evil.bin");
+    QTest::newRow("device") << QByteArray("firmware/NUL");
+    QTest::newRow("trailing-space") << QByteArray("dir/file.bin ");
+  }
+  void zipArchiveRejectsUnsafeNames() {
+    QFETCH(QByteArray, name);
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString file = temp.path() + "/ota.zip";
+    const QByteArray payload = QByteArrayLiteral("payload");
+    QVERIFY(put(file, zipFixture({{name, payload, payload, 0}})));
+    OugaLocalFileReader reader(file, nullptr);
+    QVERIFY(reader.valid());
+    QVector<OugaZipEntry> entries;
+    quint64 cdOffset = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &entries, &cdOffset),
+             OugaZipArchive::List::Ok);
+    QCOMPARE(entries.size(), 1);
+    const QString output = temp.path() + "/out";
+    QVERIFY(QDir().mkpath(output));
+    auto shared = QSharedPointer<OugaLocalFileReader>::create(file, nullptr);
+    std::atomic_bool cancel{false};
+    const QString error = OugaZipArchive::extract(
+        shared, entries, cdOffset, output, cancel, {});
+    QVERIFY2(error.contains(QStringLiteral("不安全")), qPrintable(error));
+    QVERIFY(!QFile::exists(temp.path() + "/evil.bin"));
+    QVERIFY(QDir(output).entryList(QDir::Files | QDir::Hidden).isEmpty());
+  }
+  void zipArchiveRejectsBadCrc() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString file = temp.path() + "/ota.zip";
+    const QByteArray boot = QByteArrayLiteral("boot-data");
+    QVERIFY(put(file, zipFixture({{"boot.img", boot, boot, 0}})));
+    OugaLocalFileReader reader(file, nullptr);
+    QVERIFY(reader.valid());
+    QVector<OugaZipEntry> entries;
+    quint64 cdOffset = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &entries, &cdOffset),
+             OugaZipArchive::List::Ok);
+    QFile patch(file);
+    QVERIFY(patch.open(QIODevice::ReadWrite));
+    QVERIFY(patch.seek(qint64(cdOffset + 16)));
+    QVERIFY(patch.putChar(char(entries.first().crc32 ^ 0x1u)));
+    patch.close();
+    QVector<OugaZipEntry> corrupted;
+    quint64 corruptedCd = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &corrupted, &corruptedCd),
+             OugaZipArchive::List::Ok);
+    const QString output = temp.path() + "/out";
+    QVERIFY(QDir().mkpath(output));
+    auto shared = QSharedPointer<OugaLocalFileReader>::create(file, nullptr);
+    std::atomic_bool cancel{false};
+    const QString error = OugaZipArchive::extract(
+        shared, corrupted, corruptedCd, output, cancel, {});
+    QVERIFY2(error.contains(QStringLiteral("CRC-32")), qPrintable(error));
+    QVERIFY(QDir(output).entryList(QDir::Files | QDir::Hidden).isEmpty());
+  }
+  void zipArchiveRejectsUnsupportedMethod() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString file = temp.path() + "/ota.zip";
+    const QByteArray raw = QByteArrayLiteral("raw-bzip");
+    QVERIFY(put(file, zipFixture({{"boot.img", raw, raw, 12}})));
+    OugaLocalFileReader reader(file, nullptr);
+    QVERIFY(reader.valid());
+    QVector<OugaZipEntry> entries;
+    quint64 cdOffset = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &entries, &cdOffset),
+             OugaZipArchive::List::Ok);
+    const QString output = temp.path() + "/out";
+    QVERIFY(QDir().mkpath(output));
+    auto shared = QSharedPointer<OugaLocalFileReader>::create(file, nullptr);
+    std::atomic_bool cancel{false};
+    const QString error = OugaZipArchive::extract(
+        shared, entries, cdOffset, output, cancel, {});
+    QVERIFY2(error.contains(QStringLiteral("不支持的压缩方式")), qPrintable(error));
+    QVERIFY(QDir(output).entryList(QDir::Files | QDir::Hidden).isEmpty());
+  }
+  void zipArchiveListsZip64Entry() {
+    QTemporaryDir temp;
+    QVERIFY(temp.isValid());
+    const QString file = temp.path() + "/ota.zip";
+    const QByteArray payload(4096, 'z');
+    // Same shape as the MIUI OTA archive: ZIP64 end records plus a comment
+    // long enough that the EOCD no longer sits at the end of the file.
+    QByteArray archive = zip64PayloadBytes(payload);
+    const QByteArray comment(1658, 'c');
+    QByteArray eocd = archive.right(22);
+    archive.chop(22);
+    le16(eocd, 20, quint16(comment.size()));
+    archive += eocd + comment;
+    QVERIFY(put(file, archive));
+    OugaLocalFileReader reader(file, nullptr);
+    QVERIFY(reader.valid());
+    QVector<OugaZipEntry> entries;
+    quint64 cdOffset = 0;
+    QCOMPARE(OugaZipArchive::list(reader, &entries, &cdOffset),
+             OugaZipArchive::List::Ok);
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.first().name, QStringLiteral("payload.bin"));
+    QCOMPARE(entries.first().uncompressed, quint64(payload.size()));
+    QVERIFY(cdOffset > 0);
+    QVERIFY(put(file, payloadBytes()));
+    OugaLocalFileReader raw(file, nullptr);
+    QVERIFY(raw.valid());
+    QCOMPARE(OugaZipArchive::list(raw, &entries, &cdOffset),
+             OugaZipArchive::List::NotZip);
   }
   void nativePayloadCancel() {
     QByteArray boot, vendor;

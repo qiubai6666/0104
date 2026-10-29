@@ -24,6 +24,7 @@
 #include "menuwidget.h"
 #include "repairwindow.h"
 #include "payloadwindow.h"
+#include "uihelper.h"
 #include "ougapackage.h"
 #include "configwindow.h"
 #include <QLineEdit>
@@ -53,6 +54,9 @@
 #include <QHeaderView>
 #include <QTableView>
 #include <QLockFile>
+#include <QVBoxLayout>
+#include <QtEndian>
+#include <zlib.h>
 
 namespace {
 QString fixturePath;
@@ -68,6 +72,52 @@ bool putFile(const QString &path, const QByteArray &data)
 {
     QFile file(path);
     return file.open(QIODevice::WriteOnly) && file.write(data) == data.size();
+}
+void zipLe16(QByteArray &b, int at, quint16 v)
+{
+    qToLittleEndian(v, reinterpret_cast<uchar *>(b.data() + at));
+}
+void zipLe32(QByteArray &b, int at, quint32 v)
+{
+    qToLittleEndian(v, reinterpret_cast<uchar *>(b.data() + at));
+}
+// Stored-only OTA ZIP with correct central-directory CRC values; the UI test
+// only needs the generic ZIP mode, real DEFLATE is covered by OugaTests.
+QByteArray storedZip(const QVector<QPair<QByteArray, QByteArray>> &entries)
+{
+    QByteArray out, cd;
+    for (const auto &entry : entries) {
+        const quint32 crc = quint32(crc32(crc32(0L, Z_NULL, 0),
+            reinterpret_cast<const Bytef *>(entry.second.constData()),
+            uInt(entry.second.size())));
+        QByteArray local(30, 0);
+        zipLe32(local, 0, 0x04034b50);
+        zipLe16(local, 4, 20);
+        zipLe16(local, 6, 0x800);
+        zipLe32(local, 14, crc);
+        zipLe32(local, 18, quint32(entry.second.size()));
+        zipLe32(local, 22, quint32(entry.second.size()));
+        zipLe16(local, 26, quint16(entry.first.size()));
+        QByteArray central(46, 0);
+        zipLe32(central, 0, 0x02014b50);
+        zipLe16(central, 4, 20);
+        zipLe16(central, 6, 20);
+        zipLe16(central, 8, 0x800);
+        zipLe32(central, 16, crc);
+        zipLe32(central, 20, quint32(entry.second.size()));
+        zipLe32(central, 24, quint32(entry.second.size()));
+        zipLe16(central, 28, quint16(entry.first.size()));
+        zipLe32(central, 42, quint32(out.size()));
+        cd += central + entry.first;
+        out += local + entry.first + entry.second;
+    }
+    QByteArray end(22, 0);
+    zipLe32(end, 0, 0x06054b50);
+    zipLe16(end, 8, quint16(entries.size()));
+    zipLe16(end, 10, quint16(entries.size()));
+    zipLe32(end, 12, quint32(cd.size()));
+    zipLe32(end, 16, quint32(out.size()));
+    return out + cd + end;
 }
 QByteArray payloadTestImage()
 {
@@ -252,6 +302,8 @@ private slots:
     void payloadExtractionRejectsMissingPartition();
     void payloadRemoteExtractionReplacesVerifiedImage();
     void payloadRemoteHashMismatchKeepsOldImage();
+    void payloadZipModeSwitchesAndDownloads();
+    void payloadRemoteZipModeListsEntries();
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
@@ -966,6 +1018,95 @@ void DeviceOperationTests::payloadRemoteHashMismatchKeepsOldImage()
     QTRY_VERIFY_WITH_TIMEOUT(extract->isEnabled(), 15000);
     QCOMPARE(readFile(output.path() + "/boot.img"), old);
     QVERIFY2(lastMessage.contains(QStringLiteral("校验失败")), qPrintable(lastMessage));
+}
+
+void DeviceOperationTests::payloadZipModeSwitchesAndDownloads()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray boot(64 * 1024, 'b');
+    const QByteArray abl(4096, 'a');
+    QVERIFY(putFile(fixturePath + "/ota.zip",
+        storedZip({{QByteArray("boot.img"), boot},
+                   {QByteArray("firmware-update/abl.elf"), abl}})));
+
+    // 按控制中心抽屉的真实尺寸嵌入，核对列表在 296×452 面板内的排版。
+    QWidget host;
+    host.setFixedSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight);
+    auto *hostLayout = new QVBoxLayout(&host);
+    hostLayout->setContentsMargins(0, 0, 0, 0);
+    PayloadWindow window(&host);
+    hostLayout->addWidget(&window, 1);
+    host.show();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(fixturePath + "/ota.zip");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    extract->click();
+
+    QTRY_COMPARE_WITH_TIMEOUT(extract->text(), QStringLiteral("开始下载"), 10000);
+    auto *zipPanel = window.findChild<QWidget *>("PayloadZipPanel");
+    QVERIFY(zipPanel && zipPanel->isVisible());
+    QVERIFY(!extract->isEnabled());
+    const QList<QWidget *> rows = window.findChildren<QWidget *>("PayloadZipRow");
+    QCOMPARE(rows.size(), 2);
+    QTRY_VERIFY(rows.at(1)->isVisible());
+    QTest::mouseClick(rows.at(1), Qt::LeftButton);
+    QVERIFY(extract->isEnabled());
+    QTest::qWait(30);
+    const QString snapshotDir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!snapshotDir.isEmpty()) {
+        QVERIFY(QDir().mkpath(snapshotDir));
+        QVERIFY(host.grab().save(snapshotDir + "/payload-zip-mode.png"));
+    }
+    QSignalSpy finished(&window, &QDialog::finished);
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QCOMPARE(readFile(output.path() + "/firmware-update/abl.elf"), abl);
+    QVERIFY(!QFile::exists(output.path() + "/boot.img"));
+    QVERIFY(lastMessage.isEmpty());
+}
+
+void DeviceOperationTests::payloadRemoteZipModeListsEntries()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray boot(2048, 'b');
+    const QByteArray abl(1024, 'a');
+    PayloadRangeServer server(storedZip(
+        {{QByteArray("boot.img"), boot},
+         {QByteArray("firmware-update/abl.elf"), abl}}));
+
+    const QNetworkProxy previousProxy = QNetworkProxy::applicationProxy();
+    struct ProxyRestore {
+        QNetworkProxy proxy;
+        ~ProxyRestore() { QNetworkProxy::setApplicationProxy(proxy); }
+    } restore{previousProxy};
+    QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::NoProxy));
+
+    PayloadWindow window;
+    window.show();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(server.url().toString());
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    QVERIFY(extract);
+    // No partition is selected: the first click probes the source and must
+    // switch to the entry list instead of reporting a missing payload.
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(extract->text(), QStringLiteral("开始下载"), 15000);
+    QVERIFY(lastMessage.isEmpty());
+    const QList<QWidget *> rows = window.findChildren<QWidget *>("PayloadZipRow");
+    QCOMPARE(rows.size(), 2);
+    QTRY_VERIFY(rows.at(0)->isVisible());
+    QTest::mouseClick(rows.at(0), Qt::LeftButton);
+    QTest::mouseClick(rows.at(1), Qt::LeftButton);
+    QVERIFY(extract->isEnabled());
+    QSignalSpy finished(&window, &QDialog::finished);
+    extract->click();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 15000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), boot);
+    QCOMPARE(readFile(output.path() + "/firmware-update/abl.elf"), abl);
+    QVERIFY(lastMessage.isEmpty());
 }
 
 void DeviceOperationTests::payloadWindowRendersNativeSurface()

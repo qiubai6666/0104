@@ -1,4 +1,5 @@
 #include "ougapayloadextractor.h"
+#include "ougaziparchive.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -8,7 +9,6 @@
 #include <QThread>
 #include <QThreadPool>
 #include <QtConcurrentRun>
-#include <QtEndian>
 #include <algorithm>
 #include <bzlib.h>
 #include <lzma.h>
@@ -19,18 +19,6 @@
 #include <bcrypt.h>
 #endif
 namespace {
-quint16 le16(const QByteArray &b, qsizetype at) {
-  return qFromLittleEndian<quint16>(
-      reinterpret_cast<const uchar *>(b.constData() + at));
-}
-quint32 le32(const QByteArray &b, qsizetype at) {
-  return qFromLittleEndian<quint32>(
-      reinterpret_cast<const uchar *>(b.constData() + at));
-}
-quint64 le64(const QByteArray &b, qsizetype at) {
-  return qFromLittleEndian<quint64>(
-      reinterpret_cast<const uchar *>(b.constData() + at));
-}
 // A just-closed image can stay locked for a moment: on-access scanners and
 // filter drivers (common on managed machines) open a new file for a share-read
 // scan, which makes the next write open fail with a sharing violation. Retry a
@@ -385,159 +373,49 @@ OugaPayloadExtractor::Zip OugaPayloadExtractor::locate(
     return Zip::Other;
   *offset = 0;
   *size = 0;
-  bool readFailed = false;
-  auto readAt = [&](quint64 position, quint64 length) {
-    if (length > quint64(std::numeric_limits<qsizetype>::max())) {
-      readFailed = true;
-      return QByteArray();
-    }
-    QString readError;
-    const QByteArray data = reader.read(position, length, &readError);
-    if (data.size() != qsizetype(length)) {
-      readFailed = true;
-      if (error && !readError.isEmpty())
-        *error = readError;
-      return QByteArray();
-    }
-    return data;
-  };
-  const quint64 total = reader.size();
-  const QByteArray prefix = readAt(0, qMin<quint64>(2, total));
-  if (readFailed)
-    return Zip::Other;
-  if (prefix != "PK")
+  QVector<OugaZipEntry> entries;
+  quint64 cdOffset = 0;
+  switch (OugaZipArchive::list(reader, &entries, &cdOffset, error)) {
+  case OugaZipArchive::List::NotZip:
     return Zip::NotZip;
-  if (total < 22)
+  case OugaZipArchive::List::Other:
     return Zip::Other;
-
-  // End of central directory: 22 bytes plus a comment of at most 65535.
-  const quint64 tailSize = qMin<quint64>(total, 22 + 65535);
-  const QByteArray tail = readAt(total - tailSize, tailSize);
-  if (readFailed)
-    return Zip::Other;
-  qsizetype eocd = -1;
-  if (tail.size() >= 22) {
-    for (qsizetype i = tail.size() - 22; i >= 0; --i) {
-      if (le32(tail, i) == 0x06054b50 &&
-          quint64(i) + 22 + le16(tail, i + 20) == tailSize) {
-        eocd = i;
-        break;
-      }
-    }
+  case OugaZipArchive::List::Ok:
+    break;
   }
-  if (eocd < 0)
-    return Zip::Other;
-
-  if (le16(tail, eocd + 4) != 0 || le16(tail, eocd + 6) != 0 ||
-      le16(tail, eocd + 8) != le16(tail, eocd + 10))
-    return Zip::Other; // Multi-volume ZIP is not a contiguous Range source.
-  quint64 entries = le16(tail, eocd + 10), cdSize = le32(tail, eocd + 12),
-          cdOffset = le32(tail, eocd + 16);
-  if (entries == 0xffff || cdSize == 0xffffffff || cdOffset == 0xffffffff) {
-    if (eocd < 20 || le32(tail, eocd - 20) != 0x07064b50 ||
-        le32(tail, eocd - 16) != 0 || le32(tail, eocd - 4) != 1)
-      return Zip::Other;
-    const quint64 record = le64(tail, eocd - 20 + 8);
-    const quint64 locator = total - tailSize + quint64(eocd) - 20;
-    if (record > locator || locator - record < 56)
-      return Zip::Other;
-    const QByteArray z = readAt(record, 56);
-    if (readFailed || z.size() != 56 || le32(z, 0) != 0x06064b50 ||
-        le64(z, 4) < 44 || le64(z, 4) > locator - record - 12 ||
-        le32(z, 16) != 0 || le32(z, 20) != 0 ||
-        le64(z, 24) != le64(z, 32))
-      return Zip::Other;
-    entries = le64(z, 32);
-    cdSize = le64(z, 40);
-    cdOffset = le64(z, 48);
-  }
-  const quint64 directoryEnd = total - tailSize + quint64(eocd);
-  if (cdOffset > directoryEnd || cdSize > directoryEnd - cdOffset ||
-      cdSize > 64ull * 1024 * 1024 ||
-      entries > (cdSize / 46) + 1)
-    return Zip::Other;
-  const QByteArray cd = readAt(cdOffset, cdSize);
-  if (readFailed || quint64(cd.size()) != cdSize)
-    return Zip::Other;
-
   int matches = 0;
-  quint16 flags = 0, method = 0;
-  quint64 compressed = 0, uncompressed = 0, local = 0;
-  QByteArray payloadName;
-  qsizetype p = 0;
-  for (quint64 n = 0; n < entries; ++n) {
-    if (cd.size() - p < 46 || le32(cd, p) != 0x02014b50)
-      return Zip::Other;
-    const quint16 nameLength = le16(cd, p + 28), extraLength = le16(cd, p + 30),
-                  commentLength = le16(cd, p + 32);
-    const qsizetype next = p + 46 + nameLength + extraLength + commentLength;
-    if (next < p || next > cd.size())
-      return Zip::Other;
-    const QString name =
-        QString::fromUtf8(cd.mid(p + 46, nameLength)).replace('\\', '/');
-    if (name.section('/', -1).compare("payload.bin", Qt::CaseInsensitive) ==
+  OugaZipEntry payload;
+  for (const OugaZipEntry &entry : entries) {
+    if (entry.name.section('/', -1).compare("payload.bin", Qt::CaseInsensitive) ==
         0) {
       ++matches;
-      payloadName = cd.mid(p + 46, nameLength);
-      if (le16(cd, p + 34) != 0)
-        return Zip::Other;
-      flags = le16(cd, p + 8);
-      method = le16(cd, p + 10);
-      compressed = le32(cd, p + 20);
-      uncompressed = le32(cd, p + 24);
-      local = le32(cd, p + 42);
-      // ZIP64 extended information replaces only the saturated fields, in
-      // central-directory order: uncompressed, compressed, local offset.
-      qsizetype x = p + 46 + nameLength;
-      const qsizetype extraEnd = x + extraLength;
-      while (extraEnd - x >= 4) {
-        const quint16 id = le16(cd, x), length = le16(cd, x + 2);
-        if (x + 4 + length > extraEnd)
-          return Zip::Other;
-        if (id == 0x0001) {
-          qsizetype v = x + 4;
-          auto take = [&](quint64 *field) {
-            if (*field != 0xffffffff)
-              return true;
-            if (v + 8 > x + 4 + length)
-              return false;
-            *field = le64(cd, v);
-            v += 8;
-            return true;
-          };
-          if (!take(&uncompressed) || !take(&compressed) || !take(&local))
-            return Zip::Other;
-        }
-        x += 4 + length;
-      }
+      payload = entry;
     }
-    p = next;
   }
-
   // Exactly one unencrypted STORED payload.bin is required. Compressed or
   // ambiguous remote ZIPs must never fall back to downloading the full ZIP.
-  if (p != cd.size() || matches != 1 || (flags & 0x0041) || method != 0 ||
-      compressed != uncompressed || !uncompressed)
+  if (matches != 1 || (payload.flags & 0x0041) || payload.method != 0 ||
+      payload.compressed != payload.uncompressed || !payload.uncompressed ||
+      payload.uncompressed < 4)
     return Zip::Other;
-  if (local > cdOffset || cdOffset - local < 30)
+  quint64 data = 0;
+  QString readError;
+  if (!OugaZipArchive::dataOffset(reader, payload, cdOffset, &data,
+                                  &readError)) {
+    if (error && !readError.isEmpty())
+      *error = readError;
     return Zip::Other;
-  const QByteArray header = readAt(local, 30);
-  if (readFailed || header.size() != 30 || le32(header, 0) != 0x04034b50 ||
-      le16(header, 6) != flags || le16(header, 8) != 0)
+  }
+  const QByteArray magic = reader.read(data, 4, &readError);
+  if (magic.size() != 4) {
+    if (error && !readError.isEmpty())
+      *error = readError;
     return Zip::Other;
-  const quint64 nameLength = le16(header, 26), extraLength = le16(header, 28);
-  if (nameLength + extraLength > cdOffset - local - 30)
-    return Zip::Other;
-  if (readAt(local + 30, nameLength) != payloadName || readFailed)
-    return Zip::Other;
-  const quint64 data = local + 30 + nameLength + extraLength;
-  if (data > cdOffset || uncompressed > cdOffset - data || uncompressed < 4)
-    return Zip::Other;
-  const QByteArray magic = readAt(data, 4);
-  if (readFailed || magic != "CrAU")
+  }
+  if (magic != "CrAU")
     return Zip::Other;
   *offset = data;
-  *size = uncompressed;
+  *size = payload.uncompressed;
   return Zip::Stored;
 }
 
