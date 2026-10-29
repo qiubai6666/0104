@@ -1,4 +1,5 @@
 @ECHO OFF
+setlocal EnableDelayedExpansion
 mode con cols=71 lines=60
 COLOR 0F
 TITLE Orange Tool命令行
@@ -34,23 +35,24 @@ ECHO.
 ECHOC {0B}=--------------------------------------------------------------------={0F}{\n}
 ECHOC {0E}[请输入命令]{0F}
 set /p cmd=
-if "%cmd%"=="v" (
+if /i "!cmd!"=="v" (
     tasklist | find "mmc.exe" 1>nul 2>nul && ECHOC {0A}                                                 [设备管理器已打开]{0F}{\n}&& goto CMD-CONTINUE
     start %windir%\system32\devmgmt.msc & goto CMD-CONTINUE)
-if "%cmd%"=="" (
+if not defined cmd (
     ECHOC {0C}                                                        [命令不能为空]{0F}{\n}
     goto CMD-CONTINUE
 )
-if "%cmd%"=="cls" goto CMD
-if "%cmd%"=="CLS" goto CMD
-if "%cmd%"=="exit" exit
-if "%cmd%"=="EXIT" exit
+if /i "!cmd!"=="cls" goto CMD
+if /i "!cmd!"=="exit" exit
 rem 这里可以添加cc命令的处理逻辑
-if "%cmd%"=="cc" goto CMD-CONTINUE
+if /i "!cmd!"=="cc" goto CMD-CONTINUE
 
 rem 执行用户输入的命令
+setlocal DisableDelayedExpansion
 %cmd%
-if %ERRORLEVEL% EQU 0 (
+set "cmd_rc=%ERRORLEVEL%"
+endlocal & set "cmd_rc=%cmd_rc%"
+if %cmd_rc% EQU 0 (
     ECHOC {0A}                                                      [命令执行成功]{0F}{\n}
 ) else (
     ECHOC {0C}                                                      [命令执行失败]{0F}{\n}
