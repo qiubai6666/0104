@@ -94,7 +94,9 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         if (index.column() == SelectColumn || index.column() == StatusColumn) {
             if (!entry.note.isEmpty()) return entry.note;
             if (entry.hardBlocked)
-                return QStringLiteral("该分区受保护，仅允许回读。");
+                return VisualFlash::frpPartition(entry.name)
+                           ? QStringLiteral("该分区不允许写入，仅可回读或擦除（擦除需二次确认）。")
+                           : QStringLiteral("该分区受保护，仅允许回读。");
             if (entry.softProtected)
                 return QStringLiteral("保护分区：关闭「保护分区」后才能写入或擦除。");
             return QVariant();

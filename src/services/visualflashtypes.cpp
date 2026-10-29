@@ -67,6 +67,16 @@ bool softProtectedPartition(const QString &name) {
   return softProtectedNames().contains(Ouga::baseName(name));
 }
 
+bool frpPartition(const QString &name) {
+  return Ouga::baseName(name) == QStringLiteral("frp");
+}
+
+bool containsFrp(const QVector<PartitionEntry> &items) {
+  for (const PartitionEntry &item : items)
+    if (frpPartition(item.name)) return true;
+  return false;
+}
+
 bool hardBlockedPartition(const QString &name) {
   // Ouga::blockedImageName 同时把 userdata/metadata 视为禁止镜像；
   // 可视刷写里这两项由「保护分区」开关放行，因此只保留其余硬禁项。
@@ -78,7 +88,9 @@ void applyProtection(PartitionEntry *entry) {
   entry->hardBlocked = hardBlockedPartition(entry->name);
   entry->softProtected = softProtectedPartition(entry->name);
   if (entry->hardBlocked)
-    entry->note = QStringLiteral("受保护：不允许写入或擦除，仅可回读");
+    entry->note = frpPartition(entry->name)
+        ? QStringLiteral("受保护：不允许写入，仅可回读或擦除（擦除需二次确认）")
+        : QStringLiteral("受保护：不允许写入或擦除，仅可回读");
   else if (entry->softProtected)
     entry->note = QStringLiteral("保护分区：需关闭「保护分区」后才能写入或擦除");
   if (entry->slot.isEmpty() || entry->slot == QStringLiteral("-"))
@@ -110,15 +122,17 @@ QVector<PartitionEntry> backupItems(const QVector<PartitionEntry> &visible,
 }
 
 QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions,
-                           Transport transport) {
+                           Transport transport, Operation operation) {
   if (items.isEmpty()) return QStringLiteral("请先勾选要操作的分区。");
-  QStringList hard, soft, invalid, adbSuper, adbMounted;
+  QStringList hard, hardWrite, soft, invalid, adbSuper, adbMounted;
   for (const PartitionEntry &item : items) {
     const bool adb = transport == Transport::Adb;
+    const bool frp = frpPartition(item.name);
     if (!validPartitionName(item.name))
       invalid.append(item.name.isEmpty() ? QStringLiteral("(空名称)") : item.name);
-    else if (item.hardBlocked || hardBlockedPartition(item.name))
-      hard.append(item.name);
+    else if ((item.hardBlocked || hardBlockedPartition(item.name)) &&
+             !(frp && operation == Operation::Erase))
+      (frp ? hardWrite : hard).append(item.name);
     else if (adb && Ouga::baseName(item.name) == QStringLiteral("super"))
       adbSuper.append(item.name);
     else if (adb && item.mounted)
@@ -128,9 +142,16 @@ QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPar
   }
   if (!invalid.isEmpty())
     return QStringLiteral("分区名不合法：%1").arg(invalid.join(QStringLiteral("、")));
-  if (!hard.isEmpty())
-    return QStringLiteral("%1 仅支持回读，不能写入或擦除。")
-        .arg(hard.join(QStringLiteral("、")));
+  if (!hard.isEmpty() || !hardWrite.isEmpty()) {
+    QStringList reasons;
+    if (!hard.isEmpty())
+      reasons << QStringLiteral("%1 仅支持回读，不能写入或擦除。")
+                     .arg(hard.join(QStringLiteral("、")));
+    if (!hardWrite.isEmpty())
+      reasons << QStringLiteral("%1 不允许写入，仅可回读或擦除（擦除需二次确认）。")
+                     .arg(hardWrite.join(QStringLiteral("、")));
+    return reasons.join(QLatin1Char(' '));
+  }
   if (!adbSuper.isEmpty())
     return QStringLiteral("%1 在开机 ADB 模式下由动态分区占用，写入或擦除不会生效；"
                           "请改用 Fastboot/FastbootD。")

@@ -20,6 +20,8 @@ private slots:
     void validatesNamesAndPaths();
     void blocksWrites();
     void blocksAdbUnsafeWrites();
+    void frpWriteBlockedButEraseAllowed();
+    void frpDetectionIsExact();
     void detectsStreamErrorLines();
     void detectsSparseMagic();
     void parsesFastbootTable();
@@ -64,6 +66,21 @@ void VisualFlashTests::classifiesProtection()
     QVERIFY(entry.softProtected);
     QVERIFY(!entry.hardBlocked);
     QVERIFY(entry.note.contains(QStringLiteral("保护分区")));
+
+    VisualFlash::PartitionEntry frp;
+    frp.name = QStringLiteral("frp");
+    VisualFlash::applyProtection(&frp);
+    QVERIFY(frp.hardBlocked);
+    QVERIFY(frp.note.contains(QStringLiteral("不允许写入")));
+    QVERIFY(frp.note.contains(QStringLiteral("仅可回读或擦除")));
+    QVERIFY(frp.note.contains(QStringLiteral("二次确认")));
+
+    VisualFlash::PartitionEntry misc;
+    misc.name = QStringLiteral("misc");
+    VisualFlash::applyProtection(&misc);
+    QVERIFY(misc.hardBlocked);
+    QVERIFY(misc.note.contains(QStringLiteral("不允许写入或擦除")));
+    QVERIFY(!misc.note.contains(QStringLiteral("二次确认")));
 }
 
 void VisualFlashTests::validatesNamesAndPaths()
@@ -86,16 +103,16 @@ void VisualFlashTests::validatesNamesAndPaths()
 void VisualFlashTests::blocksWrites()
 {
     QVector<VisualFlash::PartitionEntry> items;
-    QVERIFY(!VisualFlash::writeBlockedReason(items, true,
-                                             VisualFlash::Transport::Fastboot)
+    QVERIFY(!VisualFlash::writeBlockedReason(items, true, VisualFlash::Transport::Fastboot,
+                                             VisualFlash::Operation::Write)
                  .isEmpty());
 
     VisualFlash::PartitionEntry boot;
     boot.name = QStringLiteral("boot_a");
     VisualFlash::applyProtection(&boot);
     items.append(boot);
-    QVERIFY(VisualFlash::writeBlockedReason(items, true,
-                                            VisualFlash::Transport::Fastboot)
+    QVERIFY(VisualFlash::writeBlockedReason(items, true, VisualFlash::Transport::Fastboot,
+                                            VisualFlash::Operation::Write)
                 .isEmpty());
 
     VisualFlash::PartitionEntry data;
@@ -103,11 +120,12 @@ void VisualFlashTests::blocksWrites()
     VisualFlash::applyProtection(&data);
     items.append(data);
     const QString protectedReason =
-        VisualFlash::writeBlockedReason(items, true, VisualFlash::Transport::Fastboot);
+        VisualFlash::writeBlockedReason(items, true, VisualFlash::Transport::Fastboot,
+                                        VisualFlash::Operation::Write);
     QVERIFY(protectedReason.contains(QStringLiteral("userdata")));
     QVERIFY(protectedReason.contains(QStringLiteral("保护分区")));
-    QVERIFY(VisualFlash::writeBlockedReason(items, false,
-                                            VisualFlash::Transport::Fastboot)
+    QVERIFY(VisualFlash::writeBlockedReason(items, false, VisualFlash::Transport::Fastboot,
+                                            VisualFlash::Operation::Write)
                 .isEmpty());
 
     QVector<VisualFlash::PartitionEntry> hardOnly;
@@ -116,9 +134,11 @@ void VisualFlashTests::blocksWrites()
     VisualFlash::applyProtection(&frp);
     hardOnly.append(frp);
     const QString hardReason =
-        VisualFlash::writeBlockedReason(hardOnly, false, VisualFlash::Transport::Fastboot);
+        VisualFlash::writeBlockedReason(hardOnly, false, VisualFlash::Transport::Fastboot,
+                                        VisualFlash::Operation::Write);
     QVERIFY(hardReason.contains(QStringLiteral("frp")));
-    QVERIFY(hardReason.contains(QStringLiteral("仅支持回读")));
+    QVERIFY(hardReason.contains(QStringLiteral("不允许写入")));
+    QVERIFY(hardReason.contains(QStringLiteral("仅可回读或擦除")));
 }
 
 void VisualFlashTests::blocksAdbUnsafeWrites()
@@ -128,11 +148,12 @@ void VisualFlashTests::blocksAdbUnsafeWrites()
     super.blockPath = QStringLiteral("/dev/block/by-name/super");
     VisualFlash::applyProtection(&super);
     const QVector<VisualFlash::PartitionEntry> superItems{super};
-    QVERIFY(VisualFlash::writeBlockedReason(superItems, false,
-                                            VisualFlash::Transport::Fastboot)
+    QVERIFY(VisualFlash::writeBlockedReason(superItems, false, VisualFlash::Transport::Fastboot,
+                                            VisualFlash::Operation::Write)
                 .isEmpty());
     const QString superReason =
-        VisualFlash::writeBlockedReason(superItems, false, VisualFlash::Transport::Adb);
+        VisualFlash::writeBlockedReason(superItems, false, VisualFlash::Transport::Adb,
+                                        VisualFlash::Operation::Write);
     QVERIFY(superReason.contains(QStringLiteral("super")));
     QVERIFY(superReason.contains(QStringLiteral("Fastboot")));
 
@@ -141,10 +162,11 @@ void VisualFlashTests::blocksAdbUnsafeWrites()
     boot.mounted = true;
     VisualFlash::applyProtection(&boot);
     const QVector<VisualFlash::PartitionEntry> bootItems{boot};
-    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true,
-                                            VisualFlash::Transport::Fastboot)
+    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true, VisualFlash::Transport::Fastboot,
+                                            VisualFlash::Operation::Write)
                 .isEmpty());
-    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true, VisualFlash::Transport::Adb)
+    QVERIFY(VisualFlash::writeBlockedReason(bootItems, true, VisualFlash::Transport::Adb,
+                                            VisualFlash::Operation::Write)
                 .contains(QStringLiteral("挂载")));
 
     VisualFlash::PartitionEntry data;
@@ -152,9 +174,100 @@ void VisualFlashTests::blocksAdbUnsafeWrites()
     data.mounted = true;
     VisualFlash::applyProtection(&data);
     const QString mountedReason = VisualFlash::writeBlockedReason(
-        QVector<VisualFlash::PartitionEntry>{data}, true, VisualFlash::Transport::Adb);
+        QVector<VisualFlash::PartitionEntry>{data}, true, VisualFlash::Transport::Adb,
+        VisualFlash::Operation::Write);
     QVERIFY(mountedReason.contains(QStringLiteral("挂载")));
     QVERIFY(!mountedReason.contains(QStringLiteral("属于保护分区")));
+}
+
+void VisualFlashTests::frpWriteBlockedButEraseAllowed()
+{
+    VisualFlash::PartitionEntry frp;
+    frp.name = QStringLiteral("frp");
+    frp.blockPath = QStringLiteral("/dev/block/by-name/frp");
+    VisualFlash::applyProtection(&frp);
+    const QVector<VisualFlash::PartitionEntry> frpItems{frp};
+
+    for (const auto transport :
+         {VisualFlash::Transport::Adb, VisualFlash::Transport::Fastboot}) {
+        const QString writeReason = VisualFlash::writeBlockedReason(
+            frpItems, false, transport, VisualFlash::Operation::Write);
+        QVERIFY(writeReason.contains(QStringLiteral("不允许写入")));
+        QVERIFY(VisualFlash::writeBlockedReason(frpItems, false, transport,
+                                                VisualFlash::Operation::Erase)
+                    .isEmpty());
+        QVERIFY(VisualFlash::writeBlockedReason(frpItems, true, transport,
+                                                VisualFlash::Operation::Erase)
+                    .isEmpty());
+    }
+
+    VisualFlash::PartitionEntry mountedFrp = frp;
+    mountedFrp.mounted = true;
+    QVERIFY(VisualFlash::writeBlockedReason(QVector<VisualFlash::PartitionEntry>{mountedFrp},
+                                            false, VisualFlash::Transport::Adb,
+                                            VisualFlash::Operation::Erase)
+                .contains(QStringLiteral("挂载")));
+    QVERIFY(VisualFlash::writeBlockedReason(QVector<VisualFlash::PartitionEntry>{mountedFrp},
+                                            false, VisualFlash::Transport::Fastboot,
+                                            VisualFlash::Operation::Erase)
+                .isEmpty());
+
+    VisualFlash::PartitionEntry data;
+    data.name = QStringLiteral("userdata");
+    VisualFlash::applyProtection(&data);
+    const QString mixedReason = VisualFlash::writeBlockedReason(
+        QVector<VisualFlash::PartitionEntry>{frp, data}, true, VisualFlash::Transport::Adb,
+        VisualFlash::Operation::Erase);
+    QVERIFY(mixedReason.contains(QStringLiteral("userdata")));
+    QVERIFY(mixedReason.contains(QStringLiteral("保护分区")));
+    QVERIFY(!mixedReason.contains(QStringLiteral("frp")));
+
+    VisualFlash::PartitionEntry misc;
+    misc.name = QStringLiteral("misc");
+    VisualFlash::applyProtection(&misc);
+    const QString writeMixed = VisualFlash::writeBlockedReason(
+        QVector<VisualFlash::PartitionEntry>{frp, misc}, false,
+        VisualFlash::Transport::Fastboot, VisualFlash::Operation::Write);
+    QVERIFY(writeMixed.contains(QStringLiteral("misc")));
+    QVERIFY(writeMixed.contains(QStringLiteral("frp")));
+    QVERIFY(writeMixed.contains(QStringLiteral("仅可回读或擦除")));
+    QVERIFY(writeMixed.contains(QStringLiteral("仅支持回读")));
+    const QString eraseMixed = VisualFlash::writeBlockedReason(
+        QVector<VisualFlash::PartitionEntry>{frp, misc}, false,
+        VisualFlash::Transport::Fastboot, VisualFlash::Operation::Erase);
+    QVERIFY(eraseMixed.contains(QStringLiteral("misc")));
+    QVERIFY(!eraseMixed.contains(QStringLiteral("frp")));
+
+    for (const QString &name : {QStringLiteral("gpt_main0"), QStringLiteral("misc"),
+                                QStringLiteral("prog_firehose_ddr"),
+                                QStringLiteral("super_empty"), QStringLiteral("payload")}) {
+        VisualFlash::PartitionEntry entry;
+        entry.name = name;
+        VisualFlash::applyProtection(&entry);
+        QVERIFY2(!VisualFlash::writeBlockedReason(QVector<VisualFlash::PartitionEntry>{entry},
+                                                  false, VisualFlash::Transport::Fastboot,
+                                                  VisualFlash::Operation::Erase)
+                      .isEmpty(),
+                 qPrintable(name));
+    }
+}
+
+void VisualFlashTests::frpDetectionIsExact()
+{
+    QVERIFY(VisualFlash::frpPartition(QStringLiteral("frp")));
+    QVERIFY(VisualFlash::frpPartition(QStringLiteral("FRP")));
+    QVERIFY(VisualFlash::frpPartition(QStringLiteral("frp_b")));
+    QVERIFY(!VisualFlash::frpPartition(QStringLiteral("frp_tool")));
+    QVERIFY(!VisualFlash::frpPartition(QStringLiteral("boot")));
+    QVERIFY(!VisualFlash::frpPartition(QString()));
+
+    VisualFlash::PartitionEntry frp;
+    frp.name = QStringLiteral("frp");
+    VisualFlash::PartitionEntry boot;
+    boot.name = QStringLiteral("boot_a");
+    QVERIFY(VisualFlash::containsFrp(QVector<VisualFlash::PartitionEntry>{boot, frp}));
+    QVERIFY(!VisualFlash::containsFrp(QVector<VisualFlash::PartitionEntry>{boot}));
+    QVERIFY(!VisualFlash::containsFrp(QVector<VisualFlash::PartitionEntry>{}));
 }
 
 void VisualFlashTests::detectsStreamErrorLines()
@@ -476,6 +589,20 @@ void VisualFlashTests::modelTracksSelectionAndStatus()
              QStringLiteral("a"));
     QCOMPARE(model.index(2, PartitionTableModel::SlotColumn).data(Qt::DisplayRole).toString(),
              QStringLiteral("-"));
+    // frp 可擦不可写；绑定镜像清空 note 后，兜底 tooltip 仍要说明可擦除。
+    QVERIFY(model.index(2, PartitionTableModel::SelectColumn)
+                .data(Qt::ToolTipRole)
+                .toString()
+                .contains(QStringLiteral("擦除")));
+    model.setImage(2, QStringLiteral("/tmp/frp.img"));
+    QVERIFY(model.index(2, PartitionTableModel::SelectColumn)
+                .data(Qt::ToolTipRole)
+                .toString()
+                .contains(QStringLiteral("擦除")));
+    QVERIFY(!model.index(0, PartitionTableModel::SelectColumn)
+                 .data(Qt::ToolTipRole)
+                 .toString()
+                 .contains(QStringLiteral("擦除")));
 
     QSignalSpy changed(&model, &PartitionTableModel::selectionChanged);
     QVERIFY(model.setData(model.index(0, PartitionTableModel::SelectColumn), Qt::Checked,

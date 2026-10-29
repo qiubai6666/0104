@@ -519,9 +519,12 @@ void VisualFlashWindow::updateActions()
     for (const auto &item : items)
         if (item.imagePath.isEmpty()) allBound = false;
     const bool tableAdb = m_snapshot.mode.isEmpty() ? adb : m_snapshot.mode == QStringLiteral("ADB");
-    const QString reason = VisualFlash::writeBlockedReason(
-        items, m_protect->isChecked(),
-        tableAdb ? VisualFlash::Transport::Adb : VisualFlash::Transport::Fastboot);
+    const VisualFlash::Transport transport =
+        tableAdb ? VisualFlash::Transport::Adb : VisualFlash::Transport::Fastboot;
+    const QString writeReason = VisualFlash::writeBlockedReason(
+        items, m_protect->isChecked(), transport, VisualFlash::Operation::Write);
+    const QString eraseReason = VisualFlash::writeBlockedReason(
+        items, m_protect->isChecked(), transport, VisualFlash::Operation::Erase);
 
     m_search->setEnabled(!busy);
     m_protect->setEnabled(!busy);
@@ -541,11 +544,16 @@ void VisualFlashWindow::updateActions()
     m_write->setToolTip(!hasSelection ? QStringLiteral("请先勾选要写入的分区。")
                         : !allBound ? QStringLiteral("%1 个已选分区还没有镜像，点击后可直接选择。")
                                           .arg(m_model->selectedCount() - m_model->boundCount())
-                        : !reason.isEmpty() ? reason
-                                            : QStringLiteral("把已绑定镜像写入所选分区。"));
-    m_erase->setToolTip(!hasSelection ? QStringLiteral("请先勾选要擦除的分区。")
-                         : !reason.isEmpty() ? reason
-                                             : QStringLiteral("擦除所选分区，不可恢复。"));
+                        : !writeReason.isEmpty() ? writeReason
+                                                 : QStringLiteral("把已绑定镜像写入所选分区。"));
+    m_erase->setToolTip(
+        !hasSelection ? QStringLiteral("请先勾选要擦除的分区。")
+        : !eraseReason.isEmpty()
+            ? eraseReason
+            : VisualFlash::containsFrp(items)
+                  ? QStringLiteral("擦除所选分区，不可恢复。frp 擦除会清除 FRP 锁定数据，"
+                                   "需在确认框中再次确认。")
+                  : QStringLiteral("擦除所选分区，不可恢复。"));
     m_readback->setToolTip(adb ? QStringLiteral("把所选分区回读为本地 .img/.bin 裸块镜像。")
                                : QStringLiteral("回读只支持开机 ADB 模式；Fastboot 没有读取分区的命令。"));
     m_backupAll->setToolTip(
@@ -711,9 +719,11 @@ bool VisualFlashWindow::confirmWrite(const QVector<VisualFlash::PartitionEntry> 
 
 bool VisualFlashWindow::confirmErase(const QVector<VisualFlash::PartitionEntry> &items)
 {
+    const bool hasFrp = VisualFlash::containsFrp(items);
     QDialog dialog(this);
+    dialog.setObjectName(QStringLiteral("VisualFlashEraseConfirmDialog"));
     dialog.setWindowTitle(QStringLiteral("确认擦除分区"));
-    dialog.setMinimumWidth(440);
+    dialog.setMinimumWidth(hasFrp ? 480 : 440);
     auto *layout = new QVBoxLayout(&dialog);
     auto *text = new QLabel(
         QStringLiteral("即将擦除 %1 个分区：\n\n%2\n\n擦除后原数据不可恢复，"
@@ -722,25 +732,53 @@ bool VisualFlashWindow::confirmErase(const QVector<VisualFlash::PartitionEntry> 
         &dialog);
     text->setWordWrap(true);
     layout->addWidget(text);
+    if (hasFrp) {
+        auto *warning = new QLabel(
+            QStringLiteral("警告：所选分区包含 frp。擦除会清除 FRP 分区中的锁定数据且不可恢复；"
+                           "这不会解锁 Bootloader，也不保证能绕过锁屏或账号验证。"
+                           "请仅在已获得设备所有者授权时继续。"),
+            &dialog);
+        warning->setObjectName(QStringLiteral("VisualFlashEraseFrpWarning"));
+        warning->setWordWrap(true);
+        warning->setStyleSheet(QStringLiteral("color:#B42318; font-weight:600;"));
+        layout->addWidget(warning);
+    }
     auto *agree = new QCheckBox(QStringLiteral("我确认要擦除上述分区"), &dialog);
+    agree->setObjectName(QStringLiteral("VisualFlashEraseConfirmCheckBox"));
     agree->setFocus();
     layout->addWidget(agree);
-    auto *hint = new QLabel(QStringLiteral("勾选上面的确认项后，「开始擦除」才可用"), &dialog);
+    QCheckBox *frpAgree = nullptr;
+    if (hasFrp) {
+        frpAgree = new QCheckBox(
+            QStringLiteral("我确认擦除 frp，并已知晓会清除 FRP 锁定数据且无法恢复"), &dialog);
+        frpAgree->setObjectName(QStringLiteral("VisualFlashEraseFrpConfirmCheckBox"));
+        layout->addWidget(frpAgree);
+    }
+    auto *hint = new QLabel(
+        hasFrp ? QStringLiteral("需要同时勾选两项确认后，「开始擦除」才可用")
+               : QStringLiteral("勾选上面的确认项后，「开始擦除」才可用"),
+        &dialog);
     hint->setStyleSheet(QStringLiteral("color:#94A3B8; font-size:11px;"));
     layout->addWidget(hint);
-    connect(agree, &QCheckBox::toggled, hint,
-            [hint](bool checked) { hint->setVisible(!checked); });
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel,
                                          &dialog);
-    buttons->button(QDialogButtonBox::Ok)->setText(QStringLiteral("开始擦除"));
-    buttons->button(QDialogButtonBox::Ok)->setEnabled(false);
+    auto *ok = buttons->button(QDialogButtonBox::Ok);
+    ok->setObjectName(QStringLiteral("VisualFlashEraseConfirmOkButton"));
+    ok->setText(QStringLiteral("开始擦除"));
+    ok->setEnabled(false);
     buttons->button(QDialogButtonBox::Cancel)->setText(QStringLiteral("取消"));
     layout->addWidget(buttons);
-    connect(agree, &QCheckBox::toggled, buttons->button(QDialogButtonBox::Ok),
-            &QWidget::setEnabled);
+    const auto refresh = [=] {
+        const bool ready = agree->isChecked() && (!frpAgree || frpAgree->isChecked());
+        ok->setEnabled(ready);
+        hint->setVisible(!ready);
+    };
+    connect(agree, &QCheckBox::toggled, &dialog, refresh);
+    if (frpAgree) connect(frpAgree, &QCheckBox::toggled, &dialog, refresh);
     connect(buttons, &QDialogButtonBox::accepted, &dialog, &QDialog::accept);
     connect(buttons, &QDialogButtonBox::rejected, &dialog, &QDialog::reject);
-    return dialog.exec() == QDialog::Accepted;
+    const bool accepted = dialog.exec() == QDialog::Accepted;
+    return accepted && agree->isChecked() && (!frpAgree || frpAgree->isChecked());
 }
 
 bool VisualFlashWindow::chooseBackupFormat(const QString &title, QString *extension)
@@ -788,7 +826,8 @@ void VisualFlashWindow::writeSelected()
     const QString reason = VisualFlash::writeBlockedReason(
         items, m_protect->isChecked(),
         snapshot.mode == QStringLiteral("ADB") ? VisualFlash::Transport::Adb
-                                               : VisualFlash::Transport::Fastboot);
+                                               : VisualFlash::Transport::Fastboot,
+        VisualFlash::Operation::Write);
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法写入"), reason);
         return;
@@ -861,7 +900,8 @@ void VisualFlashWindow::eraseSelected()
     const QString reason = VisualFlash::writeBlockedReason(
         items, m_protect->isChecked(),
         snapshot.mode == QStringLiteral("ADB") ? VisualFlash::Transport::Adb
-                                               : VisualFlash::Transport::Fastboot);
+                                               : VisualFlash::Transport::Fastboot,
+        VisualFlash::Operation::Erase);
     if (!reason.isEmpty()) {
         QMessageBox::warning(this, QStringLiteral("无法擦除"), reason);
         return;

@@ -259,8 +259,12 @@ private slots:
     void visualFlashReadbackRunsAndFinishes();
     void visualFlashAdbWriteSucceeds();
     void visualFlashAdbWriteFailsOnStderr();
+    void visualFlashAdbEraseFrpSucceeds();
+    void visualFlashFastbootEraseFrpSucceeds();
     void visualFlashRejectsUnsafeAdbWrite_data();
     void visualFlashRejectsUnsafeAdbWrite();
+    void visualFlashFrpEraseRequiresDoubleConfirm();
+    void visualFlashEraseWithoutFrpKeepsSingleConfirm();
     void visualFlashRejectsChangedTarget();
     void visualFlashModalRejectsChangedTable();
     void visualFlashReadbackKeepsExistingFile_data();
@@ -1243,6 +1247,8 @@ void DeviceOperationTests::visualFlashRejectsUnsafeAdbWrite_data()
                                       << QStringLiteral("挂载");
     QTest::newRow("super") << QStringLiteral("super") << false << false
                            << QStringLiteral("super");
+    QTest::newRow("frp") << QStringLiteral("frp") << false << false
+                         << QStringLiteral("不允许写入");
 }
 
 void DeviceOperationTests::visualFlashRejectsUnsafeAdbWrite()
@@ -1282,6 +1288,169 @@ void DeviceOperationTests::visualFlashRejectsUnsafeAdbWrite()
     QVERIFY2(error.contains(expected), qPrintable(error));
     QVERIFY(!service.isBusy());
     QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::visualFlashAdbEraseFrpSucceeds()
+{
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    DeviceManager *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("frp");
+    entry.bytes = 512 * 1024;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/frp");
+    VisualFlash::applyProtection(&entry);
+    QVERIFY(entry.hardBlocked);
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Erase;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+    request.protectPartitions = true;
+
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() == 1, 10000);
+    QVERIFY(finished.first().value(0).toBool());
+    QCOMPARE(items.count(), 1);
+    QVERIFY(items.first().value(1).toBool());
+    QVERIFY(audit().contains(QStringLiteral("blkdiscard -f /dev/block/by-name/frp")));
+    QVERIFY(!audit().contains(QStringLiteral("\"exec-in\"")));
+}
+
+void DeviceOperationTests::visualFlashFastbootEraseFrpSucceeds()
+{
+    QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
+    DeviceCheckWindow detector;
+    awaitFastboot(detector);
+
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("frp");
+    entry.bytes = 512 * 1024;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/frp");
+    VisualFlash::applyProtection(&entry);
+
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Erase;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("Fastboot");
+    request.items = QVector<VisualFlash::PartitionEntry>{entry};
+    request.protectPartitions = true;
+
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY_WITH_TIMEOUT(finished.count() == 1, 10000);
+    QVERIFY(finished.first().value(0).toBool());
+    QVERIFY(audit().contains(
+        QStringLiteral("[\"fastboot\",\"-s\",\"mock-serial\",\"erase\",\"frp\"]")));
+}
+
+void DeviceOperationTests::visualFlashFrpEraseRequiresDoubleConfirm()
+{
+    VisualFlashWindow window;
+    VisualFlash::PartitionEntry frp;
+    frp.name = QStringLiteral("frp");
+    frp.bytes = 512 * 1024;
+    frp.blockPath = QStringLiteral("/dev/block/by-name/frp");
+    VisualFlash::applyProtection(&frp);
+
+    bool sawDialog = false;
+    bool sawWarning = false;
+    bool initialDisabled = false;
+    bool firstOnlyDisabled = false;
+    bool bothEnabled = false;
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QStringLiteral("VisualFlashEraseConfirmDialog"))
+            return;
+        auto *ok = dialog->findChild<QPushButton *>(
+            QStringLiteral("VisualFlashEraseConfirmOkButton"));
+        auto *first = dialog->findChild<QCheckBox *>(
+            QStringLiteral("VisualFlashEraseConfirmCheckBox"));
+        auto *second = dialog->findChild<QCheckBox *>(
+            QStringLiteral("VisualFlashEraseFrpConfirmCheckBox"));
+        auto *warning = dialog->findChild<QLabel *>(
+            QStringLiteral("VisualFlashEraseFrpWarning"));
+        timer.stop();
+        if (!ok || !first || !second || !warning) {
+            dialog->reject();
+            return;
+        }
+        sawDialog = true;
+        sawWarning = warning->text().contains(QStringLiteral("frp")) &&
+                     warning->text().contains(QStringLiteral("不可恢复"));
+        initialDisabled = !ok->isEnabled();
+        first->setChecked(true);
+        firstOnlyDisabled = !ok->isEnabled();
+        second->setChecked(true);
+        bothEnabled = ok->isEnabled();
+        dialog->reject();
+    });
+    timer.start(10);
+    QVERIFY(!window.confirmErase(QVector<VisualFlash::PartitionEntry>{frp}));
+    QVERIFY(sawDialog);
+    QVERIFY(sawWarning);
+    QVERIFY(initialDisabled);
+    QVERIFY(firstOnlyDisabled);
+    QVERIFY(bothEnabled);
+}
+
+void DeviceOperationTests::visualFlashEraseWithoutFrpKeepsSingleConfirm()
+{
+    VisualFlashWindow window;
+    VisualFlash::PartitionEntry boot;
+    boot.name = QStringLiteral("boot_a");
+    boot.bytes = 1024 * 1024;
+    boot.blockPath = QStringLiteral("/dev/block/by-name/boot_a");
+    VisualFlash::applyProtection(&boot);
+
+    bool sawDialog = false;
+    bool singleCheckBox = false;
+    bool noFrpWarning = false;
+    bool initialDisabled = false;
+    bool checkedEnabled = false;
+    QTimer timer;
+    connect(&timer, &QTimer::timeout, &window, [&] {
+        auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+        if (!dialog || dialog->objectName() != QStringLiteral("VisualFlashEraseConfirmDialog"))
+            return;
+        timer.stop();
+        auto *ok = dialog->findChild<QPushButton *>(
+            QStringLiteral("VisualFlashEraseConfirmOkButton"));
+        auto *first = dialog->findChild<QCheckBox *>(
+            QStringLiteral("VisualFlashEraseConfirmCheckBox"));
+        if (!ok || !first) {
+            dialog->reject();
+            return;
+        }
+        sawDialog = true;
+        singleCheckBox = dialog->findChildren<QCheckBox *>().size() == 1;
+        noFrpWarning = dialog->findChild<QLabel *>(
+                           QStringLiteral("VisualFlashEraseFrpWarning")) == nullptr;
+        initialDisabled = !ok->isEnabled();
+        first->setChecked(true);
+        checkedEnabled = ok->isEnabled();
+        dialog->reject();
+    });
+    timer.start(10);
+    QVERIFY(!window.confirmErase(QVector<VisualFlash::PartitionEntry>{boot}));
+    QVERIFY(sawDialog);
+    QVERIFY(singleCheckBox);
+    QVERIFY(noFrpWarning);
+    QVERIFY(initialDisabled);
+    QVERIFY(checkedEnabled);
 }
 
 void DeviceOperationTests::instanceLockExcludesOtherProcess()

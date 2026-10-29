@@ -207,8 +207,11 @@ bool VisualFlashService::start(const VisualFlash::Request &request, QString *err
         const VisualFlash::Transport transport = mode == DeviceManager::ADB
                                                      ? VisualFlash::Transport::Adb
                                                      : VisualFlash::Transport::Fastboot;
+        const VisualFlash::Operation operation =
+            request.kind == VisualFlash::JobKind::Flash ? VisualFlash::Operation::Write
+                                                        : VisualFlash::Operation::Erase;
         const QString blocked = VisualFlash::writeBlockedReason(
-            request.items, request.protectPartitions, transport);
+            request.items, request.protectPartitions, transport, operation);
         if (!blocked.isEmpty()) {
             if (error) *error = blocked;
             return false;

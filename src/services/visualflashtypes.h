@@ -17,6 +17,9 @@ enum class RowStatus { Idle, Queued, Running, Ok, Failed, Skipped };
 // Fastboot 同时覆盖 FastbootD；ADB 指开机系统下的 exec-in/exec-out。
 enum class Transport { Adb, Fastboot };
 
+// 写和擦共用保护规则，但 frp 只对擦除放行，因此调用点必须显式声明操作。
+enum class Operation { Write, Erase };
+
 struct PartitionEntry {
   QString name;                 // boot_a
   qint64 bytes = 0;             // 0 表示大小未知
@@ -28,7 +31,7 @@ struct PartitionEntry {
   bool selected = false;
   bool logical = false;
   bool mounted = false;         // ADB 读表时 /proc/mounts 显示已挂载
-  bool hardBlocked = false;     // 永久禁止写/擦
+  bool hardBlocked = false;     // 永久禁止写入；frp 例外允许擦除
   bool softProtected = false;   // 关闭「保护分区」后可写/擦
   RowStatus status = RowStatus::Idle;
 };
@@ -64,12 +67,15 @@ bool validBlockPath(const QString &path, const QString &name);
 
 bool hardBlockedPartition(const QString &name);
 bool softProtectedPartition(const QString &name);
+bool frpPartition(const QString &name);
+bool containsFrp(const QVector<PartitionEntry> &items);
 void applyProtection(PartitionEntry *entry);
 
-// 返回空串表示可以写入/擦除；否则给出面向用户的拒绝原因。
+// 返回空串表示可以执行该操作；否则给出面向用户的拒绝原因。
 // 回读不经过此判断，受保护分区仍然可以被读取。
+// frp 写入始终拒绝，擦除放行；其余硬禁分区写入和擦除都拒绝。
 QString writeBlockedReason(const QVector<PartitionEntry> &items, bool protectPartitions,
-                           Transport transport);
+                           Transport transport, Operation operation);
 
 // 设备端输出中第一条明确的错误行；空串表示未发现错误。
 QString streamErrorLine(const QString &text);
