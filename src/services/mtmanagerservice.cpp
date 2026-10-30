@@ -11,9 +11,11 @@ const QUrl kPage(QStringLiteral("https://mt.cc/download/"));
 const qint64 kMaxPage = 4 * 1024 * 1024;
 }
 
-MtManagerService::MtManagerService(QObject *parent, QNetworkAccessManager *network, const QString &downloadRoot)
+MtManagerService::MtManagerService(QObject *parent, QNetworkAccessManager *network, const QString &downloadRoot,
+                                   int versionCacheSeconds)
     : QObject(parent), m_network(network ? network : new QNetworkAccessManager(this)),
-      m_root(downloadRoot.isEmpty() ? OpenList::defaultDownloadRoot() : downloadRoot) {
+      m_root(downloadRoot.isEmpty() ? OpenList::defaultDownloadRoot() : downloadRoot),
+      m_cacheSeconds(versionCacheSeconds) {
     m_downloader = new OpenListService(this, m_network, m_root);
     connect(m_downloader, &OpenListService::progress, this, &MtManagerService::progress);
     connect(m_downloader, &OpenListService::failed, this, [this](const QString &message) {
@@ -42,10 +44,28 @@ MtManagerService::~MtManagerService() {
     if (!m_part.isEmpty()) QFile::remove(m_part);
 }
 
+void MtManagerService::prefetch() {
+    if (m_active || m_reply || cacheFresh()) return;
+    m_pagePurpose = PagePurpose::Prefetch;
+    fetchPage();
+}
 void MtManagerService::start() {
     if (m_active) return;
     m_active = true; m_received = 0; m_total = -1; m_version.clear(); m_part.clear(); m_path.clear();
+    if (cacheFresh()) {
+        m_version = m_cachedVersion;
+        emit versionReady(m_version);
+        emit log(QStringLiteral("已获取 MT 管理器版本：%1（缓存）").arg(m_version));
+        startDownload(m_cachedUrl, m_version);
+        return;
+    }
     emit log(QStringLiteral("正在获取 MT 管理器最新版本…"));
+    if (m_pagePurpose == PagePurpose::Prefetch && m_reply) {
+        // Adopt the in-flight prefetch instead of issuing a duplicate page request.
+        m_pagePurpose = PagePurpose::Task;
+        return;
+    }
+    m_pagePurpose = PagePurpose::Task;
     fetchPage();
 }
 void MtManagerService::fetchPage() {
@@ -64,22 +84,53 @@ bool MtManagerService::validDownloadUrl(const QUrl &url) {
            url.host().compare(QStringLiteral("pan.mt2.cn"), Qt::CaseInsensitive) == 0 &&
            pathPattern.match(url.path()).hasMatch();
 }
+bool MtManagerService::cacheFresh() const {
+    return m_cacheSeconds > 0 && m_cacheClock.isValid() && !m_cachedVersion.isEmpty() &&
+           m_cachedUrl.isValid() && m_cacheClock.elapsed() < qint64(m_cacheSeconds) * 1000;
+}
+void MtManagerService::storeCache(const QString &version, const QUrl &url) {
+    m_cachedVersion = version;
+    m_cachedUrl = url;
+    m_cacheClock.start();
+}
+void MtManagerService::clearCache() {
+    m_cachedVersion.clear();
+    m_cachedUrl.clear();
+    m_cacheClock.invalidate();
+}
 void MtManagerService::parsePage(QNetworkReply *reply) {
     // Retire the page reply BEFORE creating the APK reply. Page cleanup must
     // never reset the next request; otherwise its data/completion callbacks stall.
-    if (!m_active || m_reply != reply) return;
+    if (m_reply != reply) return;
+    const PagePurpose purpose = m_pagePurpose;
+    m_pagePurpose = PagePurpose::None;
     m_reply = nullptr;
     reply->deleteLater();
-    if (reply->error() != QNetworkReply::NoError) { finishFailure(QStringLiteral("获取 MT 管理器版本失败。")); return; }
+    const bool task = purpose == PagePurpose::Task;
+    if (reply->error() != QNetworkReply::NoError) {
+        if (task) finishFailure(QStringLiteral("获取 MT 管理器版本失败。"));
+        return;
+    }
     const QByteArray body = reply->read(kMaxPage + 1);
-    if (body.size() > kMaxPage) { finishFailure(QStringLiteral("版本页面过大，已停止处理。")); return; }
+    if (body.size() > kMaxPage) {
+        if (task) finishFailure(QStringLiteral("版本页面过大，已停止处理。"));
+        return;
+    }
     const QString html = QString::fromUtf8(body);
     QRegularExpression re(QStringLiteral(R"((?:https://pan\.mt2\.cn)?/apk/([0-9]{6,})/clone-target28/?(?:[^"'<>\s]*)?)"), QRegularExpression::CaseInsensitiveOption);
     auto match = re.match(html);
-    if (!match.hasMatch()) { finishFailure(QStringLiteral("未找到“本地下载（共存版 TargetSdk28）”的最新版本。")); return; }
+    if (!match.hasMatch()) {
+        if (task) finishFailure(QStringLiteral("未找到“本地下载（共存版 TargetSdk28）”的最新版本。"));
+        return;
+    }
     const QString version = match.captured(1);
     const QUrl url(match.captured(0).startsWith(QStringLiteral("https://")) ? match.captured(0) : QStringLiteral("https://pan.mt2.cn") + match.captured(0));
-    if (!validDownloadUrl(url)) { finishFailure(QStringLiteral("MT 下载链接不符合安全要求。")); return; }
+    if (!validDownloadUrl(url)) {
+        if (task) finishFailure(QStringLiteral("MT 下载链接不符合安全要求。"));
+        return;
+    }
+    storeCache(version, url);
+    if (!task) return;
     m_version = version; emit versionReady(version); emit log(QStringLiteral("已获取 MT 管理器版本：%1").arg(version));
     startDownload(url, version);
 }
@@ -183,6 +234,8 @@ void MtManagerService::finishFailure(const QString &message) {
     const auto reply = m_reply;
     m_reply = nullptr;
     m_active = false;
+    m_pagePurpose = PagePurpose::None;
+    clearCache();
     m_downloader->cancel();
     if (reply) { disconnect(reply, nullptr, this, nullptr); reply->abort(); reply->deleteLater(); }
     if (m_file.isOpen()) m_file.close(); if (!m_part.isEmpty()) QFile::remove(m_part);

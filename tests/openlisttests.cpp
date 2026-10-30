@@ -353,6 +353,111 @@ private slots:
         QVERIFY(!service.active()); QVERIFY(ready.isEmpty());
         QCOMPARE(QDir(dir.filePath(QStringLiteral("软件"))).entryList(QDir::Files).size(), 0);
     }
+    void mtPrefetchThenStartUsesCache() {
+        QTemporaryDir dir; Network network;
+        const QByteArray apk = QByteArray("PK\x03\x04",4) + QByteArray(9 * 1024 * 1024, 'p');
+        network.handler = [&](const QNetworkRequest &req, const QJsonObject &) {
+            if (req.url().host() == "mt.cc") return new Reply(req,
+                "<a href=\"https://pan.mt2.cn/apk/26091198/clone-target28\">download</a>", 200);
+            const auto range = QRegularExpression("^bytes=(\\d+)-(\\d+)$").match(QString::fromLatin1(req.rawHeader("Range")));
+            const qint64 first = range.captured(1).toLongLong(), last = range.captured(2).toLongLong();
+            auto *reply = new Reply(req, apk.mid(first, last-first+1), 206);
+            reply->setHeader("Content-Range", QByteArray("bytes ") + QByteArray::number(first) + '-' + QByteArray::number(last) + '/' + QByteArray::number(apk.size()));
+            return reply;
+        };
+        MtManagerService service(nullptr, &network, dir.path());
+        QSignalSpy ready(&service, &MtManagerService::ready), failed(&service, &MtManagerService::failed);
+        QSignalSpy version(&service, &MtManagerService::versionReady), logs(&service, &MtManagerService::log);
+        service.prefetch();
+        QTRY_VERIFY(!service.prefetching());
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(failed.isEmpty()); QVERIFY(version.isEmpty()); QVERIFY(logs.isEmpty());
+        service.prefetch(); // Fresh cache and no in-flight request: duplicate prefetch is a no-op.
+        QCOMPARE(network.requests.size(), 1);
+        service.start();
+        QTRY_COMPARE(ready.size(), 1); QVERIFY(failed.isEmpty());
+        QCOMPARE(version.size(), 1);
+        int pages = 0;
+        for (const auto &request : network.requests) if (request.url().host() == "mt.cc") ++pages;
+        QCOMPARE(pages, 1);
+        QCOMPARE(network.requests.size(), 9); // Prefetched page, MT probe, size probe, six ranges.
+        QFile file(ready[0][1].toString()); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), apk);
+    }
+    void mtPrefetchInFlightAdoptedByStart() {
+        QTemporaryDir dir; Network network;
+        const QByteArray apk = QByteArray("PK\x03\x04",4) + QByteArray(1024, 'q');
+        QPointer<Reply> page;
+        network.handler = [&](const QNetworkRequest &req, const QJsonObject &) {
+            if (req.url().host() == "mt.cc") {
+                page = new Reply(req, "<a href=\"https://pan.mt2.cn/apk/26091198/clone-target28\">download</a>",
+                                 200, {}, true);
+                return page.data();
+            }
+            auto *reply = new Reply(req, apk, 200);
+            reply->setHeader("Content-Length", QByteArray::number(apk.size()));
+            return reply;
+        };
+        MtManagerService service(nullptr, &network, dir.path());
+        QSignalSpy ready(&service, &MtManagerService::ready), failed(&service, &MtManagerService::failed);
+        QSignalSpy version(&service, &MtManagerService::versionReady);
+        service.prefetch();
+        QTRY_VERIFY(page);
+        service.start();
+        QVERIFY(service.active());
+        QCOMPARE(network.requests.size(), 1); // In-flight prefetch is adopted, not duplicated.
+        page->finishNow();
+        QTRY_COMPARE(ready.size(), 1); QVERIFY(failed.isEmpty());
+        QCOMPARE(version.size(), 1);
+        QCOMPARE(network.requests.size(), 2); // Page plus the small APK, no range probe.
+        QFile file(ready[0][1].toString()); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), apk);
+    }
+    void mtPrefetchFailureSilentThenStartRefetches() {
+        QTemporaryDir dir; Network network; int pages = 0;
+        const QByteArray apk = QByteArray("PK\x03\x04",4) + QByteArray(1024, 'r');
+        network.handler = [&](const QNetworkRequest &req, const QJsonObject &) {
+            if (req.url().host() == "mt.cc") {
+                return ++pages == 1 ? new Reply(req, "<html>server error</html>", 500) : new Reply(req,
+                    "<a href=\"https://pan.mt2.cn/apk/26091198/clone-target28\">download</a>", 200);
+            }
+            auto *reply = new Reply(req, apk, 200);
+            reply->setHeader("Content-Length", QByteArray::number(apk.size()));
+            return reply;
+        };
+        MtManagerService service(nullptr, &network, dir.path());
+        QSignalSpy ready(&service, &MtManagerService::ready), failed(&service, &MtManagerService::failed);
+        QSignalSpy logs(&service, &MtManagerService::log);
+        service.prefetch();
+        QTRY_VERIFY(!service.prefetching());
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(failed.isEmpty()); QVERIFY(logs.isEmpty());
+        service.start();
+        QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(pages, 2);
+        QVERIFY(failed.isEmpty());
+    }
+    void mtPrefetchCacheExpiry() {
+        QTemporaryDir dir; Network network; int pages = 0;
+        const QByteArray apk = QByteArray("PK\x03\x04",4) + QByteArray(1024, 's');
+        network.handler = [&](const QNetworkRequest &req, const QJsonObject &) {
+            if (req.url().host() == "mt.cc") {
+                ++pages;
+                return new Reply(req,
+                    "<a href=\"https://pan.mt2.cn/apk/26091198/clone-target28\">download</a>", 200);
+            }
+            auto *reply = new Reply(req, apk, 200);
+            reply->setHeader("Content-Length", QByteArray::number(apk.size()));
+            return reply;
+        };
+        MtManagerService service(nullptr, &network, dir.path(), 0);
+        QSignalSpy ready(&service, &MtManagerService::ready), failed(&service, &MtManagerService::failed);
+        service.prefetch();
+        QTRY_VERIFY(!service.prefetching());
+        QCOMPARE(pages, 1);
+        service.start();
+        QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(pages, 2); // Expired cache must be re-fetched, never reused.
+        QVERIFY(failed.isEmpty());
+    }
     void safety(){
         QVERIFY(OpenListService::https(QUrl("https://example.com/file"))); QVERIFY(!OpenListService::https(QUrl("http://example.com")));
         QVERIFY(!OpenListService::https(QUrl("https://user:secret@example.com")));

@@ -15,6 +15,7 @@ public:
     explicit OpenListWindow(QWidget *parent = nullptr, OpenListService *service = nullptr,
                             OpenListInstaller *installer = nullptr, const QString &desktopRoot = QString());
     bool isBusy() const { return m_busy; }
+    void prefetchMtVersion();
 protected:
     void closeEvent(QCloseEvent *event) override;
     void showEvent(QShowEvent *event) override;

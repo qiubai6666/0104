@@ -157,6 +157,11 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
             .arg(QLocale().formattedDataSize(received), total>0?QLocale().formattedDataSize(total):QStringLiteral("未知"),
                  QLocale().formattedDataSize(qint64(speed))));
     });
+    connect(m_mtService,&MtManagerService::versionReady,this,[this](const QString &version) {
+        if (!m_mtTask) return;
+        m_runFileSub->setText(QStringLiteral("已获取版本 %1 · 正在连接下载服务器…").arg(version));
+        m_status->setText(QStringLiteral("已获取 MT 管理器版本 %1，正在准备下载…").arg(version));
+    });
     connect(m_mtService,&MtManagerService::log,this,&OpenListWindow::log);
     connect(m_mtService,&MtManagerService::failed,this,[this](const QString &message) { if (!m_mtTask) return; m_mtTask=false; finish(message,false); });
     connect(m_mtService,&MtManagerService::ready,this,[this](const QString &version,const QString &file) {
@@ -263,6 +268,9 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     DeviceManager::instance()->ensureAdbOnlyMonitoring();
     connect(this,&QObject::destroyed,DeviceManager::instance(),[] { DeviceManager::instance()->releaseAdbOnlyMonitoring(); });
     updateDevice(); QTimer::singleShot(0,this,&OpenListWindow::beginListing);
+}
+void OpenListWindow::prefetchMtVersion() {
+    m_mtService->prefetch();
 }
 void OpenListWindow::setupUi() {
     setObjectName("openListWindow");

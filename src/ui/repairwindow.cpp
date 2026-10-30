@@ -139,6 +139,7 @@ void RepairWindow::onButtonClicked()
         break;
     case OpenList:
         if (!openListWindow) openListWindow = new OpenListWindow(this, openListService);
+        openListWindow->prefetchMtVersion();
         openListWindow->showNormal();
         openListWindow->raise();
         openListWindow->activateWindow();
