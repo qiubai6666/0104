@@ -153,13 +153,15 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     });
     connect(m_mtService,&MtManagerService::progress,this,[this](qint64 received,qint64 total,double speed) {
         if (!m_mtTask) return;
+        if (m_runFileSub->text() != QStringLiteral("正在下载安装包…"))
+            m_runFileSub->setText(QStringLiteral("正在下载安装包…"));
         updateRunProgress(received, total, speed, QStringLiteral("正在下载 MT 管理器 · %1 / %2 · %3/s")
             .arg(QLocale().formattedDataSize(received), total>0?QLocale().formattedDataSize(total):QStringLiteral("未知"),
                  QLocale().formattedDataSize(qint64(speed))));
     });
     connect(m_mtService,&MtManagerService::versionReady,this,[this](const QString &version) {
         if (!m_mtTask) return;
-        m_runFileSub->setText(QStringLiteral("已获取版本 %1 · 正在连接下载服务器…").arg(version));
+        m_runFileSub->setText(QStringLiteral("正在连接下载服务器…"));
         m_status->setText(QStringLiteral("已获取 MT 管理器版本 %1，正在准备下载…").arg(version));
     });
     connect(m_mtService,&MtManagerService::log,this,&OpenListWindow::log);
@@ -253,8 +255,12 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     connect(m_installer,&OpenListInstaller::completed,this,[this](bool ok,const QString &message) {
         if (!m_busy) return;
         if (m_mtTask) {
-            const QString result = !ok && !m_mtFile.isEmpty() && !message.contains(m_mtFile)
-                ? message + QStringLiteral(" 安装包保留在：%1").arg(m_mtFile) : message;
+            QString result = message;
+            // MT 安装包由本工具自动下载，成功时不再展示本地保留路径。
+            const qsizetype kept = result.indexOf(QStringLiteral(" 安装包已保留："));
+            if (ok && kept >= 0) result.truncate(kept);
+            if (!ok && !m_mtFile.isEmpty() && !result.contains(m_mtFile))
+                result += QStringLiteral(" 安装包保留在：%1").arg(m_mtFile);
             m_mtTask=false; m_mtFile.clear(); finish(result,ok); return;
         }
         if (!m_installingBatch) { finish(message,ok); return; }
