@@ -1,6 +1,6 @@
 <!DOCTYPE RCC>
 <RCC version="1.0">
 <qresource prefix="/theme">
-    <file alias="window-bg.jpg">../../assets/theme/window-bg.jpg</file>
+    <file alias="window-bg.png">../../assets/theme/window-bg.png</file>
 </qresource>
 </RCC>

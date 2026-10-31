@@ -14,7 +14,7 @@ namespace WindowBackdrop {
 
 inline QPixmap coverPixmap(const QSize &logicalSize, qreal devicePixelRatio)
 {
-    static const QPixmap source(QStringLiteral(":/theme/window-bg.jpg"));
+    static const QPixmap source(QStringLiteral(":/theme/window-bg.png"));
     static QHash<QString, QPixmap> cache;
     if (source.isNull() || logicalSize.isEmpty())
         return {};
