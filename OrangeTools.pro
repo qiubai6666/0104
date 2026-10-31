@@ -19,8 +19,6 @@ win32 {
 
 # 嵌入qiubai文件夹资源
 include(resources.pri)
-# 玻璃窗口背景图单独打包，避免与工具资源混在一起。
-RESOURCES += $$PWD/src/ui/window-backdrop.qrc
 
 SOURCES += \
     src/app/main.cpp \
@@ -47,7 +45,6 @@ HEADERS += \
     src/ui/menuwidget.h \
     src/ui/devicepicker.h \
     src/ui/elidedlabel.h \
-    src/ui/contrastprogressbar.h \
     src/services/screencastcontroller.h \
     src/ui/wirelesscastwindow.h \
     src/ui/screencastnavbar.h \
@@ -62,7 +59,6 @@ HEADERS += \
     src/services/resourceextractor.h \
     src/app/version.h \
     src/ui/uihelper.h \
-    src/ui/windowbackdrop.h \
     src/services/devicemanager.h \
     src/services/integritychecker.h \
     src/services/externallauncher.h

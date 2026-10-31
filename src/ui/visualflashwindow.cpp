@@ -4,8 +4,6 @@
 #include "elidedlabel.h"
 #include "partitiontablemodel.h"
 #include "visualflashservice.h"
-#include "windowbackdrop.h"
-#include "contrastprogressbar.h"
 
 #include <QCheckBox>
 #include <QCloseEvent>
@@ -214,10 +212,7 @@ void VisualFlashWindow::setupUi()
     m_search->setMinimumWidth(150);
     m_summary = new ElidedLabel(this);
     m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
-    m_summary->setStyleSheet(QStringLiteral("color:#526579;"));
-    m_summary->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_summary->setFixedHeight(24);
-    m_summary->setProperty("chipBackground", QColor(255, 255, 255, 184));
+    m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
     m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
     m_protect->setObjectName(QStringLiteral("VisualFlashProtectCheckBox"));
     m_protect->setChecked(true);
@@ -226,8 +221,7 @@ void VisualFlashWindow::setupUi()
     m_clearSelection = new QPushButton(QStringLiteral("清空选择"), this);
     m_clearSelection->setObjectName(QStringLiteral("VisualFlashClearSelectionButton"));
     toolRow->addWidget(m_search);
-    toolRow->addWidget(m_summary, 0, Qt::AlignVCenter);
-    toolRow->addStretch();
+    toolRow->addWidget(m_summary, 1);
     toolRow->addWidget(m_protect);
     toolRow->addWidget(m_selectAll);
     toolRow->addWidget(m_clearSelection);
@@ -252,9 +246,9 @@ void VisualFlashWindow::setupUi()
     m_table->setEditTriggers(QAbstractItemView::NoEditTriggers);
     m_table->setAlternatingRowColors(true);
     QPalette tablePalette = m_table->palette();
-    tablePalette.setColor(QPalette::Base, QColor(255, 255, 255, 242));
-    tablePalette.setColor(QPalette::AlternateBase, QColor(250, 251, 253, 235));
-    tablePalette.setColor(QPalette::Highlight, QColor(232, 241, 253, 220));
+    tablePalette.setColor(QPalette::Base, QColor(QStringLiteral("#FFFFFF")));
+    tablePalette.setColor(QPalette::AlternateBase, QColor(QStringLiteral("#FAFBFD")));
+    tablePalette.setColor(QPalette::Highlight, QColor(QStringLiteral("#E8F1FD")));
     tablePalette.setColor(QPalette::HighlightedText, QColor(QStringLiteral("#22364a")));
     // 表格底色被固定为白色，文字色必须一起固定，否则深色主题下会白底白字。
     tablePalette.setColor(QPalette::Text, QColor(QStringLiteral("#334155")));
@@ -296,12 +290,11 @@ void VisualFlashWindow::setupUi()
     m_table->horizontalHeader()->resizeSection(PartitionTableModel::StatusColumn, 64);
     m_table->sortByColumn(PartitionTableModel::NameColumn, Qt::AscendingOrder);
 
-    auto *logPanel = new QFrame(splitter);
-    logPanel->setObjectName(QStringLiteral("VisualFlashLogCard"));
+    auto *logPanel = new QWidget(splitter);
     logPanel->setMinimumWidth(200);
     auto *logLayout = new QVBoxLayout(logPanel);
-    logLayout->setContentsMargins(8, 8, 8, 8);
-    logLayout->setSpacing(6);
+    logLayout->setContentsMargins(0, 0, 0, 0);
+    logLayout->setSpacing(4);
     auto *logTitle = new QLabel(QStringLiteral("执行日志"), logPanel);
     logTitle->setStyleSheet(QStringLiteral("color:#647585; font-size:11px;"));
     m_log = new QPlainTextEdit(logPanel);
@@ -332,15 +325,14 @@ void VisualFlashWindow::setupUi()
 
     auto *progressRow = new QHBoxLayout;
     progressRow->setSpacing(8);
-    m_progress = new ContrastProgressBar(this);
+    m_progress = new QProgressBar(this);
     m_progress->setObjectName(QStringLiteral("VisualFlashProgressBar"));
     m_progress->setRange(0, 100);
     m_progress->setValue(0);
     m_progress->setFormat(QStringLiteral("准备就绪"));
     m_progressInfo = new QLabel(QStringLiteral("Time:0s"), this);
     m_progressInfo->setMinimumWidth(120);
-    m_progressInfo->setFixedHeight(20);
-    m_progressInfo->setStyleSheet(QStringLiteral("color:#526579;background:rgba(255,255,255,0.72);border-radius:5px;padding:1px 7px;"));
+    m_progressInfo->setStyleSheet(QStringLiteral("color:#647585;"));
     progressRow->addWidget(m_progress, 1);
     progressRow->addWidget(m_progressInfo);
     root->addLayout(progressRow);
@@ -363,46 +355,38 @@ void VisualFlashWindow::setupUi()
     m_status->setObjectName(QStringLiteral("VisualFlashStatusLabel"));
     m_status->setStyleSheet(QStringLiteral("color:#526579;"));
     m_status->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    m_status->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
-    m_status->setFixedHeight(24);
-    m_status->setProperty("chipBackground", QColor(255, 255, 255, 184));
     actionRow->addWidget(m_write);
     actionRow->addWidget(m_erase);
     actionRow->addWidget(m_readback);
     actionRow->addWidget(m_backupAll);
     actionRow->addWidget(m_stop);
-    actionRow->addStretch();
-    actionRow->addWidget(m_status, 0, Qt::AlignVCenter);
+    actionRow->addWidget(m_status, 1);
     root->addLayout(actionRow);
 
     setStyleSheet(QStringLiteral(R"(
-        VisualFlashWindow { background:transparent; color:#334155; }
-        QFrame#DeviceCard { background:rgba(255,255,255,0.8); border:1px solid rgba(226,230,237,0.85); border-radius:12px; }
-        QLineEdit {
-            background:rgba(255,255,255,0.9); color:#475569; border:1px solid rgba(221,226,234,0.92); border-radius:6px; padding:5px; }
-        QPlainTextEdit {
-            background:rgba(248,250,252,0.95); color:#475569; border:1px solid rgba(221,226,234,0.92); border-radius:6px; padding:5px; }
-        QFrame#TableCard { background:rgba(255,255,255,0.93); border:1px solid rgba(217,226,236,0.85); border-radius:10px; }
-        QFrame#VisualFlashLogCard { background:rgba(255,255,255,0.84); border:1px solid rgba(217,226,236,0.85); border-radius:10px; }
+        VisualFlashWindow { background:#F7F8FC; color:#334155; }
+        QFrame#DeviceCard { background:white; border:1px solid #E2E6ED; border-radius:12px; }
+        QLineEdit, QPlainTextEdit {
+            background:white; color:#475569; border:1px solid #DDE2EA; border-radius:6px; padding:5px; }
+        QFrame#TableCard { background:white; border:1px solid #E2E6ED; border-radius:10px; }
         QHeaderView::section {
-            background:rgba(245,247,250,0.95); border:none; border-bottom:1px solid rgba(226,230,237,0.9);
+            background:#F5F7FA; border:none; border-bottom:1px solid #E2E6ED;
             padding:2px 6px; color:#647585; font-size:11px; }
         QPushButton {
             border:1px solid #CBD7E2; border-radius:8px; padding:6px 14px;
-            background:rgba(255,255,255,0.88); color:#526579; }
+            background:white; color:#526579; }
         QPushButton:hover { border-color:#2F80ED; color:#2F80ED; }
-        QPushButton:disabled { background:rgba(231,235,241,0.75); color:#9AA9B8; border-color:rgba(226,230,237,0.85); }
+        QPushButton:disabled { background:#E7EBF1; color:#9AA9B8; border-color:#E2E6ED; }
         QPushButton[tone="primary"] {
             background:#2F80ED; color:white; border-color:#2F80ED; font-weight:600; }
         QPushButton[tone="primary"]:hover { background:#2A73D6; border-color:#2A73D6; }
         QPushButton[tone="primary"]:disabled { background:#B9D4F6; border-color:#B9D4F6; color:white; }
         QPushButton[tone="danger"] { color:#B42318; border-color:#F0C2BC; }
-        QPushButton[tone="danger"]:hover { background:rgba(253,243,242,0.9); border-color:#D92D20; }
-        QPushButton[tone="danger"]:disabled { background:rgba(231,235,241,0.75); color:#9AA9B8; border-color:rgba(226,230,237,0.85); }
+        QPushButton[tone="danger"]:hover { background:#FDF3F2; border-color:#D92D20; }
+        QPushButton[tone="danger"]:disabled { background:#E7EBF1; color:#9AA9B8; border-color:#E2E6ED; }
         QCheckBox { spacing:6px; color:#475569; }
-        QCheckBox#VisualFlashProtectCheckBox { background:rgba(255,255,255,0.72); border-radius:5px; padding:2px 6px; }
         QProgressBar {
-            background:rgba(255,255,255,0.9); border:1px solid rgba(221,226,234,0.95); border-radius:6px;
+            background:white; border:1px solid #DDE2EA; border-radius:6px;
             text-align:center; color:#475569; min-height:20px; }
         QProgressBar::chunk { background:#2F80ED; border-radius:5px; }
         QSplitter::handle { background:transparent; width:6px; }
@@ -1209,11 +1193,4 @@ void VisualFlashWindow::closeEvent(QCloseEvent *event)
         return;
     }
     QWidget::closeEvent(event);
-}
-
-void VisualFlashWindow::paintEvent(QPaintEvent *event)
-{
-    QWidget::paintEvent(event);
-    QPainter painter(this);
-    WindowBackdrop::paint(this, painter);
 }

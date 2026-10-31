@@ -1,15 +1,12 @@
 #include "xiaomiflashwindow.h"
 #include "resourceextractor.h"
 #include "deviceoperationlease.h"
-#include "windowbackdrop.h"
-#include "contrastprogressbar.h"
 #include <QCloseEvent>
 #include <QDialog>
 #include <QDialogButtonBox>
 #include <QCheckBox>
 #include <QDir>
 #include <QFileDialog>
-#include <QFrame>
 #include <QGroupBox>
 #include <QHBoxLayout>
 #include <QIcon>
@@ -77,51 +74,39 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
     auto hint = new QLabel("仅支持小米 / Redmi 官方 Fastboot 线刷包；需已解锁 BL。开始前自动检测设备，请只连接一台目标设备。\n清除数据 / 回锁会带来数据丢失和无法开机风险，开始前请备份并核对机型。", card);
     hint->setWordWrap(true); hint->setStyleSheet("color:#64748B;font-size:12px;"); body->addWidget(hint);
     root->addWidget(card);
-    m_progress = new ContrastProgressBar(this); m_progress->setObjectName("XiaomiFlashProgressBar");
-    m_progress->setRange(0, 100); m_progress->setValue(0); m_progress->setFormat("准备就绪"); root->addWidget(m_progress);
-
-    auto *logCard = new QFrame(this);
-    logCard->setObjectName("XiaomiLogCard");
-    auto *logCardLayout = new QVBoxLayout(logCard);
-    logCardLayout->setContentsMargins(10, 10, 10, 10); logCardLayout->setSpacing(8);
-    auto *logHead = new QHBoxLayout;
-    logHead->setContentsMargins(0, 0, 0, 0); logHead->setSpacing(8);
-    auto *logTitle = new QLabel("线刷日志", logCard);
-    m_status = new QLabel("0MB/s  |  Time:0s", logCard);
-    m_status->setObjectName("XiaomiFlashStatusLabel");
-    m_cancelCheck = new QPushButton("取消检测", logCard);
+    m_cancelCheck = new QPushButton("取消检测", this);
     m_cancelCheck->setObjectName("CancelXiaomiCheckButton");
     m_cancelCheck->hide();
-    logHead->addWidget(logTitle); logHead->addStretch(); logHead->addWidget(m_status); logHead->addWidget(m_cancelCheck);
-    logCardLayout->addLayout(logHead);
-
-    m_warning = new QLabel(logCard); m_warning->setWordWrap(true);
+    m_progress = new QProgressBar(this); m_progress->setObjectName("XiaomiFlashProgressBar");
+    m_progress->setRange(0, 100); m_progress->setValue(0); m_progress->setFormat("准备就绪"); root->addWidget(m_progress);
+    m_status = new QLabel("0MB/s  |  Time:0s", this);
+    m_status->setObjectName("XiaomiFlashStatusLabel");
+    auto statusRow = new QHBoxLayout; statusRow->addWidget(m_status, 1);
+    statusRow->addWidget(m_cancelCheck); root->addLayout(statusRow);
+    m_warning = new QLabel(this); m_warning->setWordWrap(true);
     m_warning->setObjectName("XiaomiFlashWarningLabel");
     m_warning->setStyleSheet("color:#B45309;font-size:12px;background:#FEF6E7;border:1px solid #F5D9A8;border-radius:6px;padding:8px 10px;");
-    m_warning->hide(); logCardLayout->addWidget(m_warning);
-
-    m_log = new QPlainTextEdit(logCard); m_log->setObjectName("XiaomiFlashLogTextBox"); m_log->setReadOnly(true);
+    m_warning->hide(); root->addWidget(m_warning);
+    root->addWidget(new QLabel("线刷日志", this));
+    m_log = new QPlainTextEdit(this); m_log->setObjectName("XiaomiFlashLogTextBox"); m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(6000);
-    m_log->setMinimumHeight(200); logCardLayout->addWidget(m_log, 1);
-    auto notice = new QLabel("刷写中不提供强制停止：请勿拔线、关闭程序或结束进程。", logCard);
-    notice->setStyleSheet("color:#B45309;font-size:12px;"); logCardLayout->addWidget(notice);
-    root->addWidget(logCard, 1);
+    m_log->setMinimumHeight(240); root->addWidget(m_log, 1);
+    auto notice = new QLabel("刷写中不提供强制停止：请勿拔线、关闭程序或结束进程。", this);
+    notice->setStyleSheet("color:#B45309;font-size:12px;"); root->addWidget(notice);
     setStyleSheet(R"(
-        XiaomiFlashWindow { background:transparent; }
-        QGroupBox { background:rgba(255,255,255,0.8); border:1px solid rgba(226,230,237,0.85); border-radius:12px; }
-        QFrame#XiaomiLogCard { background:rgba(255,255,255,0.84); border:1px solid rgba(217,226,236,0.85); border-radius:12px; }
+        XiaomiFlashWindow { background:#F7F8FC; }
+        QGroupBox { background:white; border:1px solid #E2E6ED; border-radius:12px; }
         QLabel, QRadioButton { color:#334155; }
         QRadioButton { spacing:8px; padding:4px 0; }
-        QLineEdit { background:rgba(255,255,255,0.9); color:#475569; border:1px solid rgba(221,226,234,0.92); border-radius:6px; padding:6px; }
-        QPlainTextEdit { background:rgba(248,250,252,0.95); color:#475569; border:1px solid rgba(221,226,234,0.92); border-radius:6px; padding:6px; }
-        QPushButton { background:rgba(255,255,255,0.88); border:1px solid #CBD7E2; border-radius:8px; padding:5px 12px; color:#526579; }
-        QPushButton[tone="sky"] { background:rgba(255,255,255,0.88); color:#526579; }
+        QLineEdit, QPlainTextEdit { background:white; color:#475569; border:1px solid #DDE2EA; border-radius:6px; padding:6px; }
+        QPushButton { border:1px solid #CBD7E2; border-radius:8px; padding:5px 12px; }
+        QPushButton[tone="sky"] { background:#FFFFFF; color:#526579; }
         QPushButton[tone="sky"]:hover { border-color:#2F80ED; color:#2F80ED; }
         QPushButton[tone="purple"] { background:#2F80ED; color:white; border-color:#2F80ED; font-weight:600; }
         QPushButton[tone="purple"]:hover { background:#2A73D6; border-color:#2A73D6; }
         QPushButton:hover { border-color:#9DBDEF; }
-        QPushButton:disabled { background:rgba(226,230,237,0.75); color:#94A3B8; border-color:rgba(226,230,237,0.85); }
-        QProgressBar { background:rgba(255,255,255,0.9); border:1px solid rgba(221,226,234,0.95); border-radius:6px; text-align:center; color:#475569; min-height:22px; }
+        QPushButton:disabled { background:#E2E6ED; color:#94A3B8; border-color:#E2E6ED; }
+        QProgressBar { background:white; border:1px solid #DDE2EA; border-radius:6px; text-align:center; color:#475569; min-height:22px; }
         QProgressBar::chunk { background:#2F80ED; border-radius:5px; }
     )");
     connect(m_choose, &QPushButton::clicked, this, [this] {
@@ -220,9 +205,4 @@ void XiaomiFlashWindow::showEvent(QShowEvent *event) {
 void XiaomiFlashWindow::closeEvent(QCloseEvent *event) {
     if (isBusy()) { event->ignore(); return; }
     QWidget::closeEvent(event);
-}
-void XiaomiFlashWindow::paintEvent(QPaintEvent *event) {
-    QWidget::paintEvent(event);
-    QPainter painter(this);
-    WindowBackdrop::paint(this, painter);
 }

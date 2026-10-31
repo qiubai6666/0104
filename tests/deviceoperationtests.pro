@@ -49,6 +49,5 @@ include($$PWD/../openlist.pri)
 include($$PWD/../src/ui/floatingmenu.pri)
 
 include($$PWD/../src/ui/visualflash.pri)
-RESOURCES += $$PWD/../src/ui/window-backdrop.qrc
 
 include($$PWD/../src/ui/mirrorcompare.pri)
