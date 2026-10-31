@@ -2,6 +2,7 @@
 #include "ougaflashservice.h"
 #include "ougapreparation.h"
 #include "ougaromservice.h"
+#include "windowbackdrop.h"
 #include <QCheckBox>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -322,27 +323,27 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
   setFont(font);
   setStyleSheet(R"(
     QWidget { font-family:"Microsoft YaHei UI"; }
-    OugaFlashWindow { background:#F3F6FA; }
-    QGroupBox { background:#FFFFFF; border:1px solid #D9E2EC; border-radius:12px;
+    OugaFlashWindow { background:transparent; }
+    QGroupBox { background:rgba(255,255,255,0.8); border:1px solid rgba(217,226,236,0.85); border-radius:12px;
       margin-top:8px; color:#334155; font-weight:600; font-size:12px; }
     QGroupBox::title { subcontrol-origin:margin; subcontrol-position:top left;
-      left:10px; padding:0 5px; background:#FFFFFF; }
-    QPushButton { background:#FFFFFF; color:#526579; border:1px solid #CBD7E2;
+      left:10px; padding:0 5px; background:rgba(255,255,255,0.94); }
+    QPushButton { background:rgba(255,255,255,0.88); color:#526579; border:1px solid rgba(203,215,226,0.95);
       border-radius:8px; font-size:12px; font-weight:400; padding:0 5px; }
-    QPushButton:hover { border-color:#9DBDEF; background:#F4F8FC; }
-    QPushButton:pressed { background:#E9F1FA; }
-    QPushButton[tone="sky"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
+    QPushButton:hover { border-color:#9DBDEF; background:rgba(244,248,252,0.9); }
+    QPushButton:pressed { background:rgba(233,241,250,0.9); }
+    QPushButton[tone="sky"] { background:rgba(255,255,255,0.88); color:#526579; border-color:rgba(203,215,226,0.95); }
     QPushButton[tone="sky"]:hover { border-color:#2F80ED; color:#2F80ED; background:rgba(47,128,237,.06); }
-    QPushButton[tone="unpack"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
+    QPushButton[tone="unpack"] { background:rgba(255,255,255,0.88); color:#526579; border-color:rgba(203,215,226,0.95); }
     QPushButton[tone="unpack"]:hover { border-color:#2F80ED; color:#2F80ED; background:rgba(47,128,237,.06); }
     QPushButton[tone="start"] { background:#2F80ED; color:#FFFFFF; border-color:#2F80ED; font-weight:600; }
     QPushButton[tone="start"]:hover { background:#2A73D6; border-color:#2A73D6; }
-    QPushButton[tone="repair"] { background:#FFFFFF; color:#2F80ED; border-color:#9DBDEF; }
+    QPushButton[tone="repair"] { background:rgba(255,255,255,0.88); color:#2F80ED; border-color:#9DBDEF; }
     QPushButton[tone="repair"]:hover { background:rgba(47,128,237,.08); border-color:#2F80ED; }
-    QPushButton[tone="stop"] { background:#FFFFFF; color:#DC2626; border-color:#F3C9C9; }
-    QPushButton[tone="stop"]:hover { background:#FEF2F2; border-color:#DC2626; }
-    QPushButton:disabled { color:#A9B5C1; border-color:#D9E2EC; }
-    QLineEdit, QComboBox { background:#FFFFFF; color:#526579; border:1px solid #D2DDE7;
+    QPushButton[tone="stop"] { background:rgba(255,255,255,0.88); color:#DC2626; border-color:#F3C9C9; }
+    QPushButton[tone="stop"]:hover { background:rgba(254,242,242,0.9); border-color:#DC2626; }
+    QPushButton:disabled { color:#A9B5C1; border-color:rgba(217,226,236,0.85); }
+    QLineEdit, QComboBox { background:rgba(255,255,255,0.9); color:#526579; border:1px solid rgba(210,221,231,0.92);
       border-radius:6px; padding:0 9px; font-size:12px; font-weight:400; }
     QLineEdit:focus, QComboBox:focus { border-color:#2F80ED; }
     QComboBox { color:#526579; padding-right:23px; }
@@ -352,18 +353,18 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
     QCheckBox { color:#526579; font-size:11.5px; font-weight:400; spacing:4px; }
     QCheckBox:disabled, QLabel:disabled { color:#A9B5C1; }
     QLabel { color:#526579; font-weight:400; }
-    QTableWidget { background:#FFFFFF; alternate-background-color:#F8FAFC;
-      color:#334155; border:1px solid #DCE5ED; font-size:12px;
-      selection-background-color:#DCE9FA; selection-color:#334155; }
-    QTableWidget::item { border-bottom:1px solid #EEF2F6; padding:0 4px; }
-    QTableWidget::item:hover { background:#EDF3FB; }
-    QHeaderView::section { background:#EEF3F7; color:#526579; border:0;
-      border-bottom:1px solid #DCE5ED; font-weight:600; }
-    QPlainTextEdit { background:#F8FAFC; color:#334155; border:0; padding:7px;
+    QTableWidget { background:rgba(255,255,255,0.94); alternate-background-color:rgba(248,250,252,0.9);
+      color:#334155; border:1px solid rgba(220,229,237,0.9); font-size:12px;
+      selection-background-color:rgba(220,233,250,0.88); selection-color:#334155; }
+    QTableWidget::item { border-bottom:1px solid rgba(238,242,246,0.9); padding:0 4px; }
+    QTableWidget::item:hover { background:rgba(237,243,251,0.9); }
+    QHeaderView::section { background:rgba(238,243,247,0.94); color:#526579; border:0;
+      border-bottom:1px solid rgba(220,229,237,0.9); font-weight:600; }
+    QPlainTextEdit { background:rgba(248,250,252,0.95); color:#334155; border:0; padding:7px;
       font-family:"Cascadia Mono","Microsoft YaHei UI","Consolas";
       font-size:11.75px; font-weight:400; }
-    QScrollBar:vertical { width:8px; background:#F8FAFC; margin:0; }
-    QScrollBar::handle:vertical { background:#C9D5DF; border-radius:5px; min-height:24px; }
+    QScrollBar:vertical { width:8px; background:rgba(248,250,252,0.55); margin:0; }
+    QScrollBar::handle:vertical { background:rgba(201,213,223,0.9); border-radius:5px; min-height:24px; }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
   )");
   auto rootLayout = new QVBoxLayout(this);
@@ -729,6 +730,11 @@ void OugaFlashWindow::resizeEvent(QResizeEvent *event) {
   QWidget::resizeEvent(event);
   if (m_settings && m_overlay)
     layoutCards();
+}
+void OugaFlashWindow::paintEvent(QPaintEvent *event) {
+  QWidget::paintEvent(event);
+  QPainter painter(this);
+  WindowBackdrop::paint(this, painter);
 }
 bool OugaFlashWindow::isBusy() const {
   return m_task != Task::None || m_service->busy() || m_prepare->busy() ||

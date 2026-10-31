@@ -7,5 +7,6 @@ include($$PWD/../xiaomi.pri)
 SOURCES += $$PWD/xiaomitests.cpp $$PWD/../src/services/deviceoperationlease.cpp
 HEADERS += $$PWD/../src/services/deviceoperationlease.h
 RESOURCES += $$PWD/../src/ui/ouga.qrc
+RESOURCES += $$PWD/../src/ui/window-backdrop.qrc
 
 include($$PWD/../protected-release.pri)

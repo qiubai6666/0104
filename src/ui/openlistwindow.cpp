@@ -2,6 +2,7 @@
 #include "openlistinstaller.h"
 #include "devicemanager.h"
 #include "uihelper.h"
+#include "windowbackdrop.h"
 #include <QCloseEvent>
 #include <QResizeEvent>
 #include <QKeyEvent>
@@ -299,7 +300,7 @@ void OpenListWindow::setupUi() {
     brandTitle->setStyleSheet("font-size:19px;font-weight:700;color:#192B40;");
     auto *brandTag = new QLabel(QStringLiteral("CLOUD"), header); brandTag->setObjectName("openListBrandTag");
     auto *brandSub = new QLabel(QStringLiteral("秋白工作室 · 云端资源"), header);
-    brandSub->setStyleSheet("font-size:11px;color:#8A9AAC;");
+    brandSub->setStyleSheet("font-size:11px;color:#6A7E92;");
     brandLine->addWidget(brandTitle); brandLine->addWidget(brandTag); brandLine->addStretch();
     brandCopy->addLayout(brandLine); brandCopy->addWidget(brandSub);
     auto *devicePill = new QFrame(header); devicePill->setObjectName("openListDevicePill"); devicePill->setFixedHeight(44);
@@ -355,9 +356,9 @@ void OpenListWindow::setupUi() {
     auto *caption = new QWidget(card);
     auto *captionLayout = new QHBoxLayout(caption); captionLayout->setContentsMargins(50,7,16,3); captionLayout->setSpacing(8);
     auto *captionName = new QLabel(QStringLiteral("资源名称"), caption);
-    captionName->setStyleSheet("font-size:9.5px;font-weight:600;color:#9BABBD;");
+    captionName->setStyleSheet("font-size:9.5px;font-weight:600;color:#6A7E92;");
     auto *captionMeta = new QLabel(QStringLiteral("大小 / 更新"), caption);
-    captionMeta->setStyleSheet("font-size:9.5px;font-weight:600;color:#9BABBD;");
+    captionMeta->setStyleSheet("font-size:9.5px;font-weight:600;color:#6A7E92;");
     m_selectAll = new QPushButton(QStringLiteral("全选本页"), caption); m_selectAll->setObjectName("openListSelectAll");
     m_selectAll->setCheckable(true); m_selectAll->setCursor(Qt::PointingHandCursor);
     captionLayout->addWidget(captionName); captionLayout->addStretch();
@@ -371,6 +372,7 @@ void OpenListWindow::setupUi() {
         m_selectionOrder.clear();
     };
     table->setObjectName("openListFiles");
+    table->viewport()->setAutoFillBackground(false);
     // 与旧版一致的 4 列：名称（类型图标 + 原生复选框）/ 目录 / 大小 / 更新。
     table->setColumnCount(4);
     table->setHorizontalHeaderLabels({QStringLiteral("名称"),QStringLiteral("目录"),QStringLiteral("大小"),QStringLiteral("更新")});
@@ -386,7 +388,7 @@ void OpenListWindow::setupUi() {
 
     auto *cardFooter = new QFrame(card); cardFooter->setObjectName("openListCardFooter"); cardFooter->setFixedHeight(38);
     auto *cardFooterLayout = new QHBoxLayout(cardFooter); cardFooterLayout->setContentsMargins(16,0,16,0); cardFooterLayout->setSpacing(8);
-    m_count = new QLabel(QStringLiteral("正在读取…"), cardFooter); m_count->setStyleSheet("font-size:10px;color:#93A4B6;");
+    m_count = new QLabel(QStringLiteral("正在读取…"), cardFooter); m_count->setStyleSheet("font-size:10px;color:#6A7E92;");
     cardFooterLayout->addWidget(m_count); cardFooterLayout->addStretch();
     cardLayout->addWidget(cardFooter);
 
@@ -439,7 +441,7 @@ void OpenListWindow::setupUi() {
     auto *taskHead = new QHBoxLayout; taskHead->setContentsMargins(0,0,0,0); taskHead->setSpacing(8);
     auto *taskTitleBox = new QVBoxLayout; taskTitleBox->setContentsMargins(0,0,0,0); taskTitleBox->setSpacing(3);
     auto *taskOverline = new QLabel(QStringLiteral("当前任务"), panel);
-    taskOverline->setStyleSheet("font-size:9px;font-weight:700;color:#95A7BA;");
+    taskOverline->setStyleSheet("font-size:9px;font-weight:700;color:#6A7E92;");
     auto *taskTitle = new QLabel(QStringLiteral("安装任务"), panel);
     taskTitle->setStyleSheet("font-size:13px;font-weight:600;color:#26394F;");
     taskTitleBox->addWidget(taskOverline); taskTitleBox->addWidget(taskTitle);
@@ -454,8 +456,8 @@ void OpenListWindow::setupUi() {
     auto *idleLayout = new QVBoxLayout(m_idleView); idleLayout->setContentsMargins(0,0,0,0); idleLayout->setSpacing(0);
     auto *selectionHead = new QHBoxLayout; selectionHead->setContentsMargins(0,6,0,0); selectionHead->setSpacing(7);
     auto *selectionLabel = new QLabel(QStringLiteral("已选资源"), m_idleView);
-    selectionLabel->setStyleSheet("font-size:9.5px;font-weight:700;color:#8295A9;");
-    m_selectionMeta = new QLabel(m_idleView); m_selectionMeta->setStyleSheet("font-size:9.5px;color:#A0AFBE;");
+    selectionLabel->setStyleSheet("font-size:9.5px;font-weight:700;color:#647585;");
+    m_selectionMeta = new QLabel(m_idleView); m_selectionMeta->setStyleSheet("font-size:9.5px;color:#6A7E92;");
     m_clearSelection = new QPushButton(QStringLiteral("清空"), m_idleView); m_clearSelection->setObjectName("openListClearSelection");
     m_clearSelection->setCursor(Qt::PointingHandCursor);
     selectionHead->addWidget(selectionLabel); selectionHead->addWidget(m_selectionMeta,1); selectionHead->addWidget(m_clearSelection);
@@ -484,7 +486,7 @@ void OpenListWindow::setupUi() {
     auto *emptyTitle = new QLabel(QStringLiteral("尚未选择文件"), m_selectionEmpty);
     emptyTitle->setStyleSheet("font-size:10px;font-weight:600;color:#71869B;");
     auto *emptyHint = new QLabel(QStringLiteral("单击文件行勾选，按住 Ctrl 点击可多选"), m_selectionEmpty);
-    emptyHint->setStyleSheet("font-size:9px;color:#A0AFBE;"); emptyHint->setWordWrap(true);
+    emptyHint->setStyleSheet("font-size:9px;color:#7C8FA3;"); emptyHint->setWordWrap(true);
     emptyCopy->addWidget(emptyTitle); emptyCopy->addWidget(emptyHint);
     selectionEmptyLayout->addWidget(emptyOrb); selectionEmptyLayout->addLayout(emptyCopy,1);
     auto *emptyHolder = new QVBoxLayout; emptyHolder->setContentsMargins(0,7,0,0); emptyHolder->addWidget(m_selectionEmpty);
@@ -497,7 +499,7 @@ void OpenListWindow::setupUi() {
     targetIcon->setPixmap(tilePixmap("smartphone", QColor("#4C8EDC"), QColor("#FFFFFF"), QColor("#E2EEFB"), 28, 8));
     auto *targetCopy = new QVBoxLayout; targetCopy->setContentsMargins(0,0,0,0); targetCopy->setSpacing(1);
     auto *targetLabel = new QLabel(QStringLiteral("目标设备"), targetStrip);
-    targetLabel->setStyleSheet("font-size:9px;color:#99A9B9;");
+    targetLabel->setStyleSheet("font-size:9px;color:#6A7E92;");
     m_targetName = new QLabel(targetStrip); m_targetName->setStyleSheet("font-size:10.5px;font-weight:600;color:#50667C;");
     targetCopy->addWidget(targetLabel); targetCopy->addWidget(m_targetName);
     m_targetState = new QLabel(targetStrip);
@@ -520,7 +522,7 @@ void OpenListWindow::setupUi() {
     transferRow->addWidget(m_transferSelected); transferRow->addWidget(m_transferDesktop);
     idleLayout->addSpacing(6); idleLayout->addLayout(transferRow);
     auto *actionHint = new QLabel(QStringLiteral("APK / ZIP 直接安装；SH 以 Root 执行，仅运行信任的脚本"), m_idleView);
-    actionHint->setStyleSheet("font-size:9px;color:#9EACBB;");
+    actionHint->setStyleSheet("font-size:9px;color:#6A7E92;");
     auto *hintHolder = new QVBoxLayout; hintHolder->setContentsMargins(0,5,0,0); hintHolder->addWidget(actionHint);
     idleLayout->addLayout(hintHolder);
     panelLayout->addWidget(m_idleView, 1);
@@ -530,7 +532,7 @@ void OpenListWindow::setupUi() {
     auto *runLayout = new QVBoxLayout(m_runView); runLayout->setContentsMargins(0,14,0,0); runLayout->setSpacing(0);
     auto *runEyebrow = new QHBoxLayout; runEyebrow->setContentsMargins(0,0,0,0); runEyebrow->setSpacing(8);
     auto *runLabel = new QLabel(QStringLiteral("当前文件"), m_runView);
-    runLabel->setStyleSheet("font-size:9.5px;color:#95A6B8;");
+    runLabel->setStyleSheet("font-size:9.5px;color:#6A7E92;");
     auto *runLive = new QLabel(QStringLiteral("● 执行中"), m_runView);
     runLive->setStyleSheet("font-size:9.5px;font-weight:600;color:#C48626;");
     runEyebrow->addWidget(runLabel); runEyebrow->addStretch(); runEyebrow->addWidget(runLive);
@@ -539,7 +541,7 @@ void OpenListWindow::setupUi() {
     m_runTile = new QLabel(m_runView); m_runTile->setFixedSize(35,35); m_runTile->setAlignment(Qt::AlignCenter);
     auto *runFileBox = new QVBoxLayout; runFileBox->setContentsMargins(0,0,0,0); runFileBox->setSpacing(3);
     m_runFileName = new QLabel(m_runView); m_runFileName->setStyleSheet("font-size:11px;font-weight:600;color:#455B71;");
-    m_runFileSub = new QLabel(m_runView); m_runFileSub->setStyleSheet("font-size:9px;color:#9AAABB;");
+    m_runFileSub = new QLabel(m_runView); m_runFileSub->setStyleSheet("font-size:9px;color:#6A7E92;");
     runFileBox->addWidget(m_runFileName); runFileBox->addWidget(m_runFileSub);
     m_runPercent = new QLabel(m_runView); m_runPercent->setStyleSheet("font-size:22px;font-weight:600;color:#2F80ED;");
     runCurrent->addWidget(m_runTile); runCurrent->addLayout(runFileBox,1); runCurrent->addWidget(m_runPercent,0,Qt::AlignTop);
@@ -548,8 +550,8 @@ void OpenListWindow::setupUi() {
     m_progress->setFixedHeight(6); m_progress->setTextVisible(false); m_progress->setRange(0,100); m_progress->setValue(0);
     runLayout->addSpacing(12); runLayout->addWidget(m_progress);
     auto *runStats = new QHBoxLayout; runStats->setContentsMargins(0,6,0,0); runStats->setSpacing(8);
-    m_runStatsLeft = new QLabel(m_runView); m_runStatsLeft->setStyleSheet("font-size:9px;color:#9BABBC;");
-    m_runStatsRight = new QLabel(m_runView); m_runStatsRight->setStyleSheet("font-size:9px;color:#9BABBC;");
+    m_runStatsLeft = new QLabel(m_runView); m_runStatsLeft->setStyleSheet("font-size:9px;color:#6A7E92;");
+    m_runStatsRight = new QLabel(m_runView); m_runStatsRight->setStyleSheet("font-size:9px;color:#6A7E92;");
     runStats->addWidget(m_runStatsLeft); runStats->addStretch(); runStats->addWidget(m_runStatsRight);
     runLayout->addLayout(runStats);
     m_queueBox = new QWidget(m_runView);
@@ -572,7 +574,7 @@ void OpenListWindow::setupUi() {
     m_cancel->setEnabled(false); m_cancel->setCursor(Qt::PointingHandCursor);
     runLayout->addSpacing(13); runLayout->addWidget(m_cancel);
     m_cancelNote = new QLabel(QStringLiteral("取消后，已下载完成的文件会保留在本地「软件」目录"), m_runView);
-    m_cancelNote->setStyleSheet("font-size:9px;color:#93A5B8;"); m_cancelNote->setWordWrap(true);
+    m_cancelNote->setStyleSheet("font-size:9px;color:#6A7E92;"); m_cancelNote->setWordWrap(true);
     auto *noteHolder = new QVBoxLayout; noteHolder->setContentsMargins(0,9,0,0); noteHolder->addWidget(m_cancelNote);
     runLayout->addLayout(noteHolder);
     panelLayout->addWidget(m_runView, 1);
@@ -584,9 +586,9 @@ void OpenListWindow::setupUi() {
     m_successTitle = new QLabel(m_successView); m_successTitle->setAlignment(Qt::AlignCenter);
     m_successTitle->setStyleSheet("font-size:14px;font-weight:600;color:#354B61;");
     m_successMessage = new QLabel(m_successView); m_successMessage->setAlignment(Qt::AlignCenter);
-    m_successMessage->setStyleSheet("font-size:9.5px;color:#9BAABB;"); m_successMessage->setWordWrap(true);
+    m_successMessage->setStyleSheet("font-size:9.5px;color:#6A7E92;"); m_successMessage->setWordWrap(true);
     m_successStats = new QLabel(m_successView); m_successStats->setAlignment(Qt::AlignCenter);
-    m_successStats->setStyleSheet("font-size:9.5px;color:#9AAABB;");
+    m_successStats->setStyleSheet("font-size:9.5px;color:#6A7E92;");
     m_backToSelection = new QPushButton(QStringLiteral("返回继续选择"), m_successView);
     m_backToSelection->setObjectName("openListBackToSelection"); m_backToSelection->setCursor(Qt::PointingHandCursor);
     successLayout->addWidget(m_successOrb,0,Qt::AlignHCenter);
@@ -608,7 +610,7 @@ void OpenListWindow::setupUi() {
     auto *mtTitle = new QLabel(QStringLiteral("安装 MT 管理器"), m_installMt);
     mtTitle->setStyleSheet("font-size:10.5px;font-weight:600;color:#566B80;");
     auto *mtSub = new QLabel(QStringLiteral("自动获取最新版本并安装"), m_installMt);
-    mtSub->setStyleSheet("font-size:9px;color:#9EACBB;");
+    mtSub->setStyleSheet("font-size:9px;color:#6A7E92;");
     mtCopy->addWidget(mtTitle); mtCopy->addWidget(mtSub);
     auto *mtArrow = new QLabel(m_installMt); mtArrow->setFixedSize(13,13);
     mtArrow->setPixmap(glyphPixmap("chevron-right", QColor("#B8C6D4"), 13));
@@ -621,21 +623,21 @@ void OpenListWindow::setupUi() {
     auto *recentLayout = new QVBoxLayout(recent); recentLayout->setContentsMargins(8,6,8,6); recentLayout->setSpacing(4);
     auto *recentHead = new QHBoxLayout; recentHead->setContentsMargins(0,0,0,0); recentHead->setSpacing(6);
     auto *recentLabel = new QLabel(QStringLiteral("最近动态"), recent);
-    recentLabel->setStyleSheet("font-size:9px;font-weight:700;color:#8FA2B5;");
+    recentLabel->setStyleSheet("font-size:9px;font-weight:700;color:#647585;");
     m_openLogInline = new QPushButton(QStringLiteral("运行日志 ›"), recent); m_openLogInline->setObjectName("openListOpenLog");
     m_openLogInline->setCursor(Qt::PointingHandCursor);
     recentHead->addWidget(recentLabel); recentHead->addStretch(); recentHead->addWidget(m_openLogInline);
     recentLayout->addLayout(recentHead);
     for (int i = 0; i < 3; ++i) {
-        m_recentRow[i] = new QLabel(recent); m_recentRow[i]->setStyleSheet("font-size:9px;color:#8B9DAE;");
+        m_recentRow[i] = new QLabel(recent); m_recentRow[i]->setStyleSheet("font-size:9px;color:#647585;");
         recentLayout->addWidget(m_recentRow[i]);
     }
     auto *recentFootLine = new QFrame(recent); recentFootLine->setFixedHeight(1); recentFootLine->setStyleSheet("background:#EDF4FA;");
     recentLayout->addSpacing(3); recentLayout->addWidget(recentFootLine);
     auto *recentFoot = new QHBoxLayout; recentFoot->setContentsMargins(0,4,0,0); recentFoot->setSpacing(5);
     auto *recentLive = new QLabel(QStringLiteral("● 云端连接正常"), recent);
-    recentLive->setStyleSheet("font-size:9px;color:#A0AFBE;");
-    m_logTotal = new QLabel(QStringLiteral("共 0 条"), recent); m_logTotal->setStyleSheet("font-size:9px;color:#B3C0CD;");
+    recentLive->setStyleSheet("font-size:9px;color:#6A7E92;");
+    m_logTotal = new QLabel(QStringLiteral("共 0 条"), recent); m_logTotal->setStyleSheet("font-size:9px;color:#7C8FA3;");
     recentFoot->addWidget(recentLive); recentFoot->addStretch(); recentFoot->addWidget(m_logTotal);
     recentLayout->addLayout(recentFoot);
     panelLayout->addSpacing(7); panelLayout->addWidget(recent);
@@ -647,8 +649,8 @@ void OpenListWindow::setupUi() {
     auto *footerLayout = new QHBoxLayout(footer); footerLayout->setContentsMargins(20,0,20,0); footerLayout->setSpacing(12);
     m_footerDot = new QLabel(footer); m_footerDot->setFixedSize(6,6);
     m_footerDot->setStyleSheet("background:#28B770;border-radius:3px;");
-    m_status = new QLabel(QStringLiteral("正在读取资源…"), footer); m_status->setStyleSheet("font-size:10px;color:#7F92A6;");
-    m_updatedAt = new QLabel(QStringLiteral("更新于 —"), footer); m_updatedAt->setStyleSheet("font-size:9px;color:#A3B1BF;");
+    m_status = new QLabel(QStringLiteral("正在读取资源…"), footer); m_status->setStyleSheet("font-size:10px;color:#647585;");
+    m_updatedAt = new QLabel(QStringLiteral("更新于 —"), footer); m_updatedAt->setStyleSheet("font-size:9px;color:#7C8FA3;");
     m_logButton = new QPushButton(QStringLiteral("运行日志"), footer); m_logButton->setObjectName("openListLogTrigger");
     m_logButton->setCursor(Qt::PointingHandCursor);
     m_logCount = new QLabel(QStringLiteral("0"), footer); m_logCount->setObjectName("openListLogCount");
@@ -715,38 +717,38 @@ void OpenListWindow::setupUi() {
     });
 
     setStyleSheet(R"(
-        QWidget#openListWindow { background:#F4F8FC; }
-        QFrame#openListHeader { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #EAFFFFFF,stop:1 #ADFCFEFF); border-bottom:1px solid #E2ECF6; }
+        QWidget#openListWindow { background:transparent; }
+        QFrame#openListHeader { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(250,253,255,0.82),stop:0.38 rgba(250,253,255,0.56),stop:1 rgba(250,253,255,0.4)); border-bottom:1px solid rgba(226,236,246,0.72); }
         QLabel#openListBrandMark { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #62A8FF,stop:0.48 #3383F3,stop:1 #1F68DA); border-radius:13px; }
         QLabel#openListBrandTag { color:#4D8BD8; background:#EFF7FF; border:1px solid #D9EAFF; border-radius:5px; padding:2px 5px; font-size:9px; font-weight:700; }
-        QFrame#openListDevicePill { background:#D9FFFFFF; border:1px solid #E5EDF6; border-radius:13px; }
-        QLabel#openListDeviceAvatar { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #F0F8FF,stop:1 #E4F1FF); border:1px solid #D9EAFF; border-radius:9px; }
-        QPushButton#openListRefresh { background:#FFFFFF; color:#556A80; border:1px solid #E2EBF4; border-radius:11px; padding:0 14px; min-height:36px; font-size:11.5px; font-weight:500; }
-        QPushButton#openListRefresh:hover { color:#2F80ED; border-color:#B9D8FA; background:#F7FBFF; }
-        QPushButton#openListRefresh:disabled { color:#A9B5C1; border-color:#EDF2F7; background:#F8FAFC; }
-        QGroupBox#openListFilesCard { background:#FFFFFF; border:1px solid #E0EBF5; border-radius:20px; margin-top:0px; padding:0px; font-weight:normal; }
+        QFrame#openListDevicePill { background:rgba(255,255,255,0.74); border:1px solid rgba(229,237,246,0.9); border-radius:13px; }
+        QLabel#openListDeviceAvatar { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 rgba(240,248,255,0.92),stop:1 rgba(228,241,255,0.92)); border:1px solid rgba(217,234,255,0.9); border-radius:9px; }
+        QPushButton#openListRefresh { background:rgba(255,255,255,0.78); color:#556A80; border:1px solid rgba(226,235,244,0.9); border-radius:11px; padding:0 14px; min-height:36px; font-size:11.5px; font-weight:500; }
+        QPushButton#openListRefresh:hover { color:#2F80ED; border-color:#B9D8FA; background:rgba(247,251,255,0.9); }
+        QPushButton#openListRefresh:disabled { color:#A9B5C1; border-color:rgba(237,242,247,0.8); background:rgba(248,250,252,0.55); }
+        QGroupBox#openListFilesCard { background:rgba(255,255,255,0.84); border:1px solid rgba(255,255,255,0.78); border-radius:20px; margin-top:0px; padding:0px; font-weight:normal; }
         QGroupBox#openListFilesCard::title { color:transparent; subcontrol-origin:margin; }
-        QFrame#openListTaskPanel { background:#FFFFFF; border:1px solid #E0EBF5; border-radius:20px; }
-        QFrame#openListBrowserHead { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FFFFFF,stop:1 #FDFEFE); border-bottom:1px solid #F0F5FA; }
-        QFrame#openListSearchBox { background:#F6F9FD; border:1px solid #E6EEF7; border-radius:12px; }
+        QFrame#openListTaskPanel { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(255,255,255,0.9),stop:0.16 rgba(255,255,255,0.78),stop:0.42 rgba(255,255,255,0.68),stop:0.7 rgba(255,255,255,0.78),stop:1 rgba(255,255,255,0.9)); border:1px solid rgba(255,255,255,0.78); border-radius:20px; }
+        QFrame#openListBrowserHead { background:transparent; border-bottom:1px solid rgba(240,245,250,0.75); }
+        QFrame#openListSearchBox { background:rgba(247,251,255,0.82); border:1px solid rgba(230,238,247,0.9); border-radius:12px; }
         QLineEdit#openListSearch { background:transparent; border:0; color:#31455B; font-size:12.5px; padding:0; }
         QLineEdit#openListSearch:disabled { color:#A4B3C2; }
-        QLabel#openListSearchKbd { background:#FFFFFF; border:1px solid #E1EAF3; border-radius:5px; color:#9AABBB; font-size:9px; font-family:"Consolas"; }
-        QPushButton#openListUp { background:#F7FAFD; border:1px solid #E7EEF6; border-radius:9px; }
-        QPushButton#openListUp:hover { background:#F3F9FF; border-color:#CFE5FD; }
-        QPushButton#openListUp:disabled { color:#C2CEDA; border-color:#EEF3F8; background:#FAFCFE; }
-        QLabel#openListCountPill { color:#7990A7; background:#F4F8FC; border:1px solid #E9F0F7; border-radius:9px; padding:3px 8px; font-size:10px; font-weight:600; }
-        QPushButton#openListSelectAll { color:#7C90A5; border:1px solid #E4EDF6; background:#F8FBFE; border-radius:9px; padding:2px 8px; font-size:9px; font-weight:600; }
-        QPushButton#openListSelectAll:hover { color:#2F80ED; border-color:#CFE4FB; background:#F1F8FF; }
-        QPushButton#openListSelectAll:checked { color:#2F80ED; border-color:#BCD9F9; background:#ECF5FF; }
-        QTableWidget#openListFiles { background:#FFFFFF; color:#293C52; border:0; gridline-color:transparent; font-size:12.5px; }
-        QTableWidget#openListFiles::item { padding:4px 6px; }
-        QTableWidget#openListFiles::item:hover { background:#F8FBFF; }
-        QTableWidget#openListFiles::item:selected { background:#F2F8FF; color:#293C52; }
+        QLabel#openListSearchKbd { background:rgba(255,255,255,0.88); border:1px solid rgba(225,234,243,0.9); border-radius:5px; color:#8FA2B3; font-size:9px; font-family:"Consolas"; }
+        QPushButton#openListUp { background:rgba(247,250,253,0.8); border:1px solid rgba(231,238,246,0.9); border-radius:9px; }
+        QPushButton#openListUp:hover { background:rgba(243,249,255,0.92); border-color:#CFE5FD; }
+        QPushButton#openListUp:disabled { color:#C2CEDA; border-color:rgba(238,243,248,0.8); background:rgba(250,252,254,0.5); }
+        QLabel#openListCountPill { color:#7990A7; background:rgba(244,248,252,0.75); border:1px solid rgba(233,240,247,0.9); border-radius:9px; padding:3px 8px; font-size:10px; font-weight:600; }
+        QPushButton#openListSelectAll { color:#7C90A5; border:1px solid rgba(228,237,246,0.9); background:rgba(248,251,254,0.78); border-radius:9px; padding:2px 8px; font-size:9px; font-weight:600; }
+        QPushButton#openListSelectAll:hover { color:#2F80ED; border-color:#CFE4FB; background:rgba(241,248,255,0.9); }
+        QPushButton#openListSelectAll:checked { color:#2F80ED; border-color:#BCD9F9; background:rgba(236,245,255,0.82); }
+        QTableWidget#openListFiles { background:transparent; color:#293C52; border:0; gridline-color:transparent; font-size:12.5px; }
+        QTableWidget#openListFiles::item { padding:4px 6px; background:transparent; }
+        QTableWidget#openListFiles::item:hover { background:rgba(47,128,237,0.06); }
+        QTableWidget#openListFiles::item:selected { background:rgba(47,128,237,0.1); color:#293C52; }
         QTableWidget#openListFiles::item:disabled { color:#B7C6D5; }
-        QFrame#openListCardFooter { background:#FDFEFE; border-top:1px solid #EFF5FA; }
+        QFrame#openListCardFooter { background:rgba(255,255,255,0.34); border-top:1px solid rgba(239,245,250,0.8); }
         QLabel#openListStatusPill { font-size:9.5px; font-weight:600; padding:0 9px; }
-        QFrame#openListSelectionEmpty { border:1px dashed #DCE8F5; border-radius:10px; background:#FAFDFF; }
+        QFrame#openListSelectionEmpty { border:1px dashed rgba(220,232,245,0.9); border-radius:10px; background:rgba(250,253,255,0.6); }
         QScrollArea#openListSelectionScroll, QScrollArea#openListSelectionScroll > QWidget > QWidget { background:transparent; }
         QScrollArea#openListSelectionScroll QScrollBar:vertical { background:transparent; width:5px; margin:1px 0; }
         QScrollArea#openListSelectionScroll QScrollBar::handle:vertical { background:#D9E6F3; border-radius:2px; min-height:24px; }
@@ -759,28 +761,28 @@ void OpenListWindow::setupUi() {
         QScrollArea#openListQueueScroll QScrollBar::handle:vertical:hover { background:#BFD5EA; }
         QScrollArea#openListQueueScroll QScrollBar::add-line:vertical, QScrollArea#openListQueueScroll QScrollBar::sub-line:vertical { height:0; }
         QScrollArea#openListQueueScroll QScrollBar::add-page:vertical, QScrollArea#openListQueueScroll QScrollBar::sub-page:vertical { background:transparent; }
-        QFrame#openListTargetStrip { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #F7FBFF,stop:1 #F4F9FF); border:1px solid #E9F2FB; border-radius:10px; }
+        QFrame#openListTargetStrip { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(247,251,255,0.8),stop:1 rgba(244,249,255,0.7)); border:1px solid rgba(233,242,251,0.9); border-radius:10px; }
         QPushButton#openListInstallSelected { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #4B97FA,stop:0.54 #2F80ED,stop:1 #226EDB); color:#FFFFFF; border:1px solid #2C7CE9; border-radius:10px; min-height:36px; font-size:11.5px; font-weight:600; }
         QPushButton#openListInstallSelected:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5AA3FF,stop:0.54 #3B8BF2,stop:1 #2A77E3); }
         QPushButton#openListInstallSelected:disabled { background:#EFF4F9; color:#A6B5C4; border-color:#E7EEF6; }
-        QPushButton#openListTransferSelected, QPushButton#openListTransferDesktop, QPushButton#openListBackToSelection { background:#FFFFFF; color:#536A81; border:1px solid #E1EBF5; border-radius:9px; min-height:30px; font-size:10.5px; }
-        QPushButton#openListTransferSelected:hover, QPushButton#openListTransferDesktop:hover, QPushButton#openListBackToSelection:hover { color:#2F80ED; border-color:#C2DCFA; background:#F8FBFF; }
-        QPushButton#openListTransferSelected:disabled, QPushButton#openListTransferDesktop:disabled { color:#B3C0CD; background:#FAFCFE; border-color:#EDF2F7; }
-        QPushButton#openListClearSelection { background:transparent; border:0; color:#92A3B5; font-size:9.5px; padding:2px 5px; border-radius:5px; }
+        QPushButton#openListTransferSelected, QPushButton#openListTransferDesktop, QPushButton#openListBackToSelection { background:rgba(255,255,255,0.74); color:#536A81; border:1px solid rgba(225,235,245,0.95); border-radius:9px; min-height:30px; font-size:10.5px; }
+        QPushButton#openListTransferSelected:hover, QPushButton#openListTransferDesktop:hover, QPushButton#openListBackToSelection:hover { color:#2F80ED; border-color:#C2DCFA; background:rgba(248,251,255,0.88); }
+        QPushButton#openListTransferSelected:disabled, QPushButton#openListTransferDesktop:disabled { color:#B3C0CD; background:rgba(250,252,254,0.5); border-color:rgba(237,242,247,0.8); }
+        QPushButton#openListClearSelection { background:transparent; border:0; color:#6E8298; font-size:9.5px; padding:2px 5px; border-radius:5px; }
         QPushButton#openListClearSelection:hover { color:#D05B5B; background:#FFF4F4; }
-        QPushButton#openListCancel { background:#FFFAFA; color:#BC5C5C; border:1px solid #F5DEDE; border-radius:9px; min-height:31px; font-size:10px; }
-        QPushButton#openListCancel:hover { color:#D24A4A; background:#FFF3F3; border-color:#EFC9C9; }
-        QPushButton#openListCancel:disabled { color:#C9A9A9; background:#FBF7F7; border-color:#F3E7E7; }
+        QPushButton#openListCancel { background:rgba(255,250,250,0.82); color:#BC5C5C; border:1px solid rgba(245,222,222,0.9); border-radius:9px; min-height:31px; font-size:10px; }
+        QPushButton#openListCancel:hover { color:#D24A4A; background:rgba(255,243,243,0.92); border-color:#EFC9C9; }
+        QPushButton#openListCancel:disabled { color:#C9A9A9; background:rgba(251,247,247,0.6); border-color:rgba(243,231,231,0.8); }
         QPushButton#openListInstallMt { background:transparent; border:0; border-radius:10px; }
-        QPushButton#openListInstallMt:hover { background:#F8FBFF; }
+        QPushButton#openListInstallMt:hover { background:rgba(248,251,255,0.6); }
         QPushButton#openListInstallMt:disabled { background:transparent; }
-        QFrame#openListRecent { border:1px solid #EDF4FB; border-radius:12px; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #FBFDFF,stop:1 #F7FBFF); }
+        QFrame#openListRecent { border:1px solid rgba(237,244,251,0.9); border-radius:12px; background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 rgba(251,253,255,0.72),stop:1 rgba(247,251,255,0.58)); }
         QPushButton#openListOpenLog { background:transparent; border:0; color:#7FA8D9; font-size:9px; padding:2px; }
         QPushButton#openListOpenLog:hover { color:#2F80ED; }
-        QFrame#openListFooter { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #A3FFFFFF,stop:1 #D1FBFDFF); border-top:1px solid #E3EDF6; }
-        QPushButton#openListLogTrigger { background:#FFFFFF; color:#6A7E93; border:1px solid #E5EDF5; border-radius:8px; padding:4px 9px; font-size:9.5px; }
-        QPushButton#openListLogTrigger:hover { color:#2F80ED; border-color:#CBE0F8; background:#F9FCFF; }
-        QLabel#openListLogCount { background:#EDF5FF; color:#5D98D9; border-radius:4px; font-size:8.5px; font-weight:700; padding:0 3px; }
+        QFrame#openListFooter { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 rgba(255,255,255,0.76),stop:1 rgba(255,255,255,0.5)); border-top:1px solid rgba(227,237,246,0.8); }
+        QPushButton#openListLogTrigger { background:rgba(255,255,255,0.78); color:#6A7E93; border:1px solid rgba(229,237,245,0.9); border-radius:8px; padding:4px 9px; font-size:9.5px; }
+        QPushButton#openListLogTrigger:hover { color:#2F80ED; border-color:#CBE0F8; background:rgba(249,252,255,0.9); }
+        QLabel#openListLogCount { background:rgba(237,245,255,0.78); color:#5D98D9; border-radius:4px; font-size:8.5px; font-weight:700; padding:0 3px; }
         QFrame#openListScrim { background:#730D1F33; }
         QFrame#openListLogSheet { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #112137,stop:0.68 #0D1A2B,stop:1 #0B1726); border:1px solid #3D5A78; border-radius:17px; }
         QFrame#openListLogHead { background:transparent; border-bottom:1px solid #22384F; }
@@ -917,6 +919,7 @@ void OpenListWindow::render(bool preserveScroll) {
         const auto &entry = m_entries[index];
         const int row = table->rowCount(); table->insertRow(row);
         auto *name = new QTableWidgetItem(entry.name);
+        name->setForeground(QColor(QStringLiteral("#293C52")));
         // 目录行 accent 蓝文件夹图标；文件按类型着色（APK 绿 / ZIP 蓝 / SH 琥珀 / 其他墨灰）。
         if (entry.directory) {
             name->setIcon(glyphPixmap(QStringLiteral("folder"), QColor(QStringLiteral("#2F80ED")), 20));
@@ -955,7 +958,7 @@ void OpenListWindow::render(bool preserveScroll) {
         const auto date = QDateTime::fromString(entry.modified,Qt::ISODateWithMs);
         auto *dateItem = new QTableWidgetItem(date.isValid() ? date.toLocalTime().toString("MM-dd HH:mm") : QStringLiteral("—"));
         dateItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        dateItem->setForeground(QColor("#9BABBB"));
+        dateItem->setForeground(QColor("#7C8FA3"));
         if (date.isValid()) dateItem->setToolTip(date.toLocalTime().toString("yyyy-MM-dd HH:mm"));
         table->setItem(row,3,dateItem);
         if (entry.directory) {
@@ -1229,6 +1232,12 @@ void OpenListWindow::showEvent(QShowEvent *event) {
 void OpenListWindow::resizeEvent(QResizeEvent *event) {
     QWidget::resizeEvent(event);
     updateDrawerGeometry();
+}
+
+void OpenListWindow::paintEvent(QPaintEvent *event) {
+    QWidget::paintEvent(event);
+    QPainter painter(this);
+    WindowBackdrop::paint(this, painter);
 }
 
 bool OpenListWindow::eventFilter(QObject *watched, QEvent *event) {

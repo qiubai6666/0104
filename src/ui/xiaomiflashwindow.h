@@ -17,6 +17,7 @@ public:
 protected:
     void closeEvent(QCloseEvent *event) override;
     void showEvent(QShowEvent *event) override;
+    void paintEvent(QPaintEvent *event) override;
 private:
     XiaomiFlashService *m_service;
     QPointer<QWidget> m_launcher;

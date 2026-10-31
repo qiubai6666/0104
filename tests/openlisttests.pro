@@ -11,3 +11,5 @@ HEADERS += $$PWD/../src/services/deviceoperationlease.h $$PWD/../src/services/de
 HEADERS += $$PWD/../src/services/ougacommandrunner.h
 
 SOURCES += $$PWD/../src/services/ougacommandrunner.cpp
+RESOURCES += $$PWD/../src/ui/window-backdrop.qrc
+RESOURCES += $$PWD/../src/ui/menu-icons.qrc
