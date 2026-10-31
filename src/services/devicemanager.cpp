@@ -12,8 +12,50 @@ DeviceManager* DeviceManager::m_instance = nullptr;
 namespace {
 // 设备检测每秒轮询一次，探测超时与解析正则必须复用，避免反复构造。
 constexpr int kProbeTimeoutMs = 5000;
+// 被强杀的探测进程若仍未退出，隔一段时间再次回收。
+constexpr int kProbeStuckRetryMs = 2000;
+// 信息查询总看门狗：覆盖三步捷径与 ADB 扩展查询的全部步骤。
+constexpr int kInfoWatchdogFastbootMs = 25000;
+constexpr int kInfoWatchdogAdbMs = 45000;
+// 详情为空时缩短重试间隔，避免一次失败后长时间停在“获取中…”。
+constexpr int kInfoEmptyRetryMs = 2000;
+constexpr int kProbeStuckMaxAttempts = 3;
 // Fastboot 目标需连续缺席三轮才切换状态，吸收 USB 枚举或并发查询造成的单轮空结果。
 constexpr int kFastbootDisconnectConfirmations = 3;
+
+int environmentTimeout(const char *name, int fallback)
+{
+    bool ok = false;
+    const int value = qEnvironmentVariableIntValue(name, &ok);
+    return ok && value > 0 ? value : fallback;
+}
+
+// 结束并等待一批进程真正退出；共享截止时间，避免逐个等待叠加。
+bool waitForProcesses(QProcess *const *processes, int count, int timeoutMs)
+{
+    for (int index = 0; index < count; ++index) {
+        QProcess *process = processes[index];
+        if (process && process->state() != QProcess::NotRunning) process->kill();
+    }
+    QElapsedTimer clock;
+    clock.start();
+    bool released = true;
+    for (int index = 0; index < count; ++index) {
+        QProcess *process = processes[index];
+        if (!process || process->state() == QProcess::NotRunning) continue;
+        const int remaining = timeoutMs - int(clock.elapsed());
+        if (remaining > 0) process->waitForFinished(remaining);
+        if (process->state() != QProcess::NotRunning) released = false;
+    }
+    return released;
+}
+
+bool waitForProcess(QProcess *process, int timeoutMs)
+{
+    QProcess *processes[] = {process};
+    return waitForProcesses(processes, 1, timeoutMs);
+}
+
 const QRegularExpression &lineSplitter()
 {
     static const QRegularExpression re(QStringLiteral("[\\r\\n]+"));
@@ -108,6 +150,15 @@ DeviceManager::DeviceManager(QObject *parent)
     m_probeWatchdog = new QTimer(this);
     m_probeWatchdog->setSingleShot(true);
     connect(m_probeWatchdog, &QTimer::timeout, this, &DeviceManager::onProbeWatchdog);
+
+    m_probeStuck = new QTimer(this);
+    m_probeStuck->setSingleShot(true);
+    connect(m_probeStuck, &QTimer::timeout, this, &DeviceManager::onProbeStuck);
+
+    // 信息查询总看门狗：单步定时器失效（进程卡在 ClosingState 等）时兜底。
+    m_infoWatchdog = new QTimer(this);
+    m_infoWatchdog->setSingleShot(true);
+    connect(m_infoWatchdog, &QTimer::timeout, this, &DeviceManager::onInfoWatchdog);
     qDebug() << "DeviceManager 单例已创建";
 }
 
@@ -199,19 +250,18 @@ void DeviceManager::stopMonitoring()
 {
     m_checkTimer->stop();
     m_infoRefreshTimer.invalidate();
-    cancelInfoQuery();
+    m_probeStuck->stop();
+    m_infoWatchdog->stop();
+    cancelInfoQuery(500);
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
-    // 只断开并终止进程，不阻塞等待：kill 后的退出是毫秒级异步操作，
-    // 阻塞等待会让 GUI 线程在停止监控时冻结最长 1 秒。
-    for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
-        disconnect(process, nullptr, this, nullptr);
-        if (process->state() != QProcess::NotRunning) {
-            process->kill();
-        }
-    }
+    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
+    for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
+    // 窗口/应用收尾时可以接受很短的等待，换取 USB 句柄尽快释放。
+    waitForProcesses(processes, 2, 500);
     m_isChecking = false;
     m_fastbootMissStreak = 0;
+    m_probeStuckAttempts = 0;
 }
 
 void DeviceManager::pauseMonitoring()
@@ -219,6 +269,8 @@ void DeviceManager::pauseMonitoring()
     if (m_isPaused) return;
     m_isPaused = true;
     m_infoRefreshTimer.invalidate();
+    m_probeStuck->stop();
+    m_infoWatchdog->stop();
     cancelInfoQuery();
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
@@ -244,6 +296,25 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
     }
 }
 
+bool DeviceManager::quiesceDeviceChannels(int timeoutMs)
+{
+    pauseMonitoring();
+    m_probeWatchdog->stop();
+    m_probeStuck->stop();
+    m_infoWatchdog->stop();
+    cancelInfoQuery();
+    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess, m_infoProcess};
+    for (QProcess *process : processes) {
+        if (process != m_infoProcess) disconnect(process, nullptr, this, nullptr);
+    }
+    const bool released = waitForProcesses(processes, 3, timeoutMs);
+    m_isChecking = false;
+    if (!released) {
+        qWarning() << "Fastboot 通道仍被未退出的进程占用，放弃后续命令";
+    }
+    return released;
+}
+
 bool DeviceManager::isDeviceConnected() const
 {
     return m_currentMode != None;
@@ -266,9 +337,13 @@ void DeviceManager::checkDeviceStatus()
     }
     // 上一次被看门狗强杀的进程可能仍在退出（ClosingState），
     // 此时再次 start() 会被静默忽略且其信号已被 startProbe 断开，
-    // m_isChecking 将永久卡住；任一探测进程未退出前等待下一个定时周期。
+    // m_isChecking 将永久卡住；延迟回收，而不是无限期停摆。
     if (m_adbCheckProcess->state() != QProcess::NotRunning ||
         m_fastbootCheckProcess->state() != QProcess::NotRunning) {
+        if (!m_probeStuck->isActive() && m_probeStuckAttempts < kProbeStuckMaxAttempts) {
+            m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
+                                                   kProbeStuckRetryMs));
+        }
         return;
     }
 
@@ -282,6 +357,9 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
                                void (DeviceManager::*onError)(QProcess::ProcessError),
                                bool longListing)
 {
+    // 新探测开始后，旧的卡死回收周期不再适用。
+    m_probeStuck->stop();
+    m_probeStuckAttempts = 0;
     disconnect(process, nullptr, this, nullptr);
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, onFinished);
@@ -296,22 +374,46 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
 
 void DeviceManager::onProbeWatchdog()
 {
+    m_probeStuck->stop();
+    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     bool killed = false;
-    for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
+    for (QProcess *process : processes) {
         disconnect(process, nullptr, this, nullptr);
-        if (process->state() != QProcess::NotRunning) {
-            process->kill();
-            killed = true;
-        }
+        if (process->state() != QProcess::NotRunning) killed = true;
     }
-    // 无条件复位 m_isChecking：探测进程可能已自然退出但 finished 信号被
-    // startProbe 断开（例如对收尾中的旧进程静默 start 失败），此时没有
-    // 进程可 kill，若不复位，监控将从此永久停摆。
+    // 等待时间有上限；仍未退出的进程交给 onProbeStuck 继续回收。
+    const bool released = waitForProcesses(processes, 2, 1000);
     m_pendingAdbEntries.clear();
     m_isChecking = false;
     m_fastbootMissStreak = 0;
+    if (!released) {
+        m_probeStuckAttempts = 0;
+        m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
+                                               kProbeStuckRetryMs));
+    }
     if (killed) {
         qWarning() << "DeviceManager 设备检测进程超时，已强制结束并恢复监控";
+    }
+}
+
+void DeviceManager::onProbeStuck()
+{
+    if (m_isPaused) return;
+    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
+    for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
+    const bool released = waitForProcesses(processes, 2, 1000);
+    m_pendingAdbEntries.clear();
+    m_isChecking = false;
+    m_fastbootMissStreak = 0;
+    if (released) {
+        m_probeStuckAttempts = 0;
+        return;
+    }
+    if (++m_probeStuckAttempts < kProbeStuckMaxAttempts) {
+        m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
+                                               kProbeStuckRetryMs));
+    } else {
+        qWarning() << "设备检测进程仍未退出，等待设备重新枚举后再恢复";
     }
 }
 
@@ -690,19 +792,50 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
                    {QStringLiteral("devices")});
 }
 
-void DeviceManager::cancelInfoQuery()
+bool DeviceManager::cancelInfoQuery(int waitMs)
 {
     ++m_infoGeneration;
     m_infoQueryActive = false;
     m_pendingExtendedProps.clear();
     m_infoTimer->stop();
+    m_infoWatchdog->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
     disconnect(m_infoProcess, nullptr, this, nullptr);
-    // 只终止不阻塞等待：迟到的输出由 generation + 进程指针双重校验拦截，
-    // 旧进程对象在 startInfoStep 换新时通过 deleteLater 释放。
     if (m_infoProcess->state() != QProcess::NotRunning) {
         m_infoProcess->kill();
+        if (waitMs > 0) m_infoProcess->waitForFinished(waitMs);
     }
+    return m_infoProcess->state() == QProcess::NotRunning;
+}
+
+void DeviceManager::publishDetailsFallback()
+{
+    m_infoWatchdog->stop();
+    m_infoQueryActive = false;
+    m_infoRefreshTimer.start();
+    if (!m_deviceDetails.isEmpty()) return;
+    const QString device = m_pendingDevice.isEmpty() ? QStringLiteral("未知") : m_pendingDevice;
+    const QString slot = m_pendingSlot.isEmpty() ? QStringLiteral("未知") : m_pendingSlot;
+    const QString unlock = m_pendingUnlock.isEmpty() ? QStringLiteral("未知") : m_pendingUnlock;
+    const QString info = QStringLiteral("代号:%1\n分区:%2\n解锁:%3").arg(device, slot, unlock);
+    const QString details = QStringLiteral("设备代号：%1\n活动分区：%2\n解锁状态：%3")
+                                .arg(device, slot, unlock);
+    if (info != m_deviceInfo) {
+        m_deviceInfo = info;
+        emit deviceInfoUpdated(info);
+    }
+    if (details != m_deviceDetails) {
+        m_deviceDetails = details;
+        emit deviceDetailsUpdated(details);
+    }
+}
+
+void DeviceManager::onInfoWatchdog()
+{
+    if (!m_infoQueryActive) return;
+    qWarning() << "设备信息查询超时，发布未知快照并等待下一轮重试";
+    cancelInfoQuery();
+    publishDetailsFallback();
 }
 
 bool DeviceManager::isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const
@@ -716,9 +849,11 @@ void DeviceManager::updatePolledDeviceInfo()
 {
     // Connectivity still polls every second. Reuse a completed information
     // snapshot so an idle connected device does not spawn seven extra commands
-    // on each tick. Explicit refreshes bypass this cache.
-    if (m_infoRefreshTimer.isValid() &&
-        m_infoRefreshTimer.elapsed() < DEVICE_INFO_REFRESH_INTERVAL) return;
+    // on each tick. Empty details retry sooner so a transient failure does not
+    // leave the card on “获取中…” for a full refresh interval.
+    const int interval = m_deviceDetails.isEmpty() ? kInfoEmptyRetryMs
+                                                   : DEVICE_INFO_REFRESH_INTERVAL;
+    if (m_infoRefreshTimer.isValid() && m_infoRefreshTimer.elapsed() < interval) return;
     updateDeviceInfo();
 }
 
@@ -733,20 +868,39 @@ void DeviceManager::updateDeviceInfo()
     }
     // Polling checks connectivity, but must not interrupt a slow property query.
     if (m_infoQueryActive && m_infoMode == m_currentMode && m_infoSerial == m_deviceSerial) return;
-    cancelInfoQuery();
+    // 新查询开始前确保旧 getvar 已退出；否则宁可推迟，也不叠加 USB 命令。
+    if (!cancelInfoQuery(500)) {
+        qWarning() << "上一条设备信息查询未退出，推迟本轮查询";
+        return;
+    }
     m_infoQueryActive = true;
     m_infoMode = m_currentMode;
     m_infoSerial = m_deviceSerial;
     m_pendingDevice = m_pendingSlot = m_pendingUnlock = QStringLiteral("未知");
     m_pendingKernelVersion = m_pendingSelinuxStatus = m_pendingBuildDate = QStringLiteral("未知");
+    m_infoWatchdog->start(environmentTimeout("ORANGE_DEVICE_INFO_TIMEOUT_MS",
+        m_currentMode == Fastboot ? kInfoWatchdogFastbootMs : kInfoWatchdogAdbMs));
     startInfoStep(0);
 }
 
 void DeviceManager::startInfoStep(int step)
 {
-    if (!m_infoQueryActive || m_isPaused || m_currentMode != m_infoMode || m_deviceSerial != m_infoSerial) return;
+    if (!m_infoQueryActive) return;
+    if (m_isPaused || m_currentMode != m_infoMode || m_deviceSerial != m_infoSerial) {
+        // 模式/目标已变化：不能让 active 标志永久挡住后续查询。
+        m_infoQueryActive = false;
+        m_infoTimer->stop();
+        m_infoWatchdog->stop();
+        return;
+    }
     m_infoStep = step;
     disconnect(m_infoProcess, nullptr, this, nullptr);
+    if (!waitForProcess(m_infoProcess, 1000)) {
+        qWarning() << "上一条设备信息命令未退出，停止本轮查询";
+        m_infoTimer->stop();
+        publishDetailsFallback();
+        return;
+    }
     m_infoProcess->deleteLater();
     QProcess *process = ProcessManager::createProcess(this);
     m_infoProcess = process;
@@ -797,9 +951,12 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
     m_infoTimer->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
     disconnect(m_infoProcess, nullptr, this, nullptr);
-    // 只终止不等待（超时路径需要杀进程；正常完成路径进程已退出，kill 为空操作）。
-    if (m_infoProcess->state() != QProcess::NotRunning) {
-        m_infoProcess->kill();
+    // 超时路径必须等旧进程真正退出，再启动下一条 getvar；
+    // 否则两个 fastboot 会话会同时争抢同一个 USB 接口。
+    if (!waitForProcess(m_infoProcess, 1000)) {
+        qWarning() << "设备信息命令未退出，停止本轮查询以避免接口争用";
+        publishDetailsFallback();
+        return;
     }
     QString value;
     bool found = success;
@@ -855,6 +1012,7 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
         startInfoStep(3);
         return;
     }
+    m_infoWatchdog->stop();
     m_infoRefreshTimer.start();
     m_infoQueryActive = false;
 }
@@ -866,8 +1024,10 @@ void DeviceManager::finishExtendedInfoQuery(bool success, const QString &output)
     // Retire the old command before advancing, including on timeout. Each next
     // step owns a fresh process, so late output cannot become another field.
     disconnect(m_infoProcess, nullptr, this, nullptr);
-    if (m_infoProcess->state() != QProcess::NotRunning) {
-        m_infoProcess->kill();
+    if (!waitForProcess(m_infoProcess, 1000)) {
+        qWarning() << "扩展设备信息命令未退出，停止本轮查询以避免接口争用";
+        publishDetailsFallback();
+        return;
     }
     const int step = m_infoStep;
     if (step == 3 && success) {
@@ -940,6 +1100,7 @@ void DeviceManager::finishExtendedInfoQuery(bool success, const QString &output)
              m_pendingSelinuxStatus == QStringLiteral("Permissive") ? QStringLiteral("宽容模式") :
              m_pendingSelinuxStatus == QStringLiteral("Disabled") ? QStringLiteral("已禁用") : m_pendingSelinuxStatus);
     // Finish the batch before notifying observers; a slot may start a new one.
+    m_infoWatchdog->stop();
     m_infoRefreshTimer.start();
     m_infoQueryActive = false;
     if (model != QStringLiteral("未知")) m_deviceDisplayName = model;

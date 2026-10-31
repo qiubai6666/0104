@@ -8,6 +8,7 @@
 #include <QHBoxLayout>
 #include <QProcess>
 #include <QTimer>
+#include <QElapsedTimer>
 #include <QMessageBox>
 #include <QCoreApplication>
 #include <QVector>
@@ -15,6 +16,7 @@
 #include <QPointer>
 #include <QStringList>
 #include <QHash>
+#include <QByteArray>
 #include <functional>
 #include "devicemanager.h"
 
@@ -72,8 +74,8 @@ private:
     QStringList deviceArguments(const QStringList &arguments) const;
     void startDeviceCommand(QProcess *process, DeviceManager::DeviceMode mode, const QStringList &arguments);
     void finishOperation();
-    QProcess *createOperationProcess();
-    void releaseOperationProcess(QProcess *process);
+    QProcess *createOperationProcess(bool handleStartFailure = true);
+    bool releaseOperationProcess(QProcess *process);
     bool canAcceptFileTransfer() const;
     static QStringList droppedFiles(const QMimeData *mime);
     bool transferFiles(const QStringList &files, QWidget *source = nullptr);
@@ -108,6 +110,61 @@ private:
     void flashPartition(const QString &partition);
     void performFlash(const QString &partition, const QString &imagePath);
     void waitForFastbootMode();
+
+    // 串行 Fastboot 命令执行器：一次只允许一个进程，带空闲/总时长看门狗。
+    struct FastbootCommandResult {
+        int exitCode = -1;
+        bool normalExit = false;
+        bool timedOut = false;
+        bool startFailed = false;
+        bool released = true;
+        QString output;
+    };
+    void runFastbootCommand(const QStringList &arguments, int idleMs, int totalMs,
+                            const QString &label,
+                            std::function<void(const FastbootCommandResult &)> done);
+    void completeFastbootCommand(quint64 generation, bool timedOut);
+    void updateFlashProgressLabel(const QByteArray &chunk);
+    void setOperationLabel(const QString &text);
+
+    enum class FlashStep {
+        Idle,
+        ProductProbe,
+        Write,
+        RecoveryReboot,
+        WaitReappear,
+        RetryProbe,
+        PostReboot
+    };
+    enum class FlashFailure {
+        Transport,
+        Remote,
+        NoFinish,
+        StartFailed,
+        Crash
+    };
+    void startFlashPipeline(const QString &partition, const QString &imagePath);
+    void runFlashProductProbe(const QString &partition, const QString &imagePath,
+                              bool recoveryTrial = false);
+    void startFlashWrite(const QString &partition, const QString &imagePath);
+    static bool flashSucceeded(const FastbootCommandResult &result);
+    static FlashFailure classifyFlashFailure(const FastbootCommandResult &result);
+    void handleFlashFailure(FlashFailure failure, const QString &output, bool timedOut,
+                            const QString &partition, const QString &imagePath);
+    QString flashFailureMessage(FlashFailure failure, const QString &output,
+                                bool autoRetried) const;
+    void startFastbootRecovery(const QString &partition, const QString &imagePath);
+    void waitForFastbootReappear(const QString &partition, const QString &imagePath,
+                                 bool rebootConfirmed);
+    void pollFastbootReappearance(const QString &partition, const QString &imagePath,
+                                  quint64 generation);
+    void promptManualRecovery(const QString &partition, const QString &imagePath,
+                              const QString &output, bool finalFailure);
+    void retryFlashAfterManualRecovery(const QString &partition, const QString &imagePath);
+    void rebootAfterFlash();
+    bool promptFlashRetry(const QString &title, const QString &text,
+                          const QString &acceptText, const QString &rejectText);
+
     // 重启命令失败后的设备状态复核结果。
     enum class RebootOutcome { LeftMode, StillInMode, Unknown };
     void confirmReboot(DeviceManager::DeviceMode mode, const QString &serial,
@@ -173,6 +230,27 @@ private:
     QString pendingFlashImage;
     QString operationSerial;
     int waitCounter = 0;
+
+    // 刷写流水线与串行命令执行器的状态。
+    QTimer *commandIdleTimer = nullptr;
+    QTimer *commandTotalTimer = nullptr;
+    quint64 commandGeneration = 0;
+    quint64 operationGeneration = 0;
+    QByteArray commandStdout;
+    QByteArray commandStderr;
+    int commandExitCode = -1;
+    bool commandNormalExit = false;
+    bool commandStartFailed = false;
+    std::function<void(const FastbootCommandResult &)> commandDone;
+    FlashStep flashStep = FlashStep::Idle;
+    bool autoRecoveryUsed = false;
+    int recoveryProbeFailures = 0;
+    bool recoverySawAbsent = false;
+    bool recoveryRebootConfirmed = false;
+    QElapsedTimer recoveryClock;
+#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
+    std::function<bool()> flashRetryPromptForTest;
+#endif
     
     struct FileTransfer {
         QStringList files;

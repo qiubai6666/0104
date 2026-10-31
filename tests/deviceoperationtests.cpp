@@ -55,8 +55,45 @@
 #include <QTableView>
 #include <QLockFile>
 #include <QVBoxLayout>
+#include <QHash>
+#include <QSet>
 #include <QtEndian>
 #include <zlib.h>
+
+class ScopedFlashTimeouts
+{
+public:
+    ScopedFlashTimeouts()
+    {
+        set("ORANGE_FASTBOOT_PROBE_TIMEOUT_MS", "800");
+        set("ORANGE_FASTBOOT_SETTLE_MS", "50");
+        set("ORANGE_FASTBOOT_REBOOT_TIMEOUT_MS", "1200");
+        set("ORANGE_FASTBOOT_REAPPEAR_TIMEOUT_MS", "5000");
+        set("ORANGE_FASTBOOT_REAPPEAR_CONFIRMED_GRACE_MS", "300");
+        set("ORANGE_FASTBOOT_REAPPEAR_GRACE_MS", "1200");
+        set("ORANGE_FLASH_IDLE_TIMEOUT_MS", "5000");
+        set("ORANGE_FLASH_TOTAL_TIMEOUT_MS", "15000");
+    }
+    ~ScopedFlashTimeouts()
+    {
+        for (auto it = m_previous.constBegin(); it != m_previous.constEnd(); ++it) {
+            if (m_wasSet.contains(it.key())) qputenv(it.key().constData(), it.value());
+            else qunsetenv(it.key().constData());
+        }
+    }
+    void set(const char *name, const QByteArray &value)
+    {
+        const QByteArray key(name);
+        if (!m_previous.contains(key)) {
+            m_previous.insert(key, qgetenv(name));
+            if (qEnvironmentVariableIsSet(name)) m_wasSet.insert(key);
+        }
+        qputenv(name, value);
+    }
+private:
+    QHash<QByteArray, QByteArray> m_previous;
+    QSet<QByteArray> m_wasSet;
+};
 
 namespace {
 QString fixturePath;
@@ -344,6 +381,14 @@ private slots:
     void waitTimeoutReleasesOperation();
     void fastbootDelayRemainsExclusive();
     void legacyWaitWorksWithApplicationLease();
+    void flashTransportFailureRecoversAndRetries();
+    void flashPreflightHangSkipsWrite();
+    void flashWatchdogTimesOut();
+    void flashWithoutFinishedFails();
+    void flashRemoteLockedDoesNotRetry();
+    void flashNoInfiniteRetry();
+    void flashManualRetryRunsAgain();
+    void flashWaitsForPreflight();
     void menuStartsMonitoringWithoutOtherWindows();
     void repairStartsMonitoringWithoutOtherWindows();
     void droppedFilesReachSharedStorage();
@@ -372,6 +417,7 @@ private slots:
 private:
     void awaitFastboot(DeviceCheckWindow &window);
     void awaitAdb(DeviceCheckWindow &window);
+    bool awaitFlashStarted(DeviceCheckWindow &window);
     bool dropFiles(QWidget &window, const QList<QUrl> &urls);
     QList<QJsonArray> pushes() const;
     QString lastMessage;
@@ -1981,6 +2027,7 @@ void DeviceOperationTests::awaitFastboot(DeviceCheckWindow &window)
 {
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::Fastboot, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->m_infoProcess->state(), QProcess::NotRunning, 5000);
     DeviceManager::instance()->m_checkTimer->stop();
     window.updateUIForMode(DeviceManager::Fastboot);
@@ -1994,6 +2041,19 @@ void DeviceOperationTests::awaitAdb(DeviceCheckWindow &window)
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
     DeviceManager::instance()->m_checkTimer->stop();
     window.updateUIForMode(DeviceManager::ADB);
+}
+
+bool DeviceOperationTests::awaitFlashStarted(DeviceCheckWindow &window)
+{
+    // 预检 getvar 会先短暂占用 currentProcess，必须等真正的 flash 阶段，
+    // 否则测试会捕获探测进程或在进程切换时解引用空指针。
+    const bool reachedFlash = QTest::qWaitFor([this]() {
+        return QFile::exists(fixturePath + "/flash-started.txt");
+    }, 5000);
+    if (!reachedFlash) return false;
+    return QTest::qWaitFor([&window]() {
+        return window.currentProcess && window.currentProcess->state() == QProcess::Running;
+    }, 5000);
 }
 
 bool DeviceOperationTests::dropFiles(QWidget &window, const QList<QUrl> &urls)
@@ -2463,7 +2523,7 @@ void DeviceOperationTests::repeatedActionsKeepRunningFlash()
     awaitFastboot(window);
     QVERIFY(window.beginOperation());
     window.performFlash("boot", fixturePath + "/boot.img");
-    QTRY_COMPARE(window.currentProcess->state(), QProcess::Running);
+    QVERIFY(awaitFlashStarted(window));
     const QPointer<QProcess> original = window.currentProcess;
     const qint64 pid = original->processId();
     window.onRebootButtonClicked();
@@ -2488,7 +2548,7 @@ void DeviceOperationTests::windowCloseCannotInterruptFlash()
     window.show();
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
-    QTRY_COMPARE(window.currentProcess->state(), QProcess::Running);
+    QVERIFY(awaitFlashStarted(window));
     QPointer<QProcess> running = window.currentProcess;
     QVERIFY(window.close());
     QVERIFY(!window.isVisible());
@@ -2517,7 +2577,7 @@ void DeviceOperationTests::menuToggleAndExitCannotInterruptFlash()
     awaitFastboot(*window);
     QVERIFY(window->beginOperation());
     window->performFlash("boot", "boot.img");
-    QTRY_COMPARE(window->currentProcess->state(), QProcess::Running);
+    QVERIFY(awaitFlashStarted(*window));
     QPointer<QProcess> running = window->currentProcess;
     menu.buttons[MenuWidget::DeviceCheck]->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -2618,7 +2678,7 @@ void DeviceOperationTests::destructionRestoresMonitoring()
     awaitFastboot(*window);
     QVERIFY(window->beginOperation());
     window->performFlash("boot", "boot.img");
-    QTRY_COMPARE(window->currentProcess->state(), QProcess::Running);
+    QVERIFY(awaitFlashStarted(*window));
     QVERIFY(DeviceManager::instance()->m_isPaused);
     delete window; // 模拟强制销毁/退出，不能遗留暂停或运行结束回调。
     QVERIFY(!DeviceManager::instance()->m_isPaused);
@@ -2710,12 +2770,147 @@ void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
     window.waitForFastbootMode();
     QVERIFY(!DeviceManager::instance()->m_isPaused);
     QVERIFY(DeviceOperationLease::owner() == &window);
-    QTRY_VERIFY_WITH_TIMEOUT(window.currentProcess && window.currentProcess->state() == QProcess::Running, 7000);
+    QVERIFY(awaitFlashStarted(window));
     QVERIFY(DeviceManager::instance()->m_isPaused);
     QTRY_VERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
     window.currentProcess->kill(); // This is the isolated test executable, never a device command.
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashTransportFailureRecoversAndRetries()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-second"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("init_boot", "init_boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 20000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 2);
+    QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QVERIFY(audit().contains(QStringLiteral("\"reboot\"")));
+    QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashPreflightHangSkipsWrite()
+{
+    ScopedFlashTimeouts timeouts;
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(putFile(fixturePath + "/getvar-behavior.txt", "hang-once"));
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "success"));
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("init_boot", "init_boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 20000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QVERIFY(readFile(fixturePath + "/getvar-attempts.txt").toInt() >= 2);
+    QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::flashWatchdogTimesOut()
+{
+    ScopedFlashTimeouts timeouts;
+    timeouts.set("ORANGE_FLASH_IDLE_TIMEOUT_MS", "600");
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QTRY_COMPARE(messages, 1);
+    QVERIFY(lastMessage.contains(QStringLiteral("USB 写入超时")));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashWithoutFinishedFails()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "no-finish"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QTRY_COMPARE(messages, 1);
+    QVERIFY(lastMessage.contains(QStringLiteral("Finished")));
+    QVERIFY(!audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::flashRemoteLockedDoesNotRetry()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "remote-locked"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QVERIFY(!audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QTRY_COMPARE(messages, 1);
+    QVERIFY(lastMessage.contains(QStringLiteral("已解锁")));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::flashNoInfiniteRetry()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "fail-121"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    int prompts = 0;
+    window.flashRetryPromptForTest = [&prompts]() { return ++prompts <= 1; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 20000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 2);
+    QCOMPARE(prompts, 2);
+    QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::flashManualRetryRunsAgain()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
+    QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QVERIFY(audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::flashWaitsForPreflight()
+{
+    ScopedFlashTimeouts timeouts;
+    timeouts.set("ORANGE_FASTBOOT_PROBE_TIMEOUT_MS", "3000");
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(putFile(fixturePath + "/getvar-behavior.txt", "slow"));
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTest::qWait(400);
+    QVERIFY(!QFile::exists(fixturePath + "/flash-started.txt"));
+    QVERIFY(awaitFlashStarted(window));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QVERIFY(!DeviceOperationLease::owner());
 }
 
 void DeviceOperationTests::menuStartsMonitoringWithoutOtherWindows()
@@ -2917,7 +3112,56 @@ int helperMain(QCoreApplication &application)
     }
     if (base == "fastboot" && args.value(0) == "flash") {
         putFile(directory + "/flash-started.txt", "yes");
-        if (readFile(directory + "/behavior.txt") == "hang") return application.exec();
+        const QString partition = args.value(1);
+        const QByteArray behavior = readFile(directory + "/flash-behavior.txt");
+        const QByteArray legacyBehavior = readFile(directory + "/behavior.txt");
+        auto countAttempt = [&directory]() {
+            const QString path = directory + "/flash-attempts.txt";
+            const int attempts = readFile(path).toInt() + 1;
+            putFile(path, QByteArray::number(attempts));
+            return attempts;
+        };
+        auto printTransportFailure = [&partition]() {
+            const QByteArray name = partition.toUtf8();
+            std::fprintf(stderr,
+                "Warning: skip copying %s image avb footer (%s partition size: 0, %s image size: 8388608).\n"
+                "Sending '%s' (8192 KB) FAILED (AdbWriteEndpointSync failed: 信号灯超时时间已到 (121))\n"
+                "fastboot: error: Command failed\n",
+                name.constData(), name.constData(), name.constData(), name.constData());
+        };
+        if (behavior == "fail-121") {
+            countAttempt();
+            printTransportFailure();
+            return 1;
+        }
+        if (behavior == "succeed-on-second" || behavior == "succeed-on-third") {
+            const int attempts = countAttempt();
+            const int successAt = behavior == "succeed-on-second" ? 2 : 3;
+            if (attempts < successAt) {
+                printTransportFailure();
+                return 1;
+            }
+        } else if (behavior == "no-finish") {
+            countAttempt();
+            std::puts("Sending 'boot' (8192 KB) OKAY");
+            return 0;
+        } else if (behavior == "failed-finished") {
+            countAttempt();
+            std::puts("FAILED (remote: 'Flashing is not allowed in Locked State')");
+            std::puts("Finished. Total time: 0.1s");
+            return 0;
+        } else if (behavior == "remote-locked") {
+            countAttempt();
+            std::fputs("FAILED (remote: 'Flashing is not allowed in Locked State')\n"
+                       "fastboot: error: Command failed\n", stderr);
+            return 1;
+        } else if (behavior == "hang"
+                   || (behavior.isEmpty() && legacyBehavior == "hang")) {
+            countAttempt();
+            return application.exec();
+        } else {
+            countAttempt();
+        }
         QTimer::singleShot(200, &application, [&application]() {
             std::puts("OKAY\nFinished. Total time: 0.2s");
             application.quit();
@@ -2946,6 +3190,20 @@ int helperMain(QCoreApplication &application)
         });
         return application.exec();
     }
+    if (base == "fastboot" && args.value(0) == "reboot-bootloader") {
+        const QByteArray behavior = readFile(directory + "/reboot-bootloader-behavior.txt");
+        // 模拟设备离开再重新枚举，供应用的重进 Fastboot 轮询观察。
+        putFile(directory + "/mode.txt", "none");
+        QThread::msleep(400);
+        putFile(directory + "/mode.txt", "fastboot");
+        if (behavior == "fail-121") {
+            std::fputs("Rebooting into bootloader FAILED "
+                       "(AdbWriteEndpointSync failed: 信号灯超时时间已到 (121))\n"
+                       "fastboot: error: Command failed\n", stderr);
+            return 1;
+        }
+        return 0;
+    }
     if (args.value(0) == "reboot") {
         const QByteArray behavior = readFile(directory + "/reboot-behavior.txt");
         if (behavior == "fail-stay" || behavior == "fail-reboot"
@@ -2967,6 +3225,25 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (args.value(0) == "getvar") {
+        const QByteArray behavior = readFile(directory + "/getvar-behavior.txt");
+        if (behavior == "hang") return application.exec();
+        if (behavior == "hang-once") {
+            const QString attemptsPath = directory + "/getvar-attempts.txt";
+            const int attempts = readFile(attemptsPath).toInt() + 1;
+            putFile(attemptsPath, QByteArray::number(attempts));
+            if (attempts == 1) return application.exec();
+        } else if (behavior == "fail-121") {
+            std::fputs("getvar product FAILED "
+                       "(AdbWriteEndpointSync failed: 信号灯超时时间已到 (121))\n"
+                       "fastboot: error: Command failed\n", stderr);
+            return 1;
+        } else if (behavior == "slow") {
+            QTimer::singleShot(800, &application, [&application]() {
+                std::fprintf(stderr, "product: mock\ncurrent-slot: a\nunlocked: yes\n");
+                application.quit();
+            });
+            return application.exec();
+        }
         std::fprintf(stderr, "product: mock\ncurrent-slot: a\nunlocked: yes\n");
         return 0;
     }

@@ -89,6 +89,8 @@ public:
     void pauseMonitoring();
     // Only an owning legacy mode-wait may temporarily permit read-only polling.
     void resumeMonitoring(QObject *waitingOwner = nullptr);
+    // 暂停监控并等待探测/信息进程真正退出，供刷写前独占 USB 通道使用。
+    bool quiesceDeviceChannels(int timeoutMs = 1500);
 
     // 读取缓存的连接状态；不会在此发起新的设备检测。
     bool isDeviceConnected() const;
@@ -113,6 +115,10 @@ private slots:
     void onFastbootCheckError(QProcess::ProcessError error);
     // 探测看门狗：adb/fastboot 卡死时强制结束进程并复位 m_isChecking。
     void onProbeWatchdog();
+    // 被强杀的探测进程迟迟不退出时，继续回收并恢复轮询。
+    void onProbeStuck();
+    // 信息查询总看门狗：防止单步定时器失效后查询链永久悬挂。
+    void onInfoWatchdog();
     void updateDeviceInfo();
 
 private:
@@ -127,7 +133,10 @@ private:
     void setDetectedDevice(DeviceMode mode, const QString &serial);
     void setDetectedDevices(DeviceMode mode, const QStringList &serials);
     void setDetectedEntries(DeviceMode mode, const QVector<DeviceEntry> &entries);
-    void cancelInfoQuery();
+    // 返回信息进程是否已退出；waitMs 为 0 时保持原有的非阻塞行为。
+    bool cancelInfoQuery(int waitMs = 0);
+    // 查询链无法收尾时，至少发布“未知”快照，避免界面永久“获取中…”。
+    void publishDetailsFallback();
     void updatePolledDeviceInfo();
     void startInfoStep(int step);
     void finishInfoStep(bool success, const QString &output);
@@ -144,6 +153,9 @@ private:
 
     QTimer *m_checkTimer;
     QTimer *m_probeWatchdog = nullptr;
+    QTimer *m_probeStuck = nullptr;
+    QTimer *m_infoWatchdog = nullptr;
+    int m_probeStuckAttempts = 0;
     QProcess *m_adbCheckProcess;
     QProcess *m_fastbootCheckProcess;
     QProcess *m_infoProcess;  // 用于异步获取设备信息

@@ -352,6 +352,25 @@ private slots:
         QTRY_VERIFY(!manager->m_infoQueryActive);
         unavailable = false; manager->updateDeviceInfo(); QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
     }
+    void infoWatchdogPublishesUnknownAndRecovers() {
+        qputenv("ORANGE_DEVICE_INFO_TIMEOUT_MS", "800");
+        const auto clearTimeout = qScopeGuard([] { qunsetenv("ORANGE_DEVICE_INFO_TIMEOUT_MS"); });
+        Q_UNUSED(clearTimeout);
+        setting("mode", "fastboot");
+        manager->m_infoTimer->setInterval(60000);
+        setting("product.delay", 10000);
+        select(DeviceManager::Fastboot, "first");
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_infoQueryActive, 5000);
+        QCOMPARE(manager->getDeviceDetails(),
+                 QStringLiteral("设备代号：未知\n活动分区：未知\n解锁状态：未知"));
+        QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+
+        setting("product.delay", 0);
+        manager->updateDeviceInfo();
+        QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceDetails(),
+            QStringLiteral("设备代号：alpha\n活动分区：a\n解锁状态：已解锁"), 5000);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+    }
     void canceledGenerationCannotPublishForReplacement() {
         setting("ro.product.device.delay", 1200); select();
         QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::Running);

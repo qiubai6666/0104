@@ -1,4 +1,5 @@
 #include "uihelper.h"
+#include <QAbstractButton>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QScreen>
@@ -346,4 +347,22 @@ QMessageBox::StandardButton UIHelper::showCenteredQuestion(const QString &title,
     centerMessageBox(msgBox);
 
     return static_cast<QMessageBox::StandardButton>(msgBox.exec());
+}
+
+bool UIHelper::showCenteredChoice(const QString &title, const QString &text,
+                                  const QString &acceptText, const QString &rejectText,
+                                  QWidget *parent)
+{
+    QMessageBox msgBox(QMessageBox::Question, title, text, QMessageBox::NoButton, parent);
+    msgBox.setWindowFlags(Qt::Dialog | Qt::WindowStaysOnTopHint);
+    QAbstractButton *acceptButton = msgBox.addButton(acceptText, QMessageBox::AcceptRole);
+    msgBox.addButton(rejectText, QMessageBox::RejectRole);
+    if (auto *button = qobject_cast<QPushButton *>(acceptButton)) {
+        msgBox.setDefaultButton(button);
+    }
+
+    centerMessageBox(msgBox);
+
+    msgBox.exec();
+    return msgBox.clickedButton() == acceptButton;
 }

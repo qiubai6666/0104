@@ -62,6 +62,11 @@ public:
                                                            const QString &text,
                                                            QWidget *parent = nullptr);
 
+    // 两个中文按钮的居中确认框；返回是否点击了接受按钮。
+    static bool showCenteredChoice(const QString &title, const QString &text,
+                                   const QString &acceptText, const QString &rejectText,
+                                   QWidget *parent = nullptr);
+
 private:
     UIHelper() = default;
 };
