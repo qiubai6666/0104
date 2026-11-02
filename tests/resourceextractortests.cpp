@@ -175,9 +175,9 @@ void ResourceExtractorTests::cmdBatKeepsGbkMenuAndUtf8CommandOutput()
     QVERIFY(command > chcpUtf8);
     QVERIFY(result > command);
     QVERIFY(restore > result);
-    QVERIFY(bytes.contains(QByteArrayLiteral(
-        "for /f \"tokens=2 delims=:\" %%A in ('chcp')")));
-    QVERIFY(bytes.contains(QByteArrayLiteral("if not defined orig_cp set \"orig_cp=936\"")));
+    // 不要在批处理里用 for /f ('chcp')：子进程会吞掉控制台输入。
+    QVERIFY(bytes.contains(QByteArrayLiteral("set \"orig_cp=936\"")));
+    QVERIFY(!bytes.contains(QByteArrayLiteral("in ('chcp')")));
 
     QStringList failed;
     QVERIFY(ResourceExtractor::extractResources(m_target, m_neil, &failed));

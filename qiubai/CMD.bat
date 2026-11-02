@@ -1,9 +1,6 @@
 @ECHO OFF
 setlocal EnableDelayedExpansion
-for /f "tokens=2 delims=:" %%A in ('chcp') do set "orig_cp=%%A"
-if defined orig_cp set "orig_cp=%orig_cp: =%"
-if defined orig_cp for /f "tokens=1 delims=." %%B in ("%orig_cp%") do set "orig_cp=%%B"
-if not defined orig_cp set "orig_cp=936"
+set "orig_cp=936"
 mode con cols=71 lines=60
 COLOR 0F
 TITLE Orange Tool√¸¡Ó––
