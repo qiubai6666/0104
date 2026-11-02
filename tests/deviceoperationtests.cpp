@@ -3144,7 +3144,7 @@ void DeviceOperationTests::flashSuspendsUsbCastAndResumesOnAdb()
     QTRY_COMPARE(cast.state(), ScreenCastController::Streaming);
     QTRY_COMPARE(scrcpyCommandCount(), 1);
 
-    QVERIFY(window.beginOperation());
+    QVERIFY(window.beginOperation(DeviceOperationLease::OperationKind::Fastboot));
     QTRY_COMPARE(cast.state(), ScreenCastController::WaitingForDevice);
     QCOMPARE(scrcpyCommandCount(), 1);
 

@@ -764,7 +764,8 @@ private slots:
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
-        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
         QTRY_COMPARE(controller.state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller.m_retryTimer.isActive());
         QTest::qWait(150);
@@ -781,7 +782,8 @@ private slots:
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
-        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
         QTRY_COMPARE(controller.state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller.m_retryTimer.isActive());
         QTest::qWait(150);
@@ -806,7 +808,8 @@ private slots:
         QPointer<QProcess> oldProcess = controller.m_process;
         QVERIFY(oldProcess);
         QObject operation;
-        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
         QVERIFY(!oldProcess || oldProcess->state() == QProcess::NotRunning);
         QVERIFY(!controller.m_process);
         QCOMPARE(controller.state(), ScreenCastController::WaitingForDevice);
@@ -827,7 +830,8 @@ private slots:
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
-        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
         QTest::qWait(300);
         controller.tryStart();
         controller.checkDevice();
@@ -845,7 +849,8 @@ private slots:
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
-        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
         DeviceManager::instance()->setDetectedDevice(DeviceManager::Fastboot, "PHONE_A");
         DeviceOperationLease::release(&operation);
         QTest::qWait(800);
@@ -864,6 +869,29 @@ private slots:
         QPointer<QProcess> process = controller.m_process;
         QVERIFY(process);
         QObject operation;
+        QVERIFY(DeviceOperationLease::acquire(
+            &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
+        QTest::qWait(300);
+        QCOMPARE(controller.state(), ScreenCastController::Streaming);
+        QVERIFY(controller.m_process);
+        QCOMPARE(scrcpyCommands().size(), 1);
+        DeviceOperationLease::release(&operation);
+        QTest::qWait(300);
+        QCOMPARE(controller.state(), ScreenCastController::Streaming);
+        QCOMPARE(scrcpyCommands().size(), 1);
+        controller.stop();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
+    void genericLeaseKeepsUsbCastRunning() {
+        ScreenCastController controller;
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QPointer<QProcess> process = controller.m_process;
+        QVERIFY(process);
+        QObject operation;
+        // 安装/文件传输等 Generic 操作不占 Fastboot 端点，投屏应继续。
         QVERIFY(DeviceOperationLease::acquire(&operation));
         QTest::qWait(300);
         QCOMPARE(controller.state(), ScreenCastController::Streaming);

@@ -19,6 +19,7 @@
 #include <QByteArray>
 #include <functional>
 #include "devicemanager.h"
+#include "deviceoperationlease.h"
 
 class QMimeData;
 class QDragEnterEvent;
@@ -69,7 +70,8 @@ private:
     friend class MenuWidget;
     friend class DeviceOperationTests;
     friend class DeviceInformationTests;
-    bool beginOperation();
+    bool beginOperation(DeviceOperationLease::OperationKind kind =
+                        DeviceOperationLease::OperationKind::Generic);
     bool validateOperation(DeviceManager::DeviceMode expectedMode, QString *error = nullptr) const;
     QStringList deviceArguments(const QStringList &arguments) const;
     void startDeviceCommand(QProcess *process, DeviceManager::DeviceMode mode, const QStringList &arguments);

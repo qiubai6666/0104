@@ -8,7 +8,7 @@ DeviceOperationLease *DeviceOperationLease::instance() {
     qApp->installEventFilter(lease);
   return lease;
 }
-bool DeviceOperationLease::acquire(QObject *owner, QString *error) {
+bool DeviceOperationLease::acquire(QObject *owner, QString *error, OperationKind kind) {
   auto l = instance();
   if (!owner)
     return false;
@@ -20,11 +20,13 @@ bool DeviceOperationLease::acquire(QObject *owner, QString *error) {
     return false;
   }
   l->m_owner = owner;
+  l->m_kind = kind;
   QObject::disconnect(l->m_ownerDestroyed);
   l->m_ownerDestroyed =
       QObject::connect(owner, &QObject::destroyed, l, [l, owner] {
         if (!l->m_owner || l->m_owner == owner) {
           l->m_owner = nullptr;
+          l->m_kind = OperationKind::Generic;
           emit l->changed(false);
         }
       });
@@ -38,6 +40,7 @@ void DeviceOperationLease::release(QObject *owner) {
   QObject::disconnect(l->m_ownerDestroyed);
   l->m_ownerDestroyed = {};
   l->m_owner = nullptr;
+  l->m_kind = OperationKind::Generic;
   emit l->changed(false);
 }
 bool DeviceOperationLease::busyFor(QObject *owner) {
@@ -45,6 +48,10 @@ bool DeviceOperationLease::busyFor(QObject *owner) {
   return p && p != owner;
 }
 QObject *DeviceOperationLease::owner() { return instance()->m_owner; }
+DeviceOperationLease::OperationKind DeviceOperationLease::activeKind() {
+  auto l = instance();
+  return l->m_owner ? l->m_kind : OperationKind::Generic;
+}
 bool DeviceOperationLease::blocksApplicationExit() {
   auto p = owner();
   return p && !p->property(ApplicationExitExemptProperty).toBool();

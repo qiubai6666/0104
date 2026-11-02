@@ -7,16 +7,20 @@
 class DeviceOperationLease : public QObject {
   Q_OBJECT
 public:
+  enum class OperationKind { Generic, Fastboot };
+  Q_ENUM(OperationKind)
   // Opt-in only for persistent submenus whose Close hides instead of deleting.
   // Flash windows and the main menu retain their close/exit protection.
   static constexpr const char *RetainedWindowProperty = "orangeRetainedSubmenu";
   // Operations owned by Openlist may be abandoned when the user exits the app.
   static constexpr const char *ApplicationExitExemptProperty = "orangeApplicationExitExempt";
   static DeviceOperationLease *instance();
-  static bool acquire(QObject *owner, QString *error = nullptr);
+  static bool acquire(QObject *owner, QString *error = nullptr,
+                      OperationKind kind = OperationKind::Generic);
   static void release(QObject *owner);
   static bool busyFor(QObject *owner = nullptr);
   static QObject *owner();
+  static OperationKind activeKind();
   static bool blocksApplicationExit();
   static void setIdleCheck(std::function<bool()> check);
 signals:
@@ -27,6 +31,7 @@ protected:
 
 private:
   QPointer<QObject> m_owner;
+  OperationKind m_kind = OperationKind::Generic;
   QMetaObject::Connection m_ownerDestroyed;
   std::function<bool()> m_idle;
 };

@@ -47,7 +47,12 @@ ScreenCastController::ScreenCastController(QObject *parent) : QObject(parent)
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed,
             this, [this](bool held) {
                 if (held) {
-                    suspendForDeviceOperation(kOperationSuspendTimeoutMs);
+                    // 只有 Fastboot 刷写/重启需要让出 USB 端点；ADB 安装、
+                    // 文件传输等 Generic 操作继续保留投屏。
+                    if (DeviceOperationLease::activeKind()
+                        == DeviceOperationLease::OperationKind::Fastboot) {
+                        suspendForDeviceOperation(kOperationSuspendTimeoutMs);
+                    }
                     return;
                 }
                 m_suspendedForOperation = false;

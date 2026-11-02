@@ -1310,7 +1310,7 @@ void DeviceCheckWindow::resizeEvent(QResizeEvent *event)
     if (rebootPopup && rebootPopup->isVisible()) positionRebootPopup();
 }
 
-bool DeviceCheckWindow::beginOperation()
+bool DeviceCheckWindow::beginOperation(DeviceOperationLease::OperationKind kind)
 {
     if (operationInProgress) {
         return false;
@@ -1327,7 +1327,7 @@ bool DeviceCheckWindow::beginOperation()
         return false;
     }
     QString leaseError;
-    if (!DeviceOperationLease::acquire(this, &leaseError)) {
+    if (!DeviceOperationLease::acquire(this, &leaseError, kind)) {
         // 设备通道被占用时明确提示，避免点击后无任何反馈。
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", leaseError, this);
         return false;
@@ -2903,7 +2903,11 @@ void DeviceCheckWindow::onDeviceInfoUpdated(const QString &info)
 void DeviceCheckWindow::onRebootButtonClicked()
 {
     const auto mode = DeviceManager::instance()->currentMode();
-    if (mode == DeviceManager::None || !beginOperation()) {
+    const bool fastbootChannel = rebootTargetIndex >= 1 || mode == DeviceManager::Fastboot;
+    if (mode == DeviceManager::None
+        || !beginOperation(fastbootChannel
+                           ? DeviceOperationLease::OperationKind::Fastboot
+                           : DeviceOperationLease::OperationKind::Generic)) {
         return;
     }
     closeRebootPopup(false);
@@ -3064,7 +3068,7 @@ void DeviceCheckWindow::onFlashInitBootClicked()
 void DeviceCheckWindow::flashPartition(const QString &partition)
 {
     // 选择镜像、等待 Fastboot、刷写及后续重启均属于同一次互斥操作。
-    if (!beginOperation()) return;
+    if (!beginOperation(DeviceOperationLease::OperationKind::Fastboot)) return;
     operationLabelText = QStringLiteral("正在选择镜像…");
     updateUIForMode(DeviceManager::instance()->currentMode());
     const QString desktopPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
