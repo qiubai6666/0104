@@ -107,7 +107,7 @@ private slots:
     void cleanup();
 
     void extractsAllResources();
-    void cmdBatKeepsGbkMenuAndUtf8CommandOutput();
+    void cmdBatKeepsGbkMenu();
     void rewritesChangedUnlockedFile();
     void keepsLockedIdenticalFile();
     void reportsLockedChangedFile();
@@ -155,7 +155,7 @@ void ResourceExtractorTests::extractsAllResources()
     QVERIFY(QFileInfo::exists(m_neil));
 }
 
-void ResourceExtractorTests::cmdBatKeepsGbkMenuAndUtf8CommandOutput()
+void ResourceExtractorTests::cmdBatKeepsGbkMenu()
 {
     const QByteArray bytes = embeddedBytes(QStringLiteral("CMD.bat"));
     QVERIFY(!bytes.isEmpty());
@@ -167,17 +167,9 @@ void ResourceExtractorTests::cmdBatKeepsGbkMenuAndUtf8CommandOutput()
     }
     // “查看设备”的 GBK 字节；UTF-8/转码回归会立刻破坏这段。
     QVERIFY(bytes.contains(QByteArray::fromHex("B2E9BFB4C9E8B1B8")));
-    const int chcpUtf8 = bytes.indexOf(QByteArrayLiteral("chcp 65001"));
-    const int command = bytes.indexOf(QByteArrayLiteral("%cmd%"));
-    const int result = bytes.indexOf(QByteArrayLiteral("set \"cmd_rc=%ERRORLEVEL%\""));
-    const int restore = bytes.indexOf(QByteArrayLiteral("chcp %orig_cp%"));
-    QVERIFY(chcpUtf8 >= 0);
-    QVERIFY(command > chcpUtf8);
-    QVERIFY(result > command);
-    QVERIFY(restore > result);
-    // 不要在批处理里用 for /f ('chcp')：子进程会吞掉控制台输入。
-    QVERIFY(bytes.contains(QByteArrayLiteral("set \"orig_cp=936\"")));
-    QVERIFY(!bytes.contains(QByteArrayLiteral("in ('chcp')")));
+    // 不在批处理里切换代码页或捕获 chcp：会影响控制台输入/输出。
+    QVERIFY(!bytes.contains(QByteArrayLiteral("chcp 65001")));
+    QVERIFY(!bytes.contains(QByteArrayLiteral("orig_cp")));
 
     QStringList failed;
     QVERIFY(ResourceExtractor::extractResources(m_target, m_neil, &failed));
