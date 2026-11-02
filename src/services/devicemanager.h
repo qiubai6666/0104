@@ -5,6 +5,7 @@
 #include <QProcess>
 #include <QTimer>
 #include <QElapsedTimer>
+#include <QPointer>
 #include <QString>
 #include <QStringList>
 #include <QVector>
@@ -91,6 +92,10 @@ public:
     void resumeMonitoring(QObject *waitingOwner = nullptr);
     // 暂停监控并等待探测/信息进程真正退出，供刷写前独占 USB 通道使用。
     bool quiesceDeviceChannels(int timeoutMs = 1500);
+    // 应用内 CMD 打开期间占用设备通道：暂停轮询，关闭后恢复。
+    bool beginConsoleSession(QObject *owner, int timeoutMs = 1500);
+    void endConsoleSession(QObject *owner = nullptr);
+    bool consoleSessionActive() const { return m_consoleSessionActive; }
 
     // 读取缓存的连接状态；不会在此发起新的设备检测。
     bool isDeviceConnected() const;
@@ -137,6 +142,8 @@ private:
     bool cancelInfoQuery(int waitMs = 0);
     // 查询链无法收尾时，至少发布“未知”快照，避免界面永久“获取中…”。
     void publishDetailsFallback();
+    // 仅在没有任何详情快照时发布“未知”，不覆盖最后已知信息。
+    void publishUnknownDetailsFallback();
     void updatePolledDeviceInfo();
     void startInfoStep(int step);
     void finishInfoStep(bool success, const QString &output);
@@ -165,6 +172,10 @@ private:
     int m_fullModeRefCount;   // 全模式监控的引用计数
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
+    // 应用内 CMD 会话：owner 匹配才允许结束，避免其他窗口误恢复。
+    bool m_consoleSessionActive = false;
+    QPointer<QObject> m_consoleSessionOwner;
+    QMetaObject::Connection m_consoleDestroyedConnection;
     // Fastboot 目标短暂缺席的连续轮次；达到确认次数前保持原状态，避免界面闪烁。
     int m_fastbootMissStreak = 0;
     QString m_deviceInfo;

@@ -107,6 +107,7 @@ private slots:
     void cleanup();
 
     void extractsAllResources();
+    void cmdBatKeepsGbkMenuAndUtf8CommandOutput();
     void rewritesChangedUnlockedFile();
     void keepsLockedIdenticalFile();
     void reportsLockedChangedFile();
@@ -152,6 +153,36 @@ void ResourceExtractorTests::extractsAllResources()
         QVERIFY2(QFileInfo::exists(m_target + "/" + name), qPrintable(name));
     }
     QVERIFY(QFileInfo::exists(m_neil));
+}
+
+void ResourceExtractorTests::cmdBatKeepsGbkMenuAndUtf8CommandOutput()
+{
+    const QByteArray bytes = embeddedBytes(QStringLiteral("CMD.bat"));
+    QVERIFY(!bytes.isEmpty());
+    QVERIFY(!bytes.startsWith(QByteArray::fromHex("EFBBBF")));
+    for (int index = 0; index < bytes.size(); ++index) {
+        if (bytes.at(index) == '\n') {
+            QVERIFY2(index > 0 && bytes.at(index - 1) == '\r', "CMD.bat must keep CRLF");
+        }
+    }
+    // “查看设备”的 GBK 字节；UTF-8/转码回归会立刻破坏这段。
+    QVERIFY(bytes.contains(QByteArray::fromHex("B2E9BFB4C9E8B1B8")));
+    const int chcpUtf8 = bytes.indexOf(QByteArrayLiteral("chcp 65001"));
+    const int command = bytes.indexOf(QByteArrayLiteral("%cmd%"));
+    const int result = bytes.indexOf(QByteArrayLiteral("set \"cmd_rc=%ERRORLEVEL%\""));
+    const int restore = bytes.indexOf(QByteArrayLiteral("chcp %orig_cp%"));
+    QVERIFY(chcpUtf8 >= 0);
+    QVERIFY(command > chcpUtf8);
+    QVERIFY(result > command);
+    QVERIFY(restore > result);
+    QVERIFY(bytes.contains(QByteArrayLiteral(
+        "for /f \"tokens=2 delims=:\" %%A in ('chcp')")));
+    QVERIFY(bytes.contains(QByteArrayLiteral("if not defined orig_cp set \"orig_cp=936\"")));
+
+    QStringList failed;
+    QVERIFY(ResourceExtractor::extractResources(m_target, m_neil, &failed));
+    QVERIFY2(failed.isEmpty(), qPrintable(failed.join(QStringLiteral(", "))));
+    QCOMPARE(fileBytes(m_target + QStringLiteral("/CMD.bat")), bytes);
 }
 
 void ResourceExtractorTests::rewritesChangedUnlockedFile()

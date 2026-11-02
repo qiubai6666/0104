@@ -1,5 +1,9 @@
 @ECHO OFF
 setlocal EnableDelayedExpansion
+for /f "tokens=2 delims=:" %%A in ('chcp') do set "orig_cp=%%A"
+if defined orig_cp set "orig_cp=%orig_cp: =%"
+if defined orig_cp for /f "tokens=1 delims=." %%B in ("%orig_cp%") do set "orig_cp=%%B"
+if not defined orig_cp set "orig_cp=936"
 mode con cols=71 lines=60
 COLOR 0F
 TITLE Orange Tool命令行
@@ -49,8 +53,10 @@ if /i "!cmd!"=="cc" goto CMD-CONTINUE
 
 rem 执行用户输入的命令
 setlocal DisableDelayedExpansion
+chcp 65001 >nul 2>nul
 %cmd%
 set "cmd_rc=%ERRORLEVEL%"
+chcp %orig_cp% >nul 2>nul
 endlocal & set "cmd_rc=%cmd_rc%"
 if %cmd_rc% EQU 0 (
     ECHOC {0A}                                                      [命令执行成功]{0F}{\n}

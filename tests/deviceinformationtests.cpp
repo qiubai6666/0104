@@ -371,6 +371,43 @@ private slots:
             QStringLiteral("设备代号：alpha\n活动分区：a\n解锁状态：已解锁"), 5000);
         QTRY_VERIFY(!manager->m_infoQueryActive);
     }
+    void consoleSessionBlocksResumeAndEndsIdempotently() {
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        QObject owner;
+        QVERIFY(manager->beginConsoleSession(&owner, 100));
+        QVERIFY(manager->consoleSessionActive());
+        QVERIFY(manager->m_isPaused);
+        QVERIFY(!manager->beginConsoleSession(&owner, 100));
+        manager->resumeMonitoring();
+        QVERIFY(manager->consoleSessionActive());
+        QVERIFY(manager->m_isPaused);
+        manager->endConsoleSession(&owner);
+        QVERIFY(!manager->consoleSessionActive());
+        QVERIFY(!manager->m_isPaused);
+        manager->endConsoleSession(&owner);
+        QVERIFY(!manager->consoleSessionActive());
+        QVERIFY(!manager->m_isPaused);
+    }
+    void consoleSessionEndsWhenOwnerDestroyed() {
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        QObject *owner = new QObject;
+        QVERIFY(manager->beginConsoleSession(owner, 100));
+        QVERIFY(manager->consoleSessionActive());
+        delete owner;
+        QTRY_VERIFY(!manager->consoleSessionActive());
+        QTRY_VERIFY(!manager->m_isPaused);
+    }
+    void unknownDetailsFallbackOnlyFillsEmptySnapshot() {
+        manager->setDetectedDevice(DeviceManager::Fastboot, "first");
+        manager->m_deviceDetails.clear();
+        manager->m_infoQueryActive = false;
+        manager->publishUnknownDetailsFallback();
+        QCOMPARE(manager->getDeviceDetails(),
+                 QStringLiteral("设备代号：未知\n活动分区：未知\n解锁状态：未知"));
+        manager->m_deviceDetails = QStringLiteral("sentinel");
+        manager->publishUnknownDetailsFallback();
+        QCOMPARE(manager->getDeviceDetails(), QStringLiteral("sentinel"));
+    }
     void canceledGenerationCannotPublishForReplacement() {
         setting("ro.product.device.delay", 1200); select();
         QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::Running);

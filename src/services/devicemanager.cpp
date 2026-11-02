@@ -286,6 +286,8 @@ void DeviceManager::pauseMonitoring()
 
 void DeviceManager::resumeMonitoring(QObject *waitingOwner)
 {
+    // CMD 会话持有设备通道期间，任何 lease/操作收尾都不得提前恢复轮询。
+    if (m_consoleSessionActive) return;
     if (DeviceOperationLease::owner() && DeviceOperationLease::owner() != waitingOwner) return;
     if (m_isPaused) {
         m_isPaused = false;
@@ -315,6 +317,42 @@ bool DeviceManager::quiesceDeviceChannels(int timeoutMs)
     return released;
 }
 
+bool DeviceManager::beginConsoleSession(QObject *owner, int timeoutMs)
+{
+    if (m_consoleSessionActive) return false;
+    // 先置 hold，确保 quiesce 阻塞等待期间不会被任何 resume 提前放开。
+    m_consoleSessionActive = true;
+    m_consoleSessionOwner = owner;
+    if (owner) {
+        m_consoleDestroyedConnection = connect(owner, &QObject::destroyed, this, [this]() {
+            endConsoleSession(nullptr);
+        });
+    }
+    if (!quiesceDeviceChannels(timeoutMs)) {
+        m_consoleSessionActive = false;
+        m_consoleSessionOwner = nullptr;
+        QObject::disconnect(m_consoleDestroyedConnection);
+        m_consoleDestroyedConnection = QMetaObject::Connection();
+        resumeMonitoring();
+        return false;
+    }
+    // CMD 打开期间不刷新；至少用未知快照替换永久的“获取中…”。
+    publishUnknownDetailsFallback();
+    return true;
+}
+
+void DeviceManager::endConsoleSession(QObject *owner)
+{
+    if (!m_consoleSessionActive) return;
+    if (owner && m_consoleSessionOwner != owner) return;
+    m_consoleSessionActive = false;
+    m_consoleSessionOwner = nullptr;
+    QObject::disconnect(m_consoleDestroyedConnection);
+    m_consoleDestroyedConnection = QMetaObject::Connection();
+    m_infoRefreshTimer.invalidate();
+    resumeMonitoring();
+}
+
 bool DeviceManager::isDeviceConnected() const
 {
     return m_currentMode != None;
@@ -327,8 +365,8 @@ QString DeviceManager::getDeviceInfo() const
 
 void DeviceManager::checkDeviceStatus()
 {
-    // 如果正在检测或已暂停，跳过本次
-    if (m_isChecking || m_isPaused) {
+    // 如果正在检测、已暂停或 CMD 正在占用通道，跳过本次。
+    if (m_isChecking || m_isPaused || m_consoleSessionActive) {
         return;
     }
     // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
@@ -343,6 +381,9 @@ void DeviceManager::checkDeviceStatus()
         if (!m_probeStuck->isActive() && m_probeStuckAttempts < kProbeStuckMaxAttempts) {
             m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
                                                    kProbeStuckRetryMs));
+        } else if (m_probeStuckAttempts >= kProbeStuckMaxAttempts) {
+            // 外部命令（例如用户刚关闭的 CMD）可能仍占着接口；至少别让卡片永久“获取中…”。
+            publishUnknownDetailsFallback();
         }
         return;
     }
@@ -398,7 +439,7 @@ void DeviceManager::onProbeWatchdog()
 
 void DeviceManager::onProbeStuck()
 {
-    if (m_isPaused) return;
+    if (m_isPaused || m_consoleSessionActive) return;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
     const bool released = waitForProcesses(processes, 2, 1000);
@@ -414,6 +455,7 @@ void DeviceManager::onProbeStuck()
                                                kProbeStuckRetryMs));
     } else {
         qWarning() << "设备检测进程仍未退出，等待设备重新枚举后再恢复";
+        publishUnknownDetailsFallback();
     }
 }
 
@@ -719,7 +761,7 @@ bool DeviceManager::selectDevice(const QString &serial, QString *error)
 
 void DeviceManager::refreshDevices()
 {
-    if (m_isPaused || !m_checkTimer->isActive()) return;
+    if (m_isPaused || m_consoleSessionActive || !m_checkTimer->isActive()) return;
     m_infoRefreshTimer.invalidate();
     if (!m_isChecking) checkDeviceStatus();
 }
@@ -830,6 +872,13 @@ void DeviceManager::publishDetailsFallback()
     }
 }
 
+void DeviceManager::publishUnknownDetailsFallback()
+{
+    if (m_currentMode == None || m_infoQueryActive || !m_deviceDetails.isEmpty()) return;
+    m_pendingDevice = m_pendingSlot = m_pendingUnlock = QStringLiteral("未知");
+    publishDetailsFallback();
+}
+
 void DeviceManager::onInfoWatchdog()
 {
     if (!m_infoQueryActive) return;
@@ -840,9 +889,9 @@ void DeviceManager::onInfoWatchdog()
 
 bool DeviceManager::isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const
 {
-    return m_infoQueryActive && !m_isPaused && generation == m_infoGeneration &&
-           process == m_infoProcess && step == m_infoStep &&
-           m_currentMode == m_infoMode && m_deviceSerial == m_infoSerial;
+    return m_infoQueryActive && !m_isPaused && !m_consoleSessionActive
+           && generation == m_infoGeneration && process == m_infoProcess && step == m_infoStep
+           && m_currentMode == m_infoMode && m_deviceSerial == m_infoSerial;
 }
 
 void DeviceManager::updatePolledDeviceInfo()
@@ -859,7 +908,7 @@ void DeviceManager::updatePolledDeviceInfo()
 
 void DeviceManager::updateDeviceInfo()
 {
-    if (m_isPaused || m_currentMode == None) return;
+    if (m_isPaused || m_consoleSessionActive || m_currentMode == None) return;
     // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
     if (m_currentMode == Fastboot
         && (m_adbCheckProcess->state() != QProcess::NotRunning

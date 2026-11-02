@@ -77,7 +77,10 @@ int main(int argc, char *argv[])
         ProcessManager::stopAllProcesses();
     });
 
-    DeviceOperationLease::setIdleCheck([] { return !ProcessManager::hasActiveDeviceProcesses(); });
+    DeviceOperationLease::setIdleCheck([] {
+        return !ProcessManager::hasActiveDeviceProcesses()
+               && !DeviceManager::instance()->consoleSessionActive();
+    });
     QObject::connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, &application, [](bool held) {
         if (held) DeviceManager::instance()->pauseMonitoring();
         else DeviceManager::instance()->resumeMonitoring();

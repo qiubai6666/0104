@@ -110,6 +110,7 @@ private:
     void flashPartition(const QString &partition);
     void performFlash(const QString &partition, const QString &imagePath);
     void waitForFastbootMode();
+    void finishCmdSession(QProcess *process);
 
     // 串行 Fastboot 命令执行器：一次只允许一个进程，带空闲/总时长看门狗。
     struct FastbootCommandResult {
@@ -225,6 +226,10 @@ private:
     bool clickAwayFilterInstalled = false;
     
     QProcess *currentProcess = nullptr;
+    QPointer<QProcess> cmdProcess;
+#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
+    bool cmdUseNewConsoleForTest = true;
+#endif
     QTimer *waitTimer = nullptr;
     QString pendingFlashPartition;
     QString pendingFlashImage;

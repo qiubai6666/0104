@@ -1266,6 +1266,15 @@ DeviceCheckWindow::~DeviceCheckWindow()
         currentProcess->deleteLater();
         currentProcess = nullptr;
     }
+    if (cmdProcess) {
+        disconnect(cmdProcess, nullptr, this, nullptr);
+        if (cmdProcess->state() != QProcess::NotRunning) {
+            cmdProcess->kill();
+        }
+        cmdProcess->deleteLater();
+        cmdProcess = nullptr;
+    }
+    DeviceManager::instance()->endConsoleSession(this);
     finishOperation();
     DeviceManager::instance()->releaseFullModeMonitoring();
 }
@@ -1302,6 +1311,11 @@ void DeviceCheckWindow::resizeEvent(QResizeEvent *event)
 bool DeviceCheckWindow::beginOperation()
 {
     if (operationInProgress) {
+        return false;
+    }
+    if (DeviceManager::instance()->consoleSessionActive()) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用",
+            QStringLiteral("CMD 窗口正在使用设备通道，请先关闭 CMD 窗口再操作设备。"), this);
         return false;
     }
     QString error;
@@ -1467,7 +1481,8 @@ bool DeviceCheckWindow::canAcceptFileTransfer() const
     const QObject *owner = DeviceOperationLease::owner();
     return manager->currentMode() == DeviceManager::ADB
            && !manager->operableDeviceSerial().isEmpty()
-           && !operationInProgress && (!owner || owner == this);
+           && !operationInProgress && !manager->consoleSessionActive()
+           && (!owner || owner == this);
 }
 
 QStringList DeviceCheckWindow::droppedFiles(const QMimeData *mime)
@@ -2423,6 +2438,7 @@ void DeviceCheckWindow::updateDeviceCard()
     auto *manager = DeviceManager::instance();
     const auto mode = manager->currentMode();
     const bool connected = mode != DeviceManager::None;
+    const bool consoleActive = manager->consoleSessionActive();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     const bool operating = operationInProgress && fileTransfer.files.isEmpty();
 
@@ -2450,6 +2466,12 @@ void DeviceCheckWindow::updateDeviceCard()
         pillBorder = withAlpha(kAccent, 41);
     } else if (operating) {
         stateText = QStringLiteral("执行中");
+        pillText = kAmberInk;
+        pillDot = kAmber;
+        pillFill = kAmberBg;
+        pillBorder = withAlpha(kAmber, 46);
+    } else if (consoleActive) {
+        stateText = QStringLiteral("CMD 使用中");
         pillText = kAmberInk;
         pillDot = kAmber;
         pillFill = kAmberBg;
@@ -2489,13 +2511,15 @@ void DeviceCheckWindow::updateDeviceCard()
     QString name = fields.value(QStringLiteral("设备名称"));
     if (!isKnown(name)) name = manager->deviceDisplayName();
     if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
-    if (!isKnown(name)) name = hasFields ? QStringLiteral("Android 设备") : QStringLiteral("获取中…");
-    const QString codename = fields.value(QStringLiteral("设备代号"),
-                                          hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
-    const QString slot = fields.value(QStringLiteral("A/B 分区"),
-                                      hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
-    const QString unlock = fields.value(QStringLiteral("解锁状态"),
-                                        hasFields ? QStringLiteral("未知") : QStringLiteral("获取中…"));
+    if (!isKnown(name)) {
+        name = (hasFields || consoleActive) ? QStringLiteral("Android 设备")
+                                            : QStringLiteral("获取中…");
+    }
+    const QString missing = (hasFields || consoleActive) ? QStringLiteral("未知")
+                                                          : QStringLiteral("获取中…");
+    const QString codename = fields.value(QStringLiteral("设备代号"), missing);
+    const QString slot = fields.value(QStringLiteral("A/B 分区"), missing);
+    const QString unlock = fields.value(QStringLiteral("解锁状态"), missing);
 
     deviceNameLabel->setText(name);
     deviceNameLabel->setToolTip(name);
@@ -2504,6 +2528,7 @@ void DeviceCheckWindow::updateDeviceCard()
     QString link;
     if (transferring) link = QStringLiteral("USB · 正在传输");
     else if (operating) link = QStringLiteral("USB · 执行中");
+    else if (consoleActive) link = QStringLiteral("USB · 检测已暂停");
     else if (mode == DeviceManager::Fastboot) link = QStringLiteral("Fastboot · USB");
     else link = QStringLiteral("USB · 在线");
     deviceLinkLabel->setText(link);
@@ -2522,32 +2547,40 @@ void DeviceCheckWindow::updateDeviceCard()
 
 void DeviceCheckWindow::updateActionSection()
 {
-    const auto mode = DeviceManager::instance()->currentMode();
+    auto *manager = DeviceManager::instance();
+    const auto mode = manager->currentMode();
     const bool connected = mode != DeviceManager::None;
-    const bool available = connected && !operationInProgress;
+    const bool consoleActive = manager->consoleSessionActive();
+    const bool available = connected && !operationInProgress && !consoleActive;
     rebootSelectButton->setEnabled(available);
     executeButton->setEnabled(available);
     bootButton->setEnabled(available);
     initBootButton->setEnabled(available);
-    cmdButton->setEnabled(!operationInProgress);
+    cmdButton->setEnabled(!operationInProgress && !consoleActive);
     detailsButton->setEnabled(connected);
     detailsButton->setVisible(connected);
+    cmdButton->setToolTip(consoleActive
+        ? QStringLiteral("CMD 使用中，关闭控制台后恢复检测")
+        : QString());
 
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     if (transferring) flashNoteLabel->setText(QStringLiteral("传输期间已锁定"));
     else if (operationInProgress) flashNoteLabel->setText(QStringLiteral("操作进行中"));
+    else if (consoleActive) flashNoteLabel->setText(QStringLiteral("CMD 使用中，检测已暂停"));
     else if (!connected) flashNoteLabel->setText(QStringLiteral("等待设备接入"));
     else if (mode == DeviceManager::Fastboot) flashNoteLabel->setText(QStringLiteral("刷写后自动重启"));
     else flashNoteLabel->setText(QStringLiteral("选择镜像后刷入"));
 
     const QString transferHint = QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/（同名文件会覆盖）");
-    setToolTip(mode == DeviceManager::ADB && !operationInProgress ? transferHint : QString());
+    setToolTip(mode == DeviceManager::ADB && !operationInProgress && !consoleActive
+        ? transferHint : QString());
 }
 
 void DeviceCheckWindow::updateBottomSlot()
 {
     const auto mode = DeviceManager::instance()->currentMode();
     const bool connected = mode != DeviceManager::None;
+    const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     const bool operating = operationInProgress && fileTransfer.files.isEmpty();
 
@@ -2570,6 +2603,8 @@ void DeviceCheckWindow::updateBottomSlot()
         operationLabel->setText(label);
         operationLabel->setToolTip(label);
         slotStack->setCurrentWidget(operationPage);
+    } else if (consoleActive) {
+        slotStack->setCurrentWidget(dropZonePage);
     } else if (connected && mode == DeviceManager::Fastboot) {
         slotStack->setCurrentWidget(safetyPage);
     } else {
@@ -2582,6 +2617,7 @@ void DeviceCheckWindow::updateFooter()
 {
     const auto mode = DeviceManager::instance()->currentMode();
     const bool connected = mode != DeviceManager::None;
+    const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     const bool operating = operationInProgress && fileTransfer.files.isEmpty();
 
@@ -2594,6 +2630,10 @@ void DeviceCheckWindow::updateFooter()
         footLabel->setText(QStringLiteral("完成后将自动恢复设备检测"));
         dot->setColor(kAmber);
         dot->setPulse(true);
+    } else if (consoleActive) {
+        footLabel->setText(QStringLiteral("CMD 使用中 · 设备检测已暂停"));
+        dot->setColor(kAmber);
+        dot->setPulse(false);
     } else if (!connected) {
         footLabel->setText(QStringLiteral("持续检测中 · 设备接入后自动刷新"));
         dot->setColor(kFaint);
@@ -2613,10 +2653,24 @@ void DeviceCheckWindow::updateDropZoneStyle()
 {
     const auto mode = DeviceManager::instance()->currentMode();
     const bool connected = mode != DeviceManager::None;
-    const bool active = connected && mode == DeviceManager::ADB && !operationInProgress;
+    const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
+    const bool active = connected && mode == DeviceManager::ADB
+                        && !operationInProgress && !consoleActive;
     auto *surface = static_cast<DropSurface *>(dropZonePage);
     surface->setActive(active);
     if (!active) surface->setHighlighted(false);
+
+    if (consoleActive) {
+        dropTitleLabel->setTextFormat(Qt::PlainText);
+        dropTitleLabel->setText(QStringLiteral("CMD 使用中"));
+        dropSubLabel->setText(QStringLiteral("关闭 CMD 窗口后恢复设备检测与文件传输"));
+        dropTitleLabel->setToolTip(QStringLiteral("CMD 窗口正在独占设备通道"));
+        auto *well = static_cast<WellWidget *>(dropWell);
+        well->setMuted(true);
+        well->setIcon(toneIcon(QStringLiteral("file-down"), kFaint, well));
+        dropZonePage->setAccessibleName(QStringLiteral("CMD 使用中，设备检测已暂停"));
+        return;
+    }
 
     if (connected) {
         dropTitleLabel->setTextFormat(Qt::RichText);
@@ -2902,20 +2956,46 @@ void DeviceCheckWindow::onRebootButtonClicked()
 void DeviceCheckWindow::onOpenCmdClicked()
 {
     if (operationInProgress) return;
+    auto *manager = DeviceManager::instance();
+    if (cmdProcess) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Information, "CMD 使用中",
+            QStringLiteral("CMD 窗口已打开，请先关闭当前控制台后再打开新的窗口。"), this);
+        return;
+    }
+    if (manager->consoleSessionActive()) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用",
+            QStringLiteral("已有 CMD 窗口正在使用设备通道，请先关闭后再打开。"), this);
+        return;
+    }
     // 设备列表还没加载出来时也允许打开 CMD，供用户手动执行 adb devices；
     // 有目标设备就注入 ANDROID_SERIAL，确保命令与面板所选设备一致。
-    const QString serial = DeviceManager::instance()->operableDeviceSerial();
-    QString qiubaiPath = ResourceExtractor::getResourcePath();
-    QString cmdBatPath = qiubaiPath + "/CMD.bat";
+    const QString serial = manager->operableDeviceSerial();
+    const QString qiubaiPath = ResourceExtractor::getResourcePath();
+    const QString cmdBatPath = qiubaiPath + "/CMD.bat";
 
-    // 检查文件是否存在
+    // 缺少 CMD.bat 仍是唯一阻止原因；不能因为持有 lease 而提前拒绝。
     if (!QFile::exists(cmdBatPath)) {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "找不到 CMD.bat 文件！\n路径: " + cmdBatPath, this);
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+            "找不到 CMD.bat 文件！\n路径: " + cmdBatPath, this);
+        return;
+    }
+
+    // 先真正停掉应用侧探测/信息进程，再启动控制台；否则首条手动命令仍会撞上旧进程。
+    if (!manager->beginConsoleSession(this, 1500)) {
+        updateUIForMode(manager->currentMode());
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "USB 通道被占用",
+            QStringLiteral("旧的 fastboot 进程尚未退出，暂时无法打开 CMD。\n\n"
+                           "请重新插拔数据线，或长按电源键约 10 秒后重新进入 Fastboot，再试一次。"),
+            this);
         return;
     }
 
     // 直接持有运行批处理的 CMD，不使用 start 创建无法持有的中间进程。
-    QProcess *process = ProcessManager::createProcess(this, true);
+    bool newConsole = true;
+#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
+    newConsole = cmdUseNewConsoleForTest;
+#endif
+    QProcess *process = ProcessManager::createProcess(this, newConsole);
     process->setWorkingDirectory(qiubaiPath);
     QProcessEnvironment environment = QProcessEnvironment::systemEnvironment();
     if (!serial.isEmpty()) environment.insert(QStringLiteral("ANDROID_SERIAL"), serial);
@@ -2925,13 +3005,48 @@ void DeviceCheckWindow::onOpenCmdClicked()
     if (!process->waitForStarted(3000)) {
         const QString error = process->errorString();
         process->deleteLater();
+        manager->endConsoleSession(this);
+        updateUIForMode(manager->currentMode());
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "无法打开 CMD：" + error, this);
         return;
     }
 
-    if (process) {
-        qDebug() << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
+    cmdProcess = process;
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [this, process](int, QProcess::ExitStatus) { finishCmdSession(process); });
+    connect(process, &QProcess::errorOccurred, this,
+            [this, process](QProcess::ProcessError error) {
+        if (error == QProcess::Crashed || error == QProcess::FailedToStart) {
+            finishCmdSession(process);
+        }
+    });
+    connect(process, &QObject::destroyed, this, [this, process]() {
+        if (cmdProcess == process) {
+            cmdProcess = nullptr;
+            DeviceManager::instance()->endConsoleSession(this);
+            updateUIForMode(DeviceManager::instance()->currentMode());
+        }
+    });
+    // 批处理可能在 waitForStarted 返回后立即退出；补一次状态检查，避免会话悬挂。
+    if (process->state() == QProcess::NotRunning) {
+        finishCmdSession(process);
+        return;
     }
+    updateUIForMode(manager->currentMode());
+    qDebug() << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
+}
+
+void DeviceCheckWindow::finishCmdSession(QProcess *process)
+{
+    if (!process || cmdProcess != process) return;
+    disconnect(process, nullptr, this, nullptr);
+    cmdProcess = nullptr;
+    if (process->state() != QProcess::NotRunning) {
+        process->kill();
+    }
+    DeviceManager::instance()->endConsoleSession(this);
+    process->deleteLater();
+    updateUIForMode(DeviceManager::instance()->currentMode());
 }
 
 void DeviceCheckWindow::onFlashBootClicked()
