@@ -42,11 +42,14 @@ private:
     void tryStart();
     void checkDevice();
     void stopCurrentProcess();
+    // 设备操作 lease 获取时暂停 USB 投屏；无线投屏不处理。
+    bool suspendForDeviceOperation(int timeoutMs = 1500);
     void setState(State state, const QString &status);
     void finish(QProcess *process, const QString &status, bool normalExit = false);
     bool startScrcpyProcess();
     bool m_autoCastEnabled = false;
     bool m_wireless = false;
+    bool m_suspendedForOperation = false;
     State m_state = Idle;
     QString m_statusText = QStringLiteral("点击开始投屏");
     QString m_serial;

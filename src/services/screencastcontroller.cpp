@@ -6,6 +6,9 @@
 #include <QDir>
 
 namespace {
+constexpr int kOperationSuspendTimeoutMs = 1500;
+constexpr int kResumeDelayMs = 500;
+
 // scrcpy 的音频播放失败（例如 Windows 没有可用的 WASAPI 端点）会让整个
 // 进程退出；识别这类输出后改用 --no-audio 重试，视频投屏可以继续。
 bool isAudioPlaybackFailure(const QByteArray &error)
@@ -43,11 +46,15 @@ ScreenCastController::ScreenCastController(QObject *parent) : QObject(parent)
     connect(manager, &DeviceManager::deviceInfoUpdated, this, [this] { checkDevice(); });
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed,
             this, [this](bool held) {
-                if (held) return;
-                // Prefer the immediate path on release; the retry timer remains a
-                // fallback if the release signal is missed or another lease starts.
+                if (held) {
+                    suspendForDeviceOperation(kOperationSuspendTimeoutMs);
+                    return;
+                }
+                m_suspendedForOperation = false;
                 m_retryTimer.stop();
-                tryStart();
+                // 让 DeviceManager 先刷新模式/串号，避免对正在重启或已进
+                // Fastboot 的设备立刻拉起 scrcpy。
+                QTimer::singleShot(kResumeDelayMs, this, &ScreenCastController::tryStart);
             });
 }
 
@@ -87,6 +94,14 @@ void ScreenCastController::tryStart()
 {
     auto *manager = DeviceManager::instance();
     if (!m_autoCastEnabled || m_state != WaitingForDevice || m_retryTimer.isActive()) return;
+    if (m_suspendedForOperation) {
+        if (DeviceOperationLease::busyFor()) {
+            m_retryTimer.start();
+            return;
+        }
+        // 释放信号丢失时的兜底：下一次重试发现 lease 已释放后继续。
+        m_suspendedForOperation = false;
+    }
     // 设备操作锁可能覆盖整个 OpenList 安装批次；不要只等 changed(false)，
     // 否则关闭投屏窗口后一旦错过释放信号就会永久停在“等待设备”。
     if (DeviceOperationLease::busyFor()) {
@@ -291,6 +306,41 @@ void ScreenCastController::stopCurrentProcess()
     if (m_process->state() == QProcess::NotRunning)
         finish(m_process, QStringLiteral("点击开始投屏"));
     else m_process->kill();
+}
+
+bool ScreenCastController::suspendForDeviceOperation(int timeoutMs)
+{
+    // 无线会话走 Wi-Fi，不占用 USB fastboot 端点；保持现状。
+    if (m_wireless) return true;
+    m_suspendedForOperation = true;
+    m_startTimer.stop();
+    m_retryTimer.stop();
+
+    if (!m_process) {
+        if (m_autoCastEnabled && m_state == WaitingForDevice) {
+            setState(WaitingForDevice, QStringLiteral("设备操作中，投屏已暂停；完成后自动恢复"));
+        }
+        // 只做 lease 释放兜底检查，不会在 busy 时启动 scrcpy。
+        if (m_autoCastEnabled) m_retryTimer.start();
+        return true;
+    }
+
+    QProcess *process = m_process;
+    m_stopStatus = QStringLiteral("设备操作中，投屏已暂停；完成后自动恢复");
+    setState(Stopping, m_stopStatus);
+    if (process->state() != QProcess::NotRunning) process->kill();
+    bool exited = process->state() == QProcess::NotRunning;
+    if (!exited) exited = process->waitForFinished(timeoutMs);
+    if (!exited) {
+        qWarning() << "投屏进程未在期限内退出，继续设备操作";
+    }
+    // waitForFinished 可能同步派发 finished() 并进入 finish()；只有仍然指向
+    // 该进程时才需要手动收尾，避免双重 deleteLater/重试。
+    if (m_process == process) {
+        finish(process, m_stopStatus);
+    }
+    if (m_autoCastEnabled) m_retryTimer.start();
+    return exited;
 }
 
 void ScreenCastController::checkDevice()

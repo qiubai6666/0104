@@ -1159,6 +1159,8 @@ int flashTimeoutMs(const char *name, int fallback)
     return ok && value > 0 ? value : fallback;
 }
 
+constexpr int kDefaultFastbootSettleMs = 1500;
+
 QString decodeCommandOutput(const QByteArray &standardOutput, const QByteArray &standardError)
 {
     QString text = QString::fromUtf8(standardOutput);
@@ -3259,7 +3261,7 @@ void DeviceCheckWindow::performFlash(const QString &partition, const QString &im
             this);
         return;
     }
-    QTimer::singleShot(flashTimeoutMs("ORANGE_FASTBOOT_SETTLE_MS", 300), this,
+    QTimer::singleShot(flashTimeoutMs("ORANGE_FASTBOOT_SETTLE_MS", kDefaultFastbootSettleMs), this,
                        [this, generation, partition, imagePath]() {
         if (!operationInProgress || generation != operationGeneration) return;
         runFlashProductProbe(partition, imagePath, false);

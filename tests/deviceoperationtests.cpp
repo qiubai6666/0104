@@ -21,6 +21,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include "devicecheckwindow.h"
+#include "screencastcontroller.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
 #include "payloadwindow.h"
@@ -395,6 +396,7 @@ private slots:
     void flashNoInfiniteRetry();
     void flashManualRetryRunsAgain();
     void flashWaitsForPreflight();
+    void flashSuspendsUsbCastAndResumesOnAdb();
     void menuStartsMonitoringWithoutOtherWindows();
     void repairStartsMonitoringWithoutOtherWindows();
     void droppedFilesReachSharedStorage();
@@ -426,6 +428,7 @@ private:
     bool awaitFlashStarted(DeviceCheckWindow &window);
     bool writeFakeCmdBat();
     int deviceCommandCount() const;
+    int scrcpyCommandCount() const;
     bool dropFiles(QWidget &window, const QList<QUrl> &urls);
     QList<QJsonArray> pushes() const;
     QString lastMessage;
@@ -514,6 +517,7 @@ void DeviceOperationTests::rebootFailureWithUnverifiedStateExplains()
 
 void DeviceOperationTests::postFlashRebootFailureWithDeviceGoneIsSilent()
 {
+    ScopedFlashTimeouts timeouts;
     QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
     QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-reboot"));
     DeviceCheckWindow window;
@@ -536,6 +540,7 @@ void DeviceOperationTests::multipleDevicesUseSelectedTarget_data()
 
 void DeviceOperationTests::multipleDevicesUseSelectedTarget()
 {
+    ScopedFlashTimeouts timeouts;
     QFETCH(bool, adb);
     QVERIFY(putFile(fixturePath + "/mode.txt", adb ? "adb" : "fastboot"));
     QVERIFY(putFile(fixturePath + "/multiple.txt", "yes"));
@@ -1999,6 +2004,8 @@ void DeviceOperationTests::init()
     QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), ResourceExtractor::getAdbPath()));
     QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), ResourceExtractor::getFastbootPath()));
     QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
+                        fixturePath + "/scrcpy.exe"));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(),
                         fixturePath + "/payload-dumper-go.exe"));
     QFile::remove(fixturePath + "/payload-behavior.txt");
     QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
@@ -2085,6 +2092,17 @@ int DeviceOperationTests::deviceCommandCount() const
         if (record.isEmpty()) continue;
         const QString tool = record.at(0).toString();
         if (tool == QStringLiteral("adb") || tool == QStringLiteral("fastboot")) ++count;
+    }
+    return count;
+}
+
+int DeviceOperationTests::scrcpyCommandCount() const
+{
+    int count = 0;
+    for (const QString &file : QDir(fixturePath).entryList({"command-*.json"}, QDir::Files)) {
+        const QJsonArray record = QJsonDocument::fromJson(
+            readFile(fixturePath + "/" + file)).array();
+        if (!record.isEmpty() && record.at(0).toString() == QStringLiteral("scrcpy")) ++count;
     }
     return count;
 }
@@ -2713,6 +2731,7 @@ void DeviceOperationTests::secondWindowCannotOpenCmd()
 
 void DeviceOperationTests::repeatedActionsKeepRunningFlash()
 {
+    ScopedFlashTimeouts timeouts;
     DeviceCheckWindow window;
     awaitFastboot(window);
     QVERIFY(window.beginOperation());
@@ -2737,6 +2756,7 @@ void DeviceOperationTests::repeatedActionsKeepRunningFlash()
 
 void DeviceOperationTests::windowCloseCannotInterruptFlash()
 {
+    ScopedFlashTimeouts timeouts;
     DeviceCheckWindow window;
     awaitFastboot(window);
     window.show();
@@ -2763,6 +2783,7 @@ void DeviceOperationTests::windowCloseCannotInterruptFlash()
 
 void DeviceOperationTests::menuToggleAndExitCannotInterruptFlash()
 {
+    ScopedFlashTimeouts timeouts;
     MenuWidget menu;
     menu.show();
     menu.buttons[MenuWidget::DeviceCheck]->click();
@@ -2868,6 +2889,7 @@ void DeviceOperationTests::repairMenuCanHideAndResume()
 
 void DeviceOperationTests::destructionRestoresMonitoring()
 {
+    ScopedFlashTimeouts timeouts;
     auto *window = new DeviceCheckWindow;
     awaitFastboot(*window);
     QVERIFY(window->beginOperation());
@@ -2883,6 +2905,7 @@ void DeviceOperationTests::destructionRestoresMonitoring()
 
 void DeviceOperationTests::successfulFlashAndRebootRestoreMonitoring()
 {
+    ScopedFlashTimeouts timeouts;
     QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
     DeviceCheckWindow window;
     awaitFastboot(window);
@@ -2903,6 +2926,7 @@ void DeviceOperationTests::successfulFlashAndRebootRestoreMonitoring()
 
 void DeviceOperationTests::failedStartRestoresMonitoring()
 {
+    ScopedFlashTimeouts timeouts;
     DeviceCheckWindow window;
     awaitFastboot(window);
     fastbootOverride = fixturePath + "/not-present.exe";
@@ -2933,6 +2957,7 @@ void DeviceOperationTests::waitTimeoutReleasesOperation()
 
 void DeviceOperationTests::fastbootDelayRemainsExclusive()
 {
+    ScopedFlashTimeouts timeouts;
     DeviceCheckWindow window;
     awaitFastboot(window);
     QVERIFY(window.beginOperation());
@@ -2952,6 +2977,7 @@ void DeviceOperationTests::fastbootDelayRemainsExclusive()
 
 void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
 {
+    ScopedFlashTimeouts timeouts;
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     DeviceCheckWindow window;
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
@@ -3107,6 +3133,34 @@ void DeviceOperationTests::flashWaitsForPreflight()
     QVERIFY(!DeviceOperationLease::owner());
 }
 
+void DeviceOperationTests::flashSuspendsUsbCastAndResumesOnAdb()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
+    DeviceCheckWindow window;
+    awaitAdb(window);
+    ScreenCastController cast;
+    cast.toggle();
+    QTRY_COMPARE(cast.state(), ScreenCastController::Streaming);
+    QTRY_COMPARE(scrcpyCommandCount(), 1);
+
+    QVERIFY(window.beginOperation());
+    QTRY_COMPARE(cast.state(), ScreenCastController::WaitingForDevice);
+    QCOMPARE(scrcpyCommandCount(), 1);
+
+    QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
+    DeviceManager::instance()->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "mock-serial");
+    QTRY_COMPARE_WITH_TIMEOUT(cast.state(), ScreenCastController::Streaming, 3000);
+    QTRY_COMPARE(scrcpyCommandCount(), 2);
+    cast.stop();
+    QTRY_COMPARE(cast.state(), ScreenCastController::Idle);
+}
+
 void DeviceOperationTests::menuStartsMonitoringWithoutOtherWindows()
 {
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
@@ -3237,6 +3291,7 @@ int helperMain(QCoreApplication &application)
     const QByteArray record = QJsonDocument(command).toJson(QJsonDocument::Compact);
     if (auditFile.write(record) != record.size() || !auditFile.flush()) return 91;
     auditFile.close();
+    if (base == "scrcpy") return application.exec();
     if (base == "7z") {
         // 假 7z：把自身复制成解压目标，模拟压缩包内的多层目录。
         QString outputDir;
@@ -3523,7 +3578,7 @@ int helperMain(QCoreApplication &application)
 int main(int argc, char **argv)
 {
     const QString base = QFileInfo(QString::fromLocal8Bit(argv[0])).baseName();
-    if (base == "adb" || base == "fastboot" || base == "7z" || base == "target" ||
+    if (base == "adb" || base == "fastboot" || base == "scrcpy" || base == "7z" || base == "target" ||
         base == "payload-dumper-go") {
         QCoreApplication application(argc, argv);
         return helperMain(application);

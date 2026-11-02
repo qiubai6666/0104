@@ -756,7 +756,7 @@ private slots:
         QTest::qWait(250);
         QCOMPARE(scrcpyCommands().size(), 1);
     }
-    void normalCloseDuringOperationWaitsForLease() {
+    void leaseSuspendsCastAndDefersRestart() {
         ScreenCastController controller;
         controller.m_retryTimer.setInterval(10000);
         DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
@@ -765,7 +765,6 @@ private slots:
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
         QVERIFY(DeviceOperationLease::acquire(&operation));
-        QVERIFY(writeFile(fixturePath + "/close-request.txt", "close"));
         QTRY_COMPARE(controller.state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller.m_retryTimer.isActive());
         QTest::qWait(150);
@@ -783,9 +782,10 @@ private slots:
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QObject operation;
         QVERIFY(DeviceOperationLease::acquire(&operation));
-        QVERIFY(writeFile(fixturePath + "/close-request.txt", "close"));
         QTRY_COMPARE(controller.state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller.m_retryTimer.isActive());
+        QTest::qWait(150);
+        QCOMPARE(scrcpyCommands().size(), 1);
         // Simulate a missed/dropped lease release notification: the periodic
         // fallback must still recover the cast instead of waiting forever.
         {
@@ -795,6 +795,85 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 2, 1500);
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
+    void leaseSuspendsActiveUsbCastBeforeOperation() {
+        ScreenCastController controller;
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QPointer<QProcess> oldProcess = controller.m_process;
+        QVERIFY(oldProcess);
+        QObject operation;
+        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QVERIFY(!oldProcess || oldProcess->state() == QProcess::NotRunning);
+        QVERIFY(!controller.m_process);
+        QCOMPARE(controller.state(), ScreenCastController::WaitingForDevice);
+        QVERIFY(controller.m_autoCastEnabled);
+        QVERIFY(controller.m_retryTimer.isActive());
+        QCOMPARE(scrcpyCommands().size(), 1);
+        DeviceOperationLease::release(&operation);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.state(), ScreenCastController::Streaming, 2000);
+        QTRY_COMPARE(scrcpyCommands().size(), 2);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
+    void leaseHeldDoesNotRestartCastUntilRelease() {
+        ScreenCastController controller;
+        controller.m_retryTimer.setInterval(50);
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QObject operation;
+        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QTest::qWait(300);
+        controller.tryStart();
+        controller.checkDevice();
+        QCOMPARE(scrcpyCommands().size(), 1);
+        QCOMPARE(controller.state(), ScreenCastController::WaitingForDevice);
+        DeviceOperationLease::release(&operation);
+        QTRY_COMPARE_WITH_TIMEOUT(controller.state(), ScreenCastController::Streaming, 2000);
+        QTRY_COMPARE(scrcpyCommands().size(), 2);
+        controller.toggle();
+    }
+    void releaseWhileFastbootDoesNotRestartCast() {
+        ScreenCastController controller;
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QObject operation;
+        QVERIFY(DeviceOperationLease::acquire(&operation));
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::Fastboot, "PHONE_A");
+        DeviceOperationLease::release(&operation);
+        QTest::qWait(800);
+        QCOMPARE(controller.state(), ScreenCastController::WaitingForDevice);
+        QVERIFY(controller.m_autoCastEnabled);
+        QCOMPARE(scrcpyCommands().size(), 1);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+    }
+    void leaseLeavesWirelessCastRunning() {
+        ScreenCastController controller;
+        QString error;
+        QVERIFY(controller.startWireless(QStringLiteral("192.168.1.23:37099"), &error));
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QPointer<QProcess> process = controller.m_process;
+        QVERIFY(process);
+        QObject operation;
+        QVERIFY(DeviceOperationLease::acquire(&operation));
+        QTest::qWait(300);
+        QCOMPARE(controller.state(), ScreenCastController::Streaming);
+        QVERIFY(controller.m_process);
+        QCOMPARE(scrcpyCommands().size(), 1);
+        DeviceOperationLease::release(&operation);
+        QTest::qWait(300);
+        QCOMPARE(controller.state(), ScreenCastController::Streaming);
+        QCOMPARE(scrcpyCommands().size(), 1);
+        controller.stop();
         QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
     }
     void failedRestartAfterNormalCloseStillBacksOff() {
