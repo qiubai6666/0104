@@ -95,8 +95,9 @@ public:
     bool manuallyPaused() const { return m_manualPaused; }
     // 暂停监控并等待探测/信息进程真正退出，供刷写前独占 USB 通道使用。
     bool quiesceDeviceChannels(int timeoutMs = 1500);
-    // 应用内 CMD 打开期间占用设备通道：暂停轮询，关闭后恢复。
-    bool beginConsoleSession(QObject *owner, int timeoutMs = 1500);
+    // 应用内 CMD 窗口打开期间只限制并发窗口；检测照常运行，终端真正执行
+    // fastboot 时由活动监控临时让路，命令结束后自动恢复。
+    bool beginConsoleSession(QObject *owner);
     void endConsoleSession(QObject *owner = nullptr);
     bool consoleSessionActive() const { return m_consoleSessionActive; }
 
@@ -127,6 +128,8 @@ private slots:
     void onProbeWatchdog();
     // 被强杀的探测进程迟迟不退出时，继续回收并恢复轮询。
     void onProbeStuck();
+    // CMD 窗口打开期间扫描外部 fastboot，避免与终端命令争用 USB 通道。
+    void onConsoleToolWatch();
     // 信息查询总看门狗：防止单步定时器失效后查询链永久悬挂。
     void onInfoWatchdog();
     void updateDeviceInfo();
@@ -156,6 +159,8 @@ private:
     bool isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const;
     // 探测结果是否属于当前轮次；暂停/模式切换后丢弃旧结果。
     bool isCurrentProbe(QProcess *process) const;
+    // 是否存在应用之外的 fastboot 进程（CMD/其他终端）正在使用设备通道。
+    bool externalFastbootRunning() const;
     explicit DeviceManager(QObject *parent = nullptr);
     ~DeviceManager();
 
@@ -185,6 +190,9 @@ private:
     bool m_consoleSessionActive = false;
     QPointer<QObject> m_consoleSessionOwner;
     QMetaObject::Connection m_consoleDestroyedConnection;
+    // CMD 打开期间的外部 fastboot 活动监控。
+    QTimer *m_consoleToolWatch = nullptr;
+    bool m_externalToolPaused = false;
     // Fastboot 目标短暂缺席的连续轮次；达到确认次数前保持原状态，避免界面闪烁。
     int m_fastbootMissStreak = 0;
     QString m_deviceInfo;

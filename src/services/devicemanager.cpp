@@ -8,11 +8,24 @@
 #include <QVariant>
 #include <memory>
 
+#ifdef Q_OS_WIN
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#include <windows.h>
+#include <tlhelp32.h>
+#endif
+
 DeviceManager* DeviceManager::m_instance = nullptr;
 
 namespace {
 // 设备检测每秒轮询一次，探测超时与解析正则必须复用，避免反复构造。
 constexpr int kProbeTimeoutMs = 5000;
+// CMD 打开期间以 250ms 粒度检查终端是否真正启动了 fastboot。
+constexpr int kConsoleToolWatchMs = 250;
 // 被强杀的探测进程若仍未退出，隔一段时间再次回收。
 constexpr int kProbeStuckRetryMs = 2000;
 // 信息查询总看门狗：覆盖三步捷径与 ADB 扩展查询的全部步骤。
@@ -23,6 +36,34 @@ constexpr int kInfoEmptyRetryMs = 2000;
 constexpr int kProbeStuckMaxAttempts = 3;
 // Fastboot 目标需连续缺席三轮才切换状态，吸收 USB 枚举或并发查询造成的单轮空结果。
 constexpr int kFastbootDisconnectConfirmations = 3;
+
+#ifdef Q_OS_WIN
+// 只把“不是本应用直接启动”的 fastboot 视为外部命令：应用内刷写/目标复核进程
+// 的父进程就是本进程；CMD 里的命令父进程是 cmd.exe，仍会被识别。
+bool externalFastbootProcessRunning(qint64 excludeA, qint64 excludeB)
+{
+    HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snapshot == INVALID_HANDLE_VALUE) return false;
+    const DWORD self = GetCurrentProcessId();
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(entry);
+    bool found = false;
+    if (Process32FirstW(snapshot, &entry)) {
+        do {
+            const DWORD pid = entry.th32ProcessID;
+            if (pid == DWORD(excludeA) || pid == DWORD(excludeB)) continue;
+            if (entry.th32ParentProcessID == self) continue;
+            if (QString::fromWCharArray(entry.szExeFile).compare(
+                    QStringLiteral("fastboot.exe"), Qt::CaseInsensitive) == 0) {
+                found = true;
+                break;
+            }
+        } while (Process32NextW(snapshot, &entry));
+    }
+    CloseHandle(snapshot);
+    return found;
+}
+#endif
 
 int environmentTimeout(const char *name, int fallback)
 {
@@ -160,6 +201,11 @@ DeviceManager::DeviceManager(QObject *parent)
     m_infoWatchdog = new QTimer(this);
     m_infoWatchdog->setSingleShot(true);
     connect(m_infoWatchdog, &QTimer::timeout, this, &DeviceManager::onInfoWatchdog);
+
+    // CMD 窗口打开期间检测照常运行；只有终端真正启动 fastboot 时才临时让路。
+    m_consoleToolWatch = new QTimer(this);
+    m_consoleToolWatch->setInterval(kConsoleToolWatchMs);
+    connect(m_consoleToolWatch, &QTimer::timeout, this, &DeviceManager::onConsoleToolWatch);
     qDebug() << "DeviceManager 单例已创建";
 }
 
@@ -250,6 +296,12 @@ void DeviceManager::releaseAdbOnlyMonitoring()
 void DeviceManager::stopMonitoring()
 {
     m_checkTimer->stop();
+    m_consoleToolWatch->stop();
+    if (m_externalToolPaused) {
+        // watcher 触发的暂停随监控停止一起复位；手动暂停/操作租约仍保留。
+        m_externalToolPaused = false;
+        if (!m_manualPaused && !DeviceOperationLease::owner()) m_isPaused = false;
+    }
     ++m_probeGeneration;
     m_infoRefreshTimer.invalidate();
     m_probeStuck->stop();
@@ -289,8 +341,6 @@ void DeviceManager::pauseMonitoring()
 
 void DeviceManager::resumeMonitoring(QObject *waitingOwner)
 {
-    // CMD 会话持有设备通道期间，任何 lease/操作收尾都不得提前恢复轮询。
-    if (m_consoleSessionActive) return;
     // 手动暂停只允许 waitForFastbootMode 这类显式 owner 临时恢复只读探测。
     if (m_manualPaused && waitingOwner == nullptr) return;
     if (DeviceOperationLease::owner() && DeviceOperationLease::owner() != waitingOwner) return;
@@ -331,10 +381,9 @@ bool DeviceManager::quiesceDeviceChannels(int timeoutMs)
     return released;
 }
 
-bool DeviceManager::beginConsoleSession(QObject *owner, int timeoutMs)
+bool DeviceManager::beginConsoleSession(QObject *owner)
 {
     if (m_consoleSessionActive) return false;
-    // 先置 hold，确保 quiesce 阻塞等待期间不会被任何 resume 提前放开。
     m_consoleSessionActive = true;
     m_consoleSessionOwner = owner;
     if (owner) {
@@ -342,16 +391,7 @@ bool DeviceManager::beginConsoleSession(QObject *owner, int timeoutMs)
             endConsoleSession(nullptr);
         });
     }
-    if (!quiesceDeviceChannels(timeoutMs)) {
-        m_consoleSessionActive = false;
-        m_consoleSessionOwner = nullptr;
-        QObject::disconnect(m_consoleDestroyedConnection);
-        m_consoleDestroyedConnection = QMetaObject::Connection();
-        resumeMonitoring();
-        return false;
-    }
-    // CMD 打开期间不刷新；至少用未知快照替换永久的“获取中…”。
-    publishUnknownDetailsFallback();
+    if (!m_consoleToolWatch->isActive()) m_consoleToolWatch->start();
     return true;
 }
 
@@ -363,8 +403,32 @@ void DeviceManager::endConsoleSession(QObject *owner)
     m_consoleSessionOwner = nullptr;
     QObject::disconnect(m_consoleDestroyedConnection);
     m_consoleDestroyedConnection = QMetaObject::Connection();
-    m_infoRefreshTimer.invalidate();
+    // 外部 fastboot 仍在运行时让 watcher 继续到命令结束，避免半途恢复轮询。
+    if (!m_externalToolPaused) m_consoleToolWatch->stop();
+}
+
+void DeviceManager::onConsoleToolWatch()
+{
+    if (externalFastbootRunning()) {
+        m_externalToolPaused = true;
+        if (!m_isPaused) pauseMonitoring();
+        return;
+    }
+    if (!m_externalToolPaused) return;
+    m_externalToolPaused = false;
     resumeMonitoring();
+    if (!m_consoleSessionActive) m_consoleToolWatch->stop();
+}
+
+bool DeviceManager::externalFastbootRunning() const
+{
+#ifdef Q_OS_WIN
+    return externalFastbootProcessRunning(
+        m_adbCheckProcess ? m_adbCheckProcess->processId() : 0,
+        m_fastbootCheckProcess ? m_fastbootCheckProcess->processId() : 0);
+#else
+    return false;
+#endif
 }
 
 bool DeviceManager::isDeviceConnected() const
@@ -379,8 +443,12 @@ QString DeviceManager::getDeviceInfo() const
 
 void DeviceManager::checkDeviceStatus()
 {
-    // 如果正在检测、已暂停或 CMD 正在占用通道，跳过本次。
-    if (m_isChecking || m_isPaused || m_consoleSessionActive) {
+    // 如果正在检测或已暂停，跳过本次。
+    if (m_isChecking || m_isPaused) {
+        return;
+    }
+    // CMD 里真正运行 fastboot 时让路，命令结束后下一 tick 自动恢复。
+    if (m_consoleSessionActive && externalFastbootRunning()) {
         return;
     }
     // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
@@ -457,7 +525,7 @@ void DeviceManager::onProbeWatchdog()
 
 void DeviceManager::onProbeStuck()
 {
-    if (m_isPaused || m_consoleSessionActive) return;
+    if (m_isPaused) return;
     ++m_probeGeneration;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
@@ -504,6 +572,12 @@ void DeviceManager::onAdbCheckFinished(int exitCode, QProcess::ExitStatus exitSt
     const bool probeFastboot = !m_adbOnly && (!adbConnected || targetMissing);
 
     if (probeFastboot) {
+        if (m_consoleSessionActive && externalFastbootRunning()) {
+            m_probeWatchdog->stop();
+            m_pendingAdbEntries.clear();
+            m_isChecking = false;
+            return;
+        }
         m_pendingAdbEntries = adbEntries;
         startProbe(m_fastbootCheckProcess, ResourceExtractor::getFastbootPath(),
                    &DeviceManager::onFastbootCheckFinished, &DeviceManager::onFastbootCheckError);
@@ -535,6 +609,12 @@ void DeviceManager::onAdbCheckError(QProcess::ProcessError error)
 
     // ADB 启动失败时不能依赖 finished 信号恢复状态；全模式仍继续探测 Fastboot。
     if (!m_adbOnly) {
+        if (m_consoleSessionActive && externalFastbootRunning()) {
+            m_probeWatchdog->stop();
+            m_pendingAdbEntries.clear();
+            m_isChecking = false;
+            return;
+        }
         m_pendingAdbEntries.clear();
         startProbe(m_fastbootCheckProcess, ResourceExtractor::getFastbootPath(),
                    &DeviceManager::onFastbootCheckFinished, &DeviceManager::onFastbootCheckError);
@@ -797,7 +877,7 @@ bool DeviceManager::selectDevice(const QString &serial, QString *error)
 
 void DeviceManager::refreshDevices()
 {
-    if (m_isPaused || m_consoleSessionActive || !m_checkTimer->isActive()) return;
+    if (m_isPaused || !m_checkTimer->isActive()) return;
     m_infoRefreshTimer.invalidate();
     if (!m_isChecking) checkDeviceStatus();
 }
@@ -925,7 +1005,7 @@ void DeviceManager::onInfoWatchdog()
 
 bool DeviceManager::isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const
 {
-    return m_infoQueryActive && !m_isPaused && !m_consoleSessionActive
+    return m_infoQueryActive && !m_isPaused
            && generation == m_infoGeneration && process == m_infoProcess && step == m_infoStep
            && m_currentMode == m_infoMode && m_deviceSerial == m_infoSerial;
 }
@@ -950,7 +1030,9 @@ void DeviceManager::updatePolledDeviceInfo()
 
 void DeviceManager::updateDeviceInfo()
 {
-    if (m_isPaused || m_consoleSessionActive || m_currentMode == None) return;
+    if (m_isPaused || m_currentMode == None) return;
+    // CMD 里真正运行 fastboot 时推迟信息查询，避免与其争用 USB 通道。
+    if (m_consoleSessionActive && externalFastbootRunning()) return;
     // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
     if (m_currentMode == Fastboot
         && (m_adbCheckProcess->state() != QProcess::NotRunning

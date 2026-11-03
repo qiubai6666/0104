@@ -106,6 +106,7 @@ private slots:
     }
     void cleanup() {
         QVERIFY(!DeviceOperationLease::owner());
+        if (manager->consoleSessionActive()) manager->endConsoleSession(nullptr);
         if (manager->manuallyPaused()) manager->setManualPause(false);
         manager->stopMonitoring();
         manager->setDetectedDevice(DeviceManager::None, QString());
@@ -372,16 +373,15 @@ private slots:
             QStringLiteral("设备代号：alpha\n活动分区：a\n解锁状态：已解锁"), 5000);
         QTRY_VERIFY(!manager->m_infoQueryActive);
     }
-    void consoleSessionBlocksResumeAndEndsIdempotently() {
+    void consoleOpenDoesNotPauseDetectionOrBlockResume() {
         manager->setDetectedDevice(DeviceManager::Fastboot, "first");
         QObject owner;
-        QVERIFY(manager->beginConsoleSession(&owner, 100));
+        QVERIFY(manager->beginConsoleSession(&owner));
         QVERIFY(manager->consoleSessionActive());
-        QVERIFY(manager->m_isPaused);
-        QVERIFY(!manager->beginConsoleSession(&owner, 100));
+        QVERIFY(!manager->m_isPaused);
+        QVERIFY(!manager->beginConsoleSession(&owner));
         manager->resumeMonitoring();
-        QVERIFY(manager->consoleSessionActive());
-        QVERIFY(manager->m_isPaused);
+        QVERIFY(!manager->m_isPaused);
         manager->endConsoleSession(&owner);
         QVERIFY(!manager->consoleSessionActive());
         QVERIFY(!manager->m_isPaused);
@@ -392,11 +392,46 @@ private slots:
     void consoleSessionEndsWhenOwnerDestroyed() {
         manager->setDetectedDevice(DeviceManager::Fastboot, "first");
         QObject *owner = new QObject;
-        QVERIFY(manager->beginConsoleSession(owner, 100));
+        QVERIFY(manager->beginConsoleSession(owner));
         QVERIFY(manager->consoleSessionActive());
         delete owner;
         QTRY_VERIFY(!manager->consoleSessionActive());
+        QVERIFY(!manager->m_isPaused);
+    }
+    void consoleFastbootActivityPausesAndResumesDetection() {
+        setting("mode", "fastboot");
+        manager->ensureMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
+        QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::Fastboot, 5000);
         QTRY_VERIFY(!manager->m_isPaused);
+        QTRY_VERIFY(!manager->m_isChecking);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+
+        QObject owner;
+        QVERIFY(manager->beginConsoleSession(&owner));
+        QVERIFY(!manager->m_isPaused);
+        // 仅打开 CMD 时检测继续。
+        const int idleCommands = commandCount("fastboot", "devices");
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("fastboot", "devices") > idleCommands, 4000);
+        QVERIFY(!manager->m_isPaused);
+
+        // 通过 cmd.exe 包装启动“外部”fastboot：父进程不是本应用，watcher 应暂停检测。
+        setting("fastboot.devices.delay", 1500);
+        QProcess external;
+        external.setWorkingDirectory(fixturePath);
+        external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"),
+                                   "devices", "external"});
+        QVERIFY(external.waitForStarted(3000));
+        QTRY_VERIFY_WITH_TIMEOUT(manager->m_isPaused, 3000);
+        const int commandsDuring = commandCount("fastboot", "devices");
+        QTest::qWait(900);
+        QCOMPARE(commandCount("fastboot", "devices"), commandsDuring);
+
+        QVERIFY(external.waitForFinished(5000));
+        setting("fastboot.devices.delay", 0);
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isPaused, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("fastboot", "devices") > commandsDuring, 5000);
+        manager->endConsoleSession(&owner);
     }
     void manualPauseStopsPollingAndKeepsSnapshot() {
         DeviceCheckWindow window;
@@ -451,7 +486,7 @@ private slots:
         QVERIFY2(manager->m_isPaused, "lease release must not clear manual pause");
         QVERIFY(manager->manuallyPaused());
 
-        QVERIFY(manager->beginConsoleSession(&owner, 100));
+        QVERIFY(manager->beginConsoleSession(&owner));
         manager->endConsoleSession(&owner);
         QVERIFY2(manager->m_isPaused, "console end must not clear manual pause");
         QVERIFY(manager->manuallyPaused());
