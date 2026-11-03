@@ -126,7 +126,8 @@ private:
     };
     void runFastbootCommand(const QStringList &arguments, int idleMs, int totalMs,
                             const QString &label,
-                            std::function<void(const FastbootCommandResult &)> done);
+                            std::function<void(const FastbootCommandResult &)> done,
+                            bool useAdb = false);
     void completeFastbootCommand(quint64 generation, bool timedOut);
     void updateFlashProgressLabel(const QByteArray &chunk);
     void setOperationLabel(const QString &text);
@@ -138,7 +139,11 @@ private:
         RecoveryReboot,
         WaitReappear,
         RetryProbe,
-        PostReboot
+        PostReboot,
+        SystemReboot,
+        WaitSystem,
+        AdbReboot,
+        WaitSystemFastboot
     };
     enum class FlashFailure {
         Transport,
@@ -156,12 +161,25 @@ private:
     void handleFlashFailure(FlashFailure failure, const QString &output, bool timedOut,
                             const QString &partition, const QString &imagePath);
     QString flashFailureMessage(FlashFailure failure, const QString &output,
-                                bool autoRetried) const;
+                                bool autoRetried, bool timedOut) const;
+    QString flashStageText() const;
     void startFastbootRecovery(const QString &partition, const QString &imagePath);
     void waitForFastbootReappear(const QString &partition, const QString &imagePath,
                                  bool rebootConfirmed);
     void pollFastbootReappearance(const QString &partition, const QString &imagePath,
                                   quint64 generation);
+    // 用户验证过的恢复路径：重启到系统，等 ADB 后重新进入 Fastboot。
+    void startSystemRecovery(const QString &partition, const QString &imagePath);
+    void waitForAdb(const QString &partition, const QString &imagePath);
+    void pollAdbReappearance(const QString &partition, const QString &imagePath,
+                             quint64 generation);
+    void startAdbRebootBootloader(const QString &partition, const QString &imagePath);
+    void waitForSystemFastboot(const QString &partition, const QString &imagePath);
+    void pollSystemFastbootReappearance(const QString &partition, const QString &imagePath,
+                                        quint64 generation);
+    // 快速恢复失败时升级到系统往返恢复；已用过则转手动。
+    void escalateFlashRecovery(const QString &partition, const QString &imagePath,
+                               const QString &output);
     void promptManualRecovery(const QString &partition, const QString &imagePath,
                               const QString &output, bool finalFailure);
     void retryFlashAfterManualRecovery(const QString &partition, const QString &imagePath);
@@ -253,12 +271,15 @@ private:
     std::function<void(const FastbootCommandResult &)> commandDone;
     FlashStep flashStep = FlashStep::Idle;
     bool autoRecoveryUsed = false;
+    bool systemRecoveryUsed = false;
     int recoveryProbeFailures = 0;
     bool recoverySawAbsent = false;
     bool recoveryRebootConfirmed = false;
     QElapsedTimer recoveryClock;
+    QElapsedTimer systemRecoveryClock;
 #ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     std::function<bool()> flashRetryPromptForTest;
+    QString lastFlashPromptTextForTest;
 #endif
     
     struct FileTransfer {

@@ -74,6 +74,13 @@ public:
         set("ORANGE_FASTBOOT_REAPPEAR_GRACE_MS", "1200");
         set("ORANGE_FLASH_IDLE_TIMEOUT_MS", "5000");
         set("ORANGE_FLASH_TOTAL_TIMEOUT_MS", "15000");
+        set("ORANGE_FASTBOOT_WRITE_DELAY_MS", "20");
+        set("ORANGE_FASTBOOT_RECOVERY_SETTLE_MS", "20");
+        set("ORANGE_FASTBOOT_RECOVERY_STABLE_MS", "20");
+        set("ORANGE_SYSTEM_RECOVERY_ADB_TIMEOUT_MS", "3000");
+        set("ORANGE_SYSTEM_RECOVERY_FASTBOOT_TIMEOUT_MS", "3000");
+        set("ORANGE_SYSTEM_RECOVERY_STABLE_MS", "20");
+        set("ORANGE_ADB_REBOOT_TIMEOUT_MS", "1200");
     }
     ~ScopedFlashTimeouts()
     {
@@ -390,6 +397,10 @@ private slots:
     void legacyWaitWorksWithApplicationLease();
     void manualPauseAllowsFastbootWait();
     void flashTransportFailureRecoversAndRetries();
+    void flashSystemRecoveryAfterQuickRetryFails();
+    void flashSystemRecoveryTolerates121Delivery();
+    void flashSystemRecoveryNoAdbShowsManualSteps();
+    void flashBlockedWhileExternalFastbootRuns();
     void flashPreflightHangSkipsWrite();
     void flashWatchdogTimesOut();
     void flashWithoutFinishedFails();
@@ -3067,7 +3078,93 @@ void DeviceOperationTests::flashTransportFailureRecoversAndRetries()
     QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 2);
     QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
     QVERIFY(audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(!audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashSystemRecoveryAfterQuickRetryFails()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
+    QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QVERIFY(audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
+    const int rebootCount = audit().count(QStringLiteral(
+        "[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]"));
+    QCOMPARE(rebootCount, 2);
+    QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashSystemRecoveryTolerates121Delivery()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "deliver-121-once"));
+    QVERIFY(putFile(fixturePath + "/adb-reboot-behavior.txt", "deliver-121"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    window.flashRetryPromptForTest = []() { return true; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
+    QVERIFY(audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
+    QCOMPARE(messages, 0);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashSystemRecoveryNoAdbShowsManualSteps()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "no-adb"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    int prompts = 0;
+    window.flashRetryPromptForTest = [&prompts]() { return ++prompts == 1; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 20000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 2);
+    QCOMPARE(prompts, 2);
+    QVERIFY(window.lastFlashPromptTextForTest.contains(QStringLiteral("USB 调试")));
+    QVERIFY(!audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::flashBlockedWhileExternalFastbootRuns()
+{
+    ScopedFlashTimeouts timeouts;
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(putFile(fixturePath + "/devices-delay-ms.txt", "2000"));
+    QProcess external;
+    external.setWorkingDirectory(fixturePath);
+    external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "devices"});
+    QVERIFY(external.waitForStarted(3000));
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 0);
+    QTRY_COMPARE(messages, 1);
+    QVERIFY(lastMessage.contains(QStringLiteral("其他终端")));
+    QVERIFY(external.waitForFinished(5000));
     QVERIFY(!DeviceOperationLease::owner());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
 }
@@ -3101,7 +3198,8 @@ void DeviceOperationTests::flashWatchdogTimesOut()
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 10000);
     QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
     QTRY_COMPARE(messages, 1);
-    QVERIFY(lastMessage.contains(QStringLiteral("USB 写入超时")));
+    QVERIFY(lastMessage.contains(QStringLiteral("不是设备返回的 121")));
+    QVERIFY(!lastMessage.contains(QStringLiteral("USB 写入超时（Windows 错误 121）")));
     QVERIFY(!DeviceOperationLease::owner());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
 }
@@ -3150,25 +3248,28 @@ void DeviceOperationTests::flashNoInfiniteRetry()
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 20000);
-    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 2);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
     QCOMPARE(prompts, 2);
     QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QVERIFY(audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QVERIFY(!DeviceOperationLease::owner());
 }
 
 void DeviceOperationTests::flashManualRetryRunsAgain()
 {
     ScopedFlashTimeouts timeouts;
-    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-fourth"));
     DeviceCheckWindow window;
     awaitFastboot(window);
     window.flashRetryPromptForTest = []() { return true; };
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
-    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 4);
     QVERIFY(audit().contains(QStringLiteral("\"reboot-bootloader\"")));
-    QVERIFY(audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(audit().contains(QStringLiteral(
+        "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QVERIFY(!DeviceOperationLease::owner());
 }
 
@@ -3398,6 +3499,15 @@ int helperMain(QCoreApplication &application)
     }
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }
     const QByteArray mode = readFile(directory + "/mode.txt");
+    if (base == "fastboot" && args.value(0) == "devices") {
+        const QByteArray delay = readFile(directory + "/devices-delay-ms.txt");
+        if (!delay.isEmpty()) {
+            // 外部 fastboot 阻塞替身：保持进程存活，供刷写前通道检查观察。
+            QTimer::singleShot(delay.toInt(), &application,
+                               [&application]() { application.quit(); });
+            return application.exec();
+        }
+    }
     if (args.value(0) == "devices") {
         if (readFile(directory + "/devices-behavior.txt") == "fail") return 1;
         const QByteArray serial = QFile::exists(directory + "/serial.txt")
@@ -3439,9 +3549,11 @@ int helperMain(QCoreApplication &application)
             printTransportFailure();
             return 1;
         }
-        if (behavior == "succeed-on-second" || behavior == "succeed-on-third") {
+        if (behavior == "succeed-on-second" || behavior == "succeed-on-third"
+            || behavior == "succeed-on-fourth") {
             const int attempts = countAttempt();
-            const int successAt = behavior == "succeed-on-second" ? 2 : 3;
+            const int successAt = behavior == "succeed-on-second" ? 2
+                : behavior == "succeed-on-third" ? 3 : 4;
             if (attempts < successAt) {
                 printTransportFailure();
                 return 1;
@@ -3510,7 +3622,33 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (args.value(0) == "reboot") {
+        if (base == "adb") {
+            const QByteArray adbBehavior = readFile(directory + "/adb-reboot-behavior.txt");
+            if (adbBehavior == "deliver-121") {
+                putFile(directory + "/mode.txt",
+                        args.contains("bootloader") ? "fastboot" : "adb");
+                std::fputs("error: closed\n", stderr);
+                return 1;
+            }
+            if (adbBehavior == "stay-adb") {
+                putFile(directory + "/mode.txt", "adb");
+                return 0;
+            }
+        }
         const QByteArray behavior = readFile(directory + "/reboot-behavior.txt");
+        if (base == "fastboot"
+            && (behavior == "deliver-121" || behavior == "deliver-121-once")) {
+            putFile(directory + "/mode.txt", "adb");
+            if (behavior == "deliver-121-once")
+                QFile::remove(directory + "/reboot-behavior.txt");
+            std::fputs("Rebooting FAILED (AdbWriteEndpointSync failed: "
+                       "信号灯超时时间已到 (121))\nfastboot: error: Command failed\n", stderr);
+            return 1;
+        }
+        if (base == "fastboot" && behavior == "no-adb") {
+            putFile(directory + "/mode.txt", "none");
+            return 0;
+        }
         if (behavior == "fail-stay" || behavior == "fail-reboot"
             || behavior == "fail-stay-unverified") {
             if (base == "fastboot") {

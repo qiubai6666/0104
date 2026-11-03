@@ -103,6 +103,8 @@ public:
 
     // 读取缓存的连接状态；不会在此发起新的设备检测。
     bool isDeviceConnected() const;
+    // 是否存在应用之外的 fastboot 进程（终端/其他工具）正在使用设备通道。
+    bool externalFastbootRunning() const;
 
 signals:
     // 设备状态改变信号
@@ -159,8 +161,6 @@ private:
     bool isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const;
     // 探测结果是否属于当前轮次；暂停/模式切换后丢弃旧结果。
     bool isCurrentProbe(QProcess *process) const;
-    // 是否存在应用之外的 fastboot 进程（CMD/其他终端）正在使用设备通道。
-    bool externalFastbootRunning() const;
     explicit DeviceManager(QObject *parent = nullptr);
     ~DeviceManager();
 
