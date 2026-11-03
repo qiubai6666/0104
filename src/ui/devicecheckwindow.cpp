@@ -1242,6 +1242,10 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
         updateDeviceCard();
         if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
     });
+    connect(manager, &DeviceManager::manualPauseChanged,
+            this, [this](bool) {
+        updateUIForMode(DeviceManager::instance()->currentMode());
+    });
 
     manager->ensureMonitoring();
 
@@ -1673,6 +1677,23 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     modePillLabel = pill;
     topLayout->addWidget(pill, 0, Qt::AlignVCenter);
     topLayout->addStretch(1);
+    detectionPauseButton = new QPushButton(topRow);
+    detectionPauseButton->setObjectName(QStringLiteral("deviceDetectionPauseButton"));
+    detectionPauseButton->setFlat(true);
+    detectionPauseButton->setCursor(Qt::PointingHandCursor);
+    detectionPauseButton->setFocusPolicy(Qt::StrongFocus);
+    detectionPauseButton->setFont(uiFont(11, QFont::DemiBold));
+    detectionPauseButton->setFixedHeight(20);
+    detectionPauseButton->setStyleSheet(QStringLiteral(
+        "QPushButton { color: #647585; background: transparent; border: none; padding: 0 4px; }"
+        "QPushButton:hover { color: #1f63c7; }"
+        "QPushButton:disabled { color: #b0bcc7; }"));
+    detectionPauseButton->setText(QStringLiteral("暂停检测"));
+    detectionPauseButton->setAccessibleName(QStringLiteral("暂停设备检测"));
+    detectionPauseButton->setToolTip(QStringLiteral("暂停后台设备检测，保留最后已知信息"));
+    connect(detectionPauseButton, &QPushButton::clicked,
+            this, &DeviceCheckWindow::onToggleDetectionPauseClicked);
+    topLayout->addWidget(detectionPauseButton, 0, Qt::AlignVCenter);
     detailsButton = new InfoLinkButton(topRow);
     detailsButton->setObjectName(QStringLiteral("deviceDetailsButton"));
     detailsButton->setAccessibleName(QStringLiteral("查看全部设备信息"));
@@ -2441,12 +2462,22 @@ void DeviceCheckWindow::updateDeviceCard()
     const auto mode = manager->currentMode();
     const bool connected = mode != DeviceManager::None;
     const bool consoleActive = manager->consoleSessionActive();
+    const bool manualPaused = manager->manuallyPaused();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     const bool operating = operationInProgress && fileTransfer.files.isEmpty();
 
     connectedState->setVisible(connected);
     emptyState->setVisible(!connected);
     detailsButton->setVisible(connected);
+    detectionPauseButton->setVisible(connected || manualPaused);
+    detectionPauseButton->setEnabled(!operationInProgress && !consoleActive);
+    detectionPauseButton->setText(manualPaused ? QStringLiteral("恢复检测")
+                                               : QStringLiteral("暂停检测"));
+    detectionPauseButton->setAccessibleName(manualPaused ? QStringLiteral("恢复设备检测")
+                                                        : QStringLiteral("暂停设备检测"));
+    detectionPauseButton->setToolTip(manualPaused
+        ? QStringLiteral("恢复后台设备检测")
+        : QStringLiteral("暂停后台设备检测，保留最后已知信息"));
     static_cast<DeviceCard *>(deviceCard)->setInteractive(connected);
 
     QString stateText;
@@ -2478,6 +2509,12 @@ void DeviceCheckWindow::updateDeviceCard()
         pillDot = kAmber;
         pillFill = kAmberBg;
         pillBorder = withAlpha(kAmber, 46);
+    } else if (manualPaused) {
+        stateText = QStringLiteral("检测已暂停");
+        pillText = kSub;
+        pillDot = kFaint;
+        pillFill = withAlpha(QColor(120, 150, 170), 26);
+        pillBorder = withAlpha(QColor(120, 150, 170), 31);
     } else if (mode == DeviceManager::Fastboot) {
         stateText = QStringLiteral("Fastboot 模式");
         pillText = kAmberInk;
@@ -2514,11 +2551,11 @@ void DeviceCheckWindow::updateDeviceCard()
     if (!isKnown(name)) name = manager->deviceDisplayName();
     if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
     if (!isKnown(name)) {
-        name = (hasFields || consoleActive) ? QStringLiteral("Android 设备")
-                                            : QStringLiteral("获取中…");
+        name = (hasFields || consoleActive || manualPaused) ? QStringLiteral("Android 设备")
+                                                            : QStringLiteral("获取中…");
     }
-    const QString missing = (hasFields || consoleActive) ? QStringLiteral("未知")
-                                                          : QStringLiteral("获取中…");
+    const QString missing = (hasFields || consoleActive || manualPaused)
+        ? QStringLiteral("未知") : QStringLiteral("获取中…");
     const QString codename = fields.value(QStringLiteral("设备代号"), missing);
     const QString slot = fields.value(QStringLiteral("A/B 分区"), missing);
     const QString unlock = fields.value(QStringLiteral("解锁状态"), missing);
@@ -2530,7 +2567,7 @@ void DeviceCheckWindow::updateDeviceCard()
     QString link;
     if (transferring) link = QStringLiteral("USB · 正在传输");
     else if (operating) link = QStringLiteral("USB · 执行中");
-    else if (consoleActive) link = QStringLiteral("USB · 检测已暂停");
+    else if (consoleActive || manualPaused) link = QStringLiteral("USB · 检测已暂停");
     else if (mode == DeviceManager::Fastboot) link = QStringLiteral("Fastboot · USB");
     else link = QStringLiteral("USB · 在线");
     deviceLinkLabel->setText(link);
@@ -2553,6 +2590,7 @@ void DeviceCheckWindow::updateActionSection()
     const auto mode = manager->currentMode();
     const bool connected = mode != DeviceManager::None;
     const bool consoleActive = manager->consoleSessionActive();
+    const bool manualPaused = manager->manuallyPaused();
     const bool available = connected && !operationInProgress && !consoleActive;
     rebootSelectButton->setEnabled(available);
     executeButton->setEnabled(available);
@@ -2569,6 +2607,7 @@ void DeviceCheckWindow::updateActionSection()
     if (transferring) flashNoteLabel->setText(QStringLiteral("传输期间已锁定"));
     else if (operationInProgress) flashNoteLabel->setText(QStringLiteral("操作进行中"));
     else if (consoleActive) flashNoteLabel->setText(QStringLiteral("CMD 使用中，检测已暂停"));
+    else if (manualPaused) flashNoteLabel->setText(QStringLiteral("检测已暂停，仍可执行设备操作"));
     else if (!connected) flashNoteLabel->setText(QStringLiteral("等待设备接入"));
     else if (mode == DeviceManager::Fastboot) flashNoteLabel->setText(QStringLiteral("刷写后自动重启"));
     else flashNoteLabel->setText(QStringLiteral("选择镜像后刷入"));
@@ -2620,6 +2659,7 @@ void DeviceCheckWindow::updateFooter()
     const auto mode = DeviceManager::instance()->currentMode();
     const bool connected = mode != DeviceManager::None;
     const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
+    const bool manualPaused = DeviceManager::instance()->manuallyPaused();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
     const bool operating = operationInProgress && fileTransfer.files.isEmpty();
 
@@ -2634,6 +2674,10 @@ void DeviceCheckWindow::updateFooter()
         dot->setPulse(true);
     } else if (consoleActive) {
         footLabel->setText(QStringLiteral("CMD 使用中 · 设备检测已暂停"));
+        dot->setColor(kAmber);
+        dot->setPulse(false);
+    } else if (manualPaused) {
+        footLabel->setText(QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
         dot->setColor(kAmber);
         dot->setPulse(false);
     } else if (!connected) {
@@ -3063,6 +3107,13 @@ void DeviceCheckWindow::onFlashBootClicked()
 void DeviceCheckWindow::onFlashInitBootClicked()
 {
     flashPartition("init_boot");
+}
+
+void DeviceCheckWindow::onToggleDetectionPauseClicked()
+{
+    auto *manager = DeviceManager::instance();
+    if (operationInProgress || manager->consoleSessionActive()) return;
+    manager->setManualPause(!manager->manuallyPaused());
 }
 
 void DeviceCheckWindow::flashPartition(const QString &partition)

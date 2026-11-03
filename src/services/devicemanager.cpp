@@ -5,6 +5,7 @@
 #include "version.h"
 #include <QDebug>
 #include <QRegularExpression>
+#include <QVariant>
 #include <memory>
 
 DeviceManager* DeviceManager::m_instance = nullptr;
@@ -249,6 +250,7 @@ void DeviceManager::releaseAdbOnlyMonitoring()
 void DeviceManager::stopMonitoring()
 {
     m_checkTimer->stop();
+    ++m_probeGeneration;
     m_infoRefreshTimer.invalidate();
     m_probeStuck->stop();
     m_infoWatchdog->stop();
@@ -268,6 +270,7 @@ void DeviceManager::pauseMonitoring()
 {
     if (m_isPaused) return;
     m_isPaused = true;
+    ++m_probeGeneration;
     m_infoRefreshTimer.invalidate();
     m_probeStuck->stop();
     m_infoWatchdog->stop();
@@ -288,6 +291,8 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
 {
     // CMD 会话持有设备通道期间，任何 lease/操作收尾都不得提前恢复轮询。
     if (m_consoleSessionActive) return;
+    // 手动暂停只允许 waitForFastbootMode 这类显式 owner 临时恢复只读探测。
+    if (m_manualPaused && waitingOwner == nullptr) return;
     if (DeviceOperationLease::owner() && DeviceOperationLease::owner() != waitingOwner) return;
     if (m_isPaused) {
         m_isPaused = false;
@@ -296,6 +301,15 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
     if (waitingOwner && (m_fullModeRefCount > 0 || m_adbOnlyRefCount > 0) && !m_checkTimer->isActive()) {
         m_checkTimer->start(DEVICE_CHECK_INTERVAL);
     }
+}
+
+void DeviceManager::setManualPause(bool paused)
+{
+    if (m_manualPaused == paused) return;
+    m_manualPaused = paused;
+    if (paused) pauseMonitoring();
+    emit manualPauseChanged(paused);
+    if (!paused) resumeMonitoring();
 }
 
 bool DeviceManager::quiesceDeviceChannels(int timeoutMs)
@@ -389,6 +403,7 @@ void DeviceManager::checkDeviceStatus()
     }
 
     m_isChecking = true;
+    ++m_probeGeneration;
     startProbe(m_adbCheckProcess, ResourceExtractor::getAdbPath(),
                &DeviceManager::onAdbCheckFinished, &DeviceManager::onAdbCheckError, true);
 }
@@ -402,6 +417,8 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
     m_probeStuck->stop();
     m_probeStuckAttempts = 0;
     disconnect(process, nullptr, this, nullptr);
+    process->setProperty("orangeProbeGeneration",
+                         QVariant::fromValue<qulonglong>(m_probeGeneration));
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, onFinished);
     connect(process, &QProcess::errorOccurred, this, onError);
@@ -416,6 +433,7 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
 void DeviceManager::onProbeWatchdog()
 {
     m_probeStuck->stop();
+    ++m_probeGeneration;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     bool killed = false;
     for (QProcess *process : processes) {
@@ -440,6 +458,7 @@ void DeviceManager::onProbeWatchdog()
 void DeviceManager::onProbeStuck()
 {
     if (m_isPaused || m_consoleSessionActive) return;
+    ++m_probeGeneration;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
     const bool released = waitForProcesses(processes, 2, 1000);
@@ -463,6 +482,10 @@ void DeviceManager::onAdbCheckFinished(int exitCode, QProcess::ExitStatus exitSt
 {
     // 如果已暂停监控，直接返回，避免与 fastboot 操作冲突
     if (m_isPaused) {
+        m_isChecking = false;
+        return;
+    }
+    if (!isCurrentProbe(m_adbCheckProcess)) {
         m_isChecking = false;
         return;
     }
@@ -500,6 +523,10 @@ void DeviceManager::onAdbCheckError(QProcess::ProcessError error)
     if (error != QProcess::FailedToStart) {
         return;
     }
+    if (!isCurrentProbe(m_adbCheckProcess)) {
+        m_isChecking = false;
+        return;
+    }
 
     if (m_isPaused) {
         m_isChecking = false;
@@ -523,6 +550,10 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
 {
     // 如果已暂停监控，直接返回，避免与 fastboot 操作冲突
     if (m_isPaused) {
+        m_isChecking = false;
+        return;
+    }
+    if (!isCurrentProbe(m_fastbootCheckProcess)) {
         m_isChecking = false;
         return;
     }
@@ -574,6 +605,10 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
 void DeviceManager::onFastbootCheckError(QProcess::ProcessError error)
 {
     if (error != QProcess::FailedToStart) {
+        return;
+    }
+    if (!isCurrentProbe(m_fastbootCheckProcess)) {
+        m_isChecking = false;
         return;
     }
 
@@ -666,6 +701,7 @@ void DeviceManager::setDetectedEntries(DeviceMode mode, const QVector<DeviceEntr
         }
     }
     if (dataChanged) {
+        ++m_probeGeneration;
         m_infoRefreshTimer.invalidate();
         cancelInfoQuery();
         m_deviceInfo.clear();
@@ -892,6 +928,12 @@ bool DeviceManager::isCurrentInfoQuery(quint64 generation, QProcess *process, in
     return m_infoQueryActive && !m_isPaused && !m_consoleSessionActive
            && generation == m_infoGeneration && process == m_infoProcess && step == m_infoStep
            && m_currentMode == m_infoMode && m_deviceSerial == m_infoSerial;
+}
+
+bool DeviceManager::isCurrentProbe(QProcess *process) const
+{
+    return process
+        && process->property("orangeProbeGeneration").toULongLong() == m_probeGeneration;
 }
 
 void DeviceManager::updatePolledDeviceInfo()

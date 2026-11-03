@@ -48,6 +48,7 @@ private slots:
     void onOpenCmdClicked();
     void onFlashBootClicked();
     void onFlashInitBootClicked();
+    void onToggleDetectionPauseClicked();
     void onDeviceModeChanged(DeviceManager::DeviceMode mode);
     void onDeviceInfoUpdated(const QString &info);
     void restoreOpacity();
@@ -180,6 +181,7 @@ private:
     QWidget *deviceCard = nullptr;
     QLabel *modePillLabel = nullptr;
     QPushButton *detailsButton = nullptr;
+    QPushButton *detectionPauseButton = nullptr;
     QLabel *deviceNameLabel = nullptr;
     QLabel *deviceSerialLabel = nullptr;
     QLabel *deviceLinkLabel = nullptr;

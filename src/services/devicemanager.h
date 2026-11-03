@@ -90,6 +90,9 @@ public:
     void pauseMonitoring();
     // Only an owning legacy mode-wait may temporarily permit read-only polling.
     void resumeMonitoring(QObject *waitingOwner = nullptr);
+    // 用户手动暂停检测：保留最后快照，允许设备操作，恢复后继续刷新。
+    void setManualPause(bool paused);
+    bool manuallyPaused() const { return m_manualPaused; }
     // 暂停监控并等待探测/信息进程真正退出，供刷写前独占 USB 通道使用。
     bool quiesceDeviceChannels(int timeoutMs = 1500);
     // 应用内 CMD 打开期间占用设备通道：暂停轮询，关闭后恢复。
@@ -111,6 +114,8 @@ signals:
     // 设备列表（含未授权/离线项）或当前目标发生变化，供选择器刷新。
     void deviceListChanged();
     void deviceSelectionChanged(const QString &serial);
+    // 用户手动暂停/恢复检测状态变化。
+    void manualPauseChanged(bool paused);
 
 private slots:
     void checkDeviceStatus();
@@ -149,6 +154,8 @@ private:
     void finishInfoStep(bool success, const QString &output);
     void finishExtendedInfoQuery(bool success, const QString &output);
     bool isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const;
+    // 探测结果是否属于当前轮次；暂停/模式切换后丢弃旧结果。
+    bool isCurrentProbe(QProcess *process) const;
     explicit DeviceManager(QObject *parent = nullptr);
     ~DeviceManager();
 
@@ -172,6 +179,8 @@ private:
     int m_fullModeRefCount;   // 全模式监控的引用计数
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
+    bool m_manualPaused = false;
+    quint64 m_probeGeneration = 0;
     // 应用内 CMD 会话：owner 匹配才允许结束，避免其他窗口误恢复。
     bool m_consoleSessionActive = false;
     QPointer<QObject> m_consoleSessionOwner;

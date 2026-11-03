@@ -106,6 +106,7 @@ private slots:
     }
     void cleanup() {
         QVERIFY(!DeviceOperationLease::owner());
+        if (manager->manuallyPaused()) manager->setManualPause(false);
         manager->stopMonitoring();
         manager->setDetectedDevice(DeviceManager::None, QString());
         ProcessManager::stopAllProcesses();
@@ -397,6 +398,87 @@ private slots:
         QTRY_VERIFY(!manager->consoleSessionActive());
         QTRY_VERIFY(!manager->m_isPaused);
     }
+    void manualPauseStopsPollingAndKeepsSnapshot() {
+        DeviceCheckWindow window;
+        QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
+        QTRY_COMPARE_WITH_TIMEOUT(window.codenameValueLabel->text(), QStringLiteral("alpha"), 3000);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        QVERIFY(!window.detectionPauseButton->isHidden());
+
+        window.detectionPauseButton->click();
+        QVERIFY(manager->manuallyPaused());
+        QVERIFY(manager->m_isPaused);
+        QCOMPARE(window.detectionPauseButton->text(), QStringLiteral("恢复检测"));
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("检测已暂停"));
+        QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("USB · 检测已暂停"));
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
+        QCOMPARE(window.flashNoteLabel->text(),
+                 QStringLiteral("检测已暂停，仍可执行设备操作"));
+        QCOMPARE(window.footLabel->text(),
+                 QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
+
+        const int adbDevices = commandCount("adb", "devices");
+        const int infoQueries = queryCount("ro.product.device");
+        QTest::qWait(2500);
+        QCOMPARE(commandCount("adb", "devices"), adbDevices);
+        QCOMPARE(queryCount("ro.product.device"), infoQueries);
+        QCOMPARE(manager->getDeviceInfo(), snapshot());
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+
+        window.detectionPauseButton->click();
+        QVERIFY(!manager->manuallyPaused());
+        QVERIFY(!manager->m_isPaused);
+        QCOMPARE(window.detectionPauseButton->text(), QStringLiteral("暂停检测"));
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("adb", "devices") > adbDevices, 4000);
+    }
+    void manualPauseSurvivesLeaseAndConsole() {
+        manager->ensureAdbOnlyMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseAdbOnlyMonitoring(); });
+        QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::ADB, 5000);
+
+        manager->setManualPause(true);
+        QVERIFY(manager->manuallyPaused());
+        QVERIFY(manager->m_isPaused);
+        QObject owner;
+        QString error;
+        QVERIFY2(DeviceOperationLease::acquire(&owner, &error), qPrintable(error));
+        manager->resumeMonitoring();
+        QVERIFY(manager->m_isPaused);
+        DeviceOperationLease::release(&owner);
+        manager->resumeMonitoring();
+        QVERIFY2(manager->m_isPaused, "lease release must not clear manual pause");
+        QVERIFY(manager->manuallyPaused());
+
+        QVERIFY(manager->beginConsoleSession(&owner, 100));
+        manager->endConsoleSession(&owner);
+        QVERIFY2(manager->m_isPaused, "console end must not clear manual pause");
+        QVERIFY(manager->manuallyPaused());
+
+        const int pausedCommands = commandCount("adb", "devices");
+        QTest::qWait(1200);
+        QCOMPARE(commandCount("adb", "devices"), pausedCommands);
+
+        manager->setManualPause(false);
+        QVERIFY(!manager->manuallyPaused());
+        QVERIFY(!manager->m_isPaused);
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("adb", "devices") > pausedCommands, 4000);
+    }
+    void staleProbeDoesNotOverwriteAfterModeChange() {
+        setting("adb.devices", "List of devices attached\n");
+        setting("adb.devices.delay", 900);
+        manager->ensureMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
+        QTRY_VERIFY_WITH_TIMEOUT(manager->m_isChecking, 3000);
+        manager->m_checkTimer->stop();
+        manager->setDetectedDevice(DeviceManager::Fastboot, "other");
+        QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+        QTest::qWait(1400);
+        QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+        QCOMPARE(manager->deviceSerial(), QString("other"));
+        QVERIFY(!manager->m_isChecking);
+    }
     void unknownDetailsFallbackOnlyFillsEmptySnapshot() {
         manager->setDetectedDevice(DeviceManager::Fastboot, "first");
         manager->m_deviceDetails.clear();
@@ -539,6 +621,9 @@ private slots:
         QCOMPARE(window.connectedState->isVisible(), connected);
         QCOMPARE(window.emptyState->isVisible(), !connected);
         QCOMPARE(window.detailsButton->isVisible(), connected);
+        QCOMPARE(window.detectionPauseButton->isVisible(), connected);
+        QCOMPARE(window.detectionPauseButton->text(), QStringLiteral("暂停检测"));
+        QVERIFY(window.detectionPauseButton->isEnabled());
         QCOMPARE(window.modePillLabel->height(), 20);
         QCOMPARE(window.modePillLabel->font().pixelSize(), 10);
         QCOMPARE(window.modePillLabel->text(), !connected ? QStringLiteral("未连接")
@@ -940,12 +1025,29 @@ int helperMain(QCoreApplication &app) {
     if (args.value(0) == "-s") { serial = args.value(1); args = args.mid(2); }
     const auto object = config();
     if (args.value(0) == "devices") {
+        QString output;
         if (object.contains(base + ".devices")) {
-            std::printf("%s", object.value(base + ".devices").toString().toLocal8Bit().constData()); return 0;
+            output = object.value(base + ".devices").toString();
+        } else {
+            const QString mode = object.value("mode").toString("adb");
+            if (base == "adb") {
+                output = QStringLiteral("List of devices attached\n");
+                if (mode == "adb") output += QStringLiteral("first\tdevice\n");
+            } else if (mode == "fastboot") {
+                output = QStringLiteral("first\tfastboot\n");
+            }
         }
-        const QString mode = object.value("mode").toString("adb");
-        if (base == "adb") std::printf("List of devices attached\n%s", mode == "adb" ? "first\tdevice\n" : "");
-        else if (mode == "fastboot") std::puts("first\tfastboot");
+        // Slow probes let tests prove that late results are discarded after a
+        // pause or a mode switch instead of overwriting the newer state.
+        const int delay = object.value(base + ".devices.delay").toInt();
+        if (delay > 0) {
+            QTimer::singleShot(delay, &app, [&app, output]() {
+                std::printf("%s", output.toLocal8Bit().constData());
+                app.exit(0);
+            });
+            return app.exec();
+        }
+        std::printf("%s", output.toLocal8Bit().constData());
         return 0;
     }
     const bool second = serial != "first";

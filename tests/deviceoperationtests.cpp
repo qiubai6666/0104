@@ -388,6 +388,7 @@ private slots:
     void waitTimeoutReleasesOperation();
     void fastbootDelayRemainsExclusive();
     void legacyWaitWorksWithApplicationLease();
+    void manualPauseAllowsFastbootWait();
     void flashTransportFailureRecoversAndRetries();
     void flashPreflightHangSkipsWrite();
     void flashWatchdogTimesOut();
@@ -2029,6 +2030,7 @@ void DeviceOperationTests::cleanup()
     auto *manager = DeviceManager::instance();
     const bool sessionLeaked = manager->consoleSessionActive();
     if (sessionLeaked) manager->endConsoleSession(nullptr);
+    if (manager->manuallyPaused()) manager->setManualPause(false);
     manager->stopMonitoring();
     ProcessManager::stopAllProcesses();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
@@ -2591,6 +2593,7 @@ void DeviceOperationTests::cmdSessionPausesDetectionAndBlocksActions()
     QVERIFY(!window.executeButton->isEnabled());
     QVERIFY(!window.bootButton->isEnabled());
     QVERIFY(!window.initBootButton->isEnabled());
+    QVERIFY(!window.detectionPauseButton->isEnabled());
     QVERIFY(!window.canAcceptFileTransfer());
     QVERIFY(!window.beginOperation());
     QVERIFY(lastMessage.contains(QStringLiteral("CMD")));
@@ -2606,6 +2609,7 @@ void DeviceOperationTests::cmdSessionPausesDetectionAndBlocksActions()
     QTRY_VERIFY(!DeviceManager::instance()->consoleSessionActive());
     QTRY_VERIFY(!DeviceManager::instance()->m_isPaused);
     QVERIFY(window.cmdButton->isEnabled());
+    QVERIFY(window.detectionPauseButton->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(deviceCommandCount() > commandsDuring, 5000);
 }
 
@@ -2996,6 +3000,46 @@ void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
     window.currentProcess->kill(); // This is the isolated test executable, never a device command.
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
+}
+
+void DeviceOperationTests::manualPauseAllowsFastbootWait()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    DeviceCheckWindow window;
+    QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
+    auto *manager = DeviceManager::instance();
+    // Stop polling before pausing; manual pause must not prevent the mode-wait
+    // from restarting read-only polling with its own lease owner.
+    manager->m_checkTimer->stop();
+    manager->setManualPause(true);
+    QVERIFY(manager->manuallyPaused());
+    QVERIFY(manager->m_isPaused);
+    QVERIFY(window.canAcceptFileTransfer());
+    QVERIFY(window.beginOperation());
+    QVERIFY(!window.detectionPauseButton->isEnabled());
+    window.pendingFlashPartition = "boot";
+    window.pendingFlashImage = "boot.img";
+    QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
+    window.waitForFastbootMode();
+    QVERIFY(!manager->m_isPaused);
+    QVERIFY(awaitFlashStarted(window));
+    QVERIFY(manager->m_isPaused);
+    QVERIFY(manager->manuallyPaused());
+
+    const int commandsBefore = deviceCommandCount();
+    window.finishOperation();
+    QVERIFY(!window.isOperationInProgress());
+    QVERIFY(manager->manuallyPaused());
+    QVERIFY2(manager->m_isPaused, "finishOperation must not clear manual pause");
+    QTest::qWait(1200);
+    QCOMPARE(deviceCommandCount(), commandsBefore);
+
+    manager->setManualPause(false);
+    QVERIFY(!manager->m_isPaused);
+    QTRY_VERIFY_WITH_TIMEOUT(deviceCommandCount() > commandsBefore, 4000);
 }
 
 void DeviceOperationTests::flashTransportFailureRecoversAndRetries()
