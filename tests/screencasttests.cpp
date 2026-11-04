@@ -592,6 +592,82 @@ private slots:
         QVERIFY(!ScreenCastNavBar::isCastWindowCandidate(true, false, false, regular, "ConsoleWindowClass"));
         QVERIFY(!ScreenCastNavBar::isCastWindowCandidate(true, false, false, regular, "PseudoConsoleWindow"));
     }
+    void autoFitWindowRectMath() {
+        const QRect work(0, 0, 1920, 1040);
+        const QRect portrait(300, 200, 460, 1024);
+        const QSize portraitClient(444, 985); // 左右边框各 8px，标题栏和边框合计 39px。
+        const QRect fitted = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, work, 78);
+        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.78)) <= 1);
+        const qreal fittedAspect = qreal(fitted.width() - 16) / (fitted.height() - 39);
+        QVERIFY(qAbs(fittedAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
+        QVERIFY(work.contains(fitted));
+        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 1);
+        QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 1);
+
+        // 横屏窗口高度适配后宽度超出工作区：改为宽度受限，比例仍保持。
+        const QSize wideClient(1784, 561);
+        const QRect wide = ScreenCastNavBar::fitWindowRect(QRect(0, 0, 1800, 600), wideClient, work, 78);
+        QCOMPARE(wide.width(), work.width());
+        const qreal wideAspect = qreal(wide.width() - 16) / (wide.height() - 39);
+        QVERIFY(qAbs(wideAspect - qreal(wideClient.width()) / wideClient.height()) < 0.01);
+        QVERIFY(work.contains(wide));
+
+        // 左侧副屏的负坐标工作区：仍居中且不越界。
+        const QRect leftWork(-1920, 0, 1920, 1040);
+        const QRect onLeft = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, leftWork, 78);
+        QVERIFY(leftWork.contains(onLeft));
+        QVERIFY(qAbs(onLeft.center().x() - leftWork.center().x()) <= 1);
+
+        // 无效输入原样返回。
+        QCOMPARE(ScreenCastNavBar::fitWindowRect(QRect(10, 10, 0, 0), portraitClient, work, 78),
+                 QRect(10, 10, 0, 0));
+        QCOMPARE(ScreenCastNavBar::fitWindowRect(portrait, QSize(), work, 78), portrait);
+    }
+    void castWindowAutoFitsOncePerSession() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.setProgram(QCoreApplication::applicationFilePath());
+        helper.setArguments({QStringLiteral("--fake-cast-window")});
+        helper.start();
+        QVERIFY(helper.waitForStarted(5000));
+
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
+
+        HWND cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow");
+        QVERIFY(cast);
+        MONITORINFO info{};
+        info.cbSize = sizeof(info);
+        QVERIFY(GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info));
+        const QRect work(info.rcWork.left, info.rcWork.top,
+                         info.rcWork.right - info.rcWork.left,
+                         info.rcWork.bottom - info.rcWork.top);
+        RECT windowRect{};
+        QVERIFY(GetWindowRect(cast, &windowRect));
+        const QRect fitted(windowRect.left, windowRect.top,
+                           windowRect.right - windowRect.left,
+                           windowRect.bottom - windowRect.top);
+        QVERIFY(work.contains(fitted));
+        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.78)) <= 2);
+        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 2);
+        QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 2);
+
+        // 每个会话只适配一次：用户手动拖拽缩放后不再被拉回。
+        QVERIFY(SetWindowPos(cast, nullptr, 60, 60, 500, 700, SWP_NOACTIVATE | SWP_NOZORDER));
+        QTest::qWait(300);
+        RECT after{};
+        QVERIFY(GetWindowRect(cast, &after));
+        QCOMPARE(after.right - after.left, 500);
+        QCOMPARE(after.bottom - after.top, 700);
+
+        navbar.detach();
+        helper.kill();
+        QVERIFY(helper.waitForFinished(3000));
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
     void navigationBarFollowsForeignCastWindow() {
 #ifdef Q_OS_WIN
         QProcess helper;

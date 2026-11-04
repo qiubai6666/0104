@@ -3,6 +3,7 @@
 
 #include <QApplication>
 #include <QColor>
+#include <QDebug>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -20,6 +21,8 @@ constexpr int kMargin = 6;
 constexpr int kSpacing = 4;
 constexpr int kButtonSize = 36;
 constexpr int kPlacementGap = 8; // 与投屏窗口的间隙（物理像素）
+// 投屏窗口开窗后按所在显示器工作区高度的 78% 适配，避免高分屏上只占一小块。
+constexpr int kAutoFitPercent = 78;
 
 // 跟随窗口拖动/缩放需要接近鼠标事件的刷新率；等待窗口出现时用较慢的轮询。
 constexpr int kFollowIntervalMs = 16;
@@ -202,6 +205,37 @@ QRect ScreenCastNavBar::computePlacement(const QRect &castRect, const QRect &wor
     return QRect(QPoint(x, y), navSize);
 }
 
+QRect ScreenCastNavBar::fitWindowRect(const QRect &windowRect, const QSize &clientSize,
+                                      const QRect &workArea, int percent)
+{
+    if (windowRect.width() <= 0 || windowRect.height() <= 0 ||
+        clientSize.width() <= 0 || clientSize.height() <= 0 ||
+        workArea.width() <= 0 || workArea.height() <= 0)
+        return windowRect;
+
+    const qreal ratio = qBound(10, percent, 100) / 100.0;
+    const int frameWidth = windowRect.width() - clientSize.width();
+    const int frameHeight = windowRect.height() - clientSize.height();
+    const qreal contentAspect = qreal(clientSize.width()) / clientSize.height();
+
+    int outerHeight = qRound(workArea.height() * ratio);
+    int innerHeight = outerHeight - frameHeight;
+    int innerWidth = qRound(innerHeight * contentAspect);
+    int outerWidth = innerWidth + frameWidth;
+    if (outerWidth > workArea.width()) {
+        outerWidth = workArea.width();
+        innerWidth = outerWidth - frameWidth;
+        innerHeight = qRound(innerWidth / contentAspect);
+        outerHeight = innerHeight + frameHeight;
+    }
+    if (innerWidth <= 0 || innerHeight <= 0)
+        return windowRect;
+
+    const int x = workArea.x() + (workArea.width() - outerWidth) / 2;
+    const int y = workArea.y() + (workArea.height() - outerHeight) / 2;
+    return QRect(x, y, outerWidth, outerHeight);
+}
+
 bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool toolWindow,
                                              const QRect &windowRect, const QString &className)
 {
@@ -222,6 +256,7 @@ void ScreenCastNavBar::attachToSession(qint64 pid)
     m_targetPid = pid;
     m_castHwnd = nullptr;
     m_castTopMost = false;
+    m_autoFitHwnd = nullptr;
     m_pollTimer.stop();
     if (isVisible()) hide();
     m_attachTimer.start();
@@ -242,6 +277,7 @@ void ScreenCastNavBar::detach()
 #endif
     m_targetPid = 0;
     m_castHwnd = nullptr;
+    m_autoFitHwnd = nullptr;
     m_attachTimer.stop();
     m_pollTimer.stop();
     if (isVisible()) hide();
@@ -266,6 +302,31 @@ void *ScreenCastNavBar::findCastWindow() const
     return largestPidWindow(static_cast<DWORD>(m_targetPid));
 }
 
+void ScreenCastNavBar::applyAutoFit(void *castWindow)
+{
+    HWND cast = static_cast<HWND>(castWindow);
+    if (!cast || IsIconic(cast) || IsZoomed(cast)) return;
+    RECT outer{};
+    RECT client{};
+    if (!GetWindowRect(cast, &outer) || !GetClientRect(cast, &client)) return;
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    if (!GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info)) return;
+
+    const QRect windowRect(outer.left, outer.top,
+                           outer.right - outer.left, outer.bottom - outer.top);
+    const QSize clientSize(client.right - client.left, client.bottom - client.top);
+    const QRect workArea(info.rcWork.left, info.rcWork.top,
+                         info.rcWork.right - info.rcWork.left,
+                         info.rcWork.bottom - info.rcWork.top);
+    const QRect target = fitWindowRect(windowRect, clientSize, workArea, kAutoFitPercent);
+    if (target == windowRect) return;
+    if (!SetWindowPos(cast, nullptr, target.x(), target.y(), target.width(), target.height(),
+                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)) {
+        qWarning() << "投屏窗口自动适配失败";
+    }
+}
+
 void ScreenCastNavBar::tryAttach()
 {
     if (!m_targetPid) return;
@@ -273,6 +334,10 @@ void ScreenCastNavBar::tryAttach()
         m_attachTimer.stop();
         m_castHwnd = found;
         m_castTopMost = false;
+        if (m_autoFitHwnd != found) {
+            m_autoFitHwnd = found;
+            applyAutoFit(found);
+        }
         updatePlacement();
         if (m_castHwnd && !m_pollTimer.isActive()) m_pollTimer.start();
     } else if (isVisible()) {
@@ -296,6 +361,7 @@ void ScreenCastNavBar::updatePlacement()
     if (!IsWindow(cast)) {
         // scrcpy 退出或重建窗口：重新按进程查找，避免导航条从此停在原地。
         m_castHwnd = nullptr;
+        m_autoFitHwnd = nullptr;
         if (isVisible()) hide();
         m_pollTimer.stop();
         m_attachTimer.start();
@@ -306,6 +372,7 @@ void ScreenCastNavBar::updatePlacement()
     if (windowPid != static_cast<DWORD>(m_targetPid)) {
         // 窗口句柄被系统复用给其他进程：不能继续跟随。
         m_castHwnd = nullptr;
+        m_autoFitHwnd = nullptr;
         if (isVisible()) hide();
         m_pollTimer.stop();
         m_attachTimer.start();
