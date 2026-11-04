@@ -36,7 +36,7 @@ public:
     // 窗口都不属于投屏画面，避免跟随到 scrcpy 的控制台或隐藏辅助窗口。
     static bool isCastWindowCandidate(bool visible, bool iconic, bool toolWindow,
                                       const QRect &windowRect, const QString &className);
-    // 以当前客户区宽高比为目标，把窗口外框高度缩放到工作区高度的 percent%，
+    // 以当前客户区宽高比为目标，把窗口放大到工作区高度的 percent%（不小于当前窗口），
     // 宽度超出工作区时改为宽度受限；结果在工作区内居中（纯逻辑，供测试）。
     static QRect fitWindowRect(const QRect &windowRect, const QSize &clientSize,
                                const QRect &workArea, int percent);

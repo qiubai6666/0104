@@ -596,13 +596,21 @@ private slots:
         const QRect work(0, 0, 1920, 1040);
         const QRect portrait(300, 200, 460, 1024);
         const QSize portraitClient(444, 985); // 左右边框各 8px，标题栏和边框合计 39px。
+        // 1080p 下 78% 会小于原窗口：以原窗口为下限，保持与改动前一致。
         const QRect fitted = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, work, 78);
-        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.78)) <= 1);
-        const qreal fittedAspect = qreal(fitted.width() - 16) / (fitted.height() - 39);
-        QVERIFY(qAbs(fittedAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
+        QCOMPARE(fitted.size(), portrait.size());
         QVERIFY(work.contains(fitted));
         QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 1);
         QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 1);
+
+        // 更大的工作区：78% 大于原窗口时才放大。
+        const QRect tallWork(0, 0, 2560, 1600);
+        const QRect enlarged = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, tallWork, 78);
+        QVERIFY(qAbs(enlarged.height() - qRound(tallWork.height() * 0.78)) <= 1);
+        QVERIFY(enlarged.height() > portrait.height());
+        QVERIFY(tallWork.contains(enlarged));
+        const qreal enlargedAspect = qreal(enlarged.width() - 16) / (enlarged.height() - 39);
+        QVERIFY(qAbs(enlargedAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
 
         // 横屏窗口高度适配后宽度超出工作区：改为宽度受限，比例仍保持。
         const QSize wideClient(1784, 561);
@@ -631,12 +639,17 @@ private slots:
         helper.start();
         QVERIFY(helper.waitForStarted(5000));
 
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr,
+            5000);
+        // 先缩到明显小于工作区 78% 的尺寸，让断言不受“原窗口下限”影响。
+        QVERIFY(SetWindowPos(cast, nullptr, 120, 120, 300, 360, SWP_NOACTIVATE | SWP_NOZORDER));
+
         ScreenCastNavBar navbar;
         navbar.attachToSession(helper.processId());
         QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
 
-        HWND cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow");
-        QVERIFY(cast);
         MONITORINFO info{};
         info.cbSize = sizeof(info);
         QVERIFY(GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info));

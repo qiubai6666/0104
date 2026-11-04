@@ -21,7 +21,8 @@ constexpr int kMargin = 6;
 constexpr int kSpacing = 4;
 constexpr int kButtonSize = 36;
 constexpr int kPlacementGap = 8; // 与投屏窗口的间隙（物理像素）
-// 投屏窗口开窗后按所在显示器工作区高度的 78% 适配，避免高分屏上只占一小块。
+// 投屏窗口开窗后在「所在显示器工作区高度的 78%」与「当前窗口大小」之间取较大值：
+// 高分屏上放大，1080p 等场景保持改动前的观感。
 constexpr int kAutoFitPercent = 78;
 
 // 跟随窗口拖动/缩放需要接近鼠标事件的刷新率；等待窗口出现时用较慢的轮询。
@@ -218,17 +219,19 @@ QRect ScreenCastNavBar::fitWindowRect(const QRect &windowRect, const QSize &clie
     const int frameHeight = windowRect.height() - clientSize.height();
     const qreal contentAspect = qreal(clientSize.width()) / clientSize.height();
 
-    int outerHeight = qRound(workArea.height() * ratio);
-    int innerHeight = outerHeight - frameHeight;
+    int innerHeight = qRound(workArea.height() * ratio) - frameHeight;
+    // 不小于当前窗口：1080p 等场景下与改动前一致，只在更大的屏幕上放大。
+    innerHeight = qMax(innerHeight, clientSize.height());
+    innerHeight = qMin(innerHeight, workArea.height() - frameHeight);
     int innerWidth = qRound(innerHeight * contentAspect);
     int outerWidth = innerWidth + frameWidth;
     if (outerWidth > workArea.width()) {
         outerWidth = workArea.width();
         innerWidth = outerWidth - frameWidth;
         innerHeight = qRound(innerWidth / contentAspect);
-        outerHeight = innerHeight + frameHeight;
     }
-    if (innerWidth <= 0 || innerHeight <= 0)
+    const int outerHeight = innerHeight + frameHeight;
+    if (innerWidth <= 0 || innerHeight <= 0 || outerHeight <= 0)
         return windowRect;
 
     const int x = workArea.x() + (workArea.width() - outerWidth) / 2;
