@@ -116,6 +116,46 @@ private slots:
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
         fixture.reset();
     }
+    void pauseDrainsFastbootQueryWithoutKillingOrAdvancing() {
+        setting("product.delay", 300);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("product"), 1);
+        QProcess *query = manager->m_infoProcess;
+        manager->pauseMonitoring();
+        QCOMPARE(query->state(), QProcess::NotRunning);
+        QCOMPARE(query->exitStatus(), QProcess::NormalExit);
+        QCOMPARE(query->exitCode(), 0);
+        QCOMPARE(queryCount("current-slot"), 0);
+        QVERIFY(manager->quiesceDeviceChannels());
+        QVERIFY(manager->getDeviceInfo().isEmpty());
+        manager->resumeMonitoring();
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
+    }
+    void interruptedFastbootQueryRejectsFlashHandoff() {
+        setting("product.delay", 10000);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("product"), 1);
+        manager->pauseMonitoring();
+        QVERIFY(!manager->quiesceDeviceChannels());
+        QCOMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+        QCOMPARE(queryCount("current-slot"), 0);
+        manager->resumeMonitoring();
+        setting("product.delay", 0);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
+        QVERIFY(manager->quiesceDeviceChannels());
+    }
+    void fastbootInfoTimeoutStopsQueryChain() {
+        setting("product.delay", 10000);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("product"), 1);
+        QVERIFY(QMetaObject::invokeMethod(manager->m_infoTimer, "timeout", Qt::DirectConnection));
+        QVERIFY(!manager->m_infoQueryActive);
+        QCOMPARE(queryCount("current-slot"), 0);
+        QCOMPARE(queryCount("unlocked"), 0);
+        QVERIFY(manager->getDeviceDetails().contains(QStringLiteral("未知")));
+    }
     void pollingReusesRecentInfoButExplicitRefreshStillWorks() {
         manager->ensureAdbOnlyMonitoring();
         const auto monitoring = qScopeGuard([this] { manager->releaseAdbOnlyMonitoring(); });
@@ -397,6 +437,35 @@ private slots:
         delete owner;
         QTRY_VERIFY(!manager->consoleSessionActive());
         QVERIFY(!manager->m_isPaused);
+    }
+    void externalFastbootWithoutConsoleDefersNewQueries() {
+        setting("mode", "fastboot");
+        select(DeviceManager::Fastboot);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        setting("fastboot.devices.delay", 1500);
+        QProcess external;
+        external.setWorkingDirectory(fixturePath);
+        external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "devices"});
+        QVERIFY(external.waitForStarted(3000));
+        QTRY_VERIFY(manager->externalFastbootRunning());
+        QVERIFY(!manager->consoleSessionActive());
+        const int initialQueries = commandCount("fastboot", "getvar");
+        manager->updateDeviceInfo();
+        manager->checkDeviceStatus();
+        QVERIFY(!manager->m_infoQueryActive);
+        QVERIFY(!manager->m_isChecking);
+        bool finished = false;
+        manager->probeTargetPresence(DeviceManager::Fastboot, "first", this,
+            [&finished](DeviceManager::TargetPresence presence, const QString &) {
+                finished = true;
+                QCOMPARE(presence, DeviceManager::TargetPresence::Unknown);
+            });
+        QVERIFY(finished);
+        QCOMPARE(commandCount("fastboot", "getvar"), initialQueries);
+        QVERIFY(external.waitForFinished(5000));
+        manager->updateDeviceInfo();
+        QTRY_VERIFY(commandCount("fastboot", "getvar") > initialQueries);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
     }
     void consoleFastbootActivityPausesAndResumesDetection() {
         setting("mode", "fastboot");

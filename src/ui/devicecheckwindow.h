@@ -131,6 +131,7 @@ private:
     void completeFastbootCommand(quint64 generation, bool timedOut);
     void updateFlashProgressLabel(const QByteArray &chunk);
     void setOperationLabel(const QString &text);
+    QString flashDiagnosticText() const;
 
     enum class FlashStep {
         Idle,
@@ -150,6 +151,7 @@ private:
         Remote,
         NoFinish,
         StartFailed,
+        Busy,
         Crash
     };
     void startFlashPipeline(const QString &partition, const QString &imagePath);
@@ -268,6 +270,11 @@ private:
     int commandExitCode = -1;
     bool commandNormalExit = false;
     bool commandStartFailed = false;
+    QElapsedTimer commandClock;
+    QString commandDescription;
+    QString commandTimeoutReason;
+    QString firstCommandFailure;
+    QString lastCommandReport;
     std::function<void(const FastbootCommandResult &)> commandDone;
     FlashStep flashStep = FlashStep::Idle;
     bool autoRecoveryUsed = false;

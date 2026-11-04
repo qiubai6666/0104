@@ -93,7 +93,7 @@ public:
     // 用户手动暂停检测：保留最后快照，允许设备操作，恢复后继续刷新。
     void setManualPause(bool paused);
     bool manuallyPaused() const { return m_manualPaused; }
-    // 暂停监控并等待探测/信息进程真正退出，供刷写前独占 USB 通道使用。
+    // 暂停监控并等待探测/信息进程退出；交接时被迫中断 Fastboot 则拒绝刷写。
     bool quiesceDeviceChannels(int timeoutMs = 1500);
     // 应用内 CMD 窗口打开期间只限制并发窗口；检测照常运行，终端真正执行
     // fastboot 时由活动监控临时让路，命令结束后自动恢复。
@@ -184,6 +184,7 @@ private:
     int m_fullModeRefCount;   // 全模式监控的引用计数
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
+    bool m_pauseInterruptedFastboot = false;
     bool m_manualPaused = false;
     quint64 m_probeGeneration = 0;
     // 应用内 CMD 会话：owner 匹配才允许结束，避免其他窗口误恢复。

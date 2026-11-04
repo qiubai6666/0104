@@ -397,6 +397,11 @@ private slots:
     void legacyWaitWorksWithApplicationLease();
     void manualPauseAllowsFastbootWait();
     void flashTransportFailureRecoversAndRetries();
+    void flashTransportErrorsAreNotAll121();
+    void flashDiagnosticsKeepFirstFailure();
+    void interruptedMonitorPreventsFlash();
+    void externalFastbootBlocksLaterCommands_data();
+    void externalFastbootBlocksLaterCommands();
     void flashSystemRecoveryAfterQuickRetryFails();
     void flashSystemRecoveryTolerates121Delivery();
     void flashSystemRecoveryNoAdbShowsManualSteps();
@@ -3063,6 +3068,97 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
     manager->setManualPause(false);
     QVERIFY(!manager->m_isPaused);
     QTRY_VERIFY_WITH_TIMEOUT(deviceCommandCount() > commandsBefore, 4000);
+}
+
+void DeviceOperationTests::flashTransportErrorsAreNotAll121()
+{
+    DeviceCheckWindow window;
+    window.pendingFlashPartition = "boot";
+    window.flashStep = DeviceCheckWindow::FlashStep::Write;
+    const auto transport = DeviceCheckWindow::FlashFailure::Transport;
+    const QString disconnected = window.flashFailureMessage(transport,
+        QStringLiteral("AdbWriteEndpointSync failed: device disconnected (31)"), false, false);
+    QVERIFY(!disconnected.contains(QStringLiteral("Windows 错误 121")));
+    const QString timeout = window.flashFailureMessage(transport,
+        QStringLiteral("AdbWriteEndpointSync failed: (121)"), false, false);
+    QVERIFY(timeout.contains(QStringLiteral("Windows 错误 121")));
+    const QString appTimeout = window.flashFailureMessage(transport, QString(), false, true);
+    QVERIFY(appTimeout.contains(QStringLiteral("应用已中止等待")));
+    const QString waiting = window.flashFailureMessage(transport,
+        QStringLiteral("< waiting for mock-serial >"), false, false);
+    QVERIFY(waiting.contains(QStringLiteral("未连接到目标设备")));
+}
+
+void DeviceOperationTests::flashDiagnosticsKeepFirstFailure()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "succeed-on-third"));
+    QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "no-adb"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    int prompts = 0;
+    window.flashRetryPromptForTest = [&prompts]() { return ++prompts == 1; };
+    QVERIFY(window.beginOperation());
+    window.performFlash("init_boot", "init_boot.img");
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
+    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("fastboot flash init_boot")));
+    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("(121)")));
+    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("exit=1")));
+    QVERIFY(window.lastFlashPromptTextForTest.contains(QStringLiteral("首次失败记录")));
+    QVERIFY(window.lastFlashPromptTextForTest.contains(window.firstCommandFailure));
+}
+
+void DeviceOperationTests::interruptedMonitorPreventsFlash()
+{
+    ScopedFlashTimeouts timeouts;
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    auto *manager = DeviceManager::instance();
+    manager->m_checkTimer->stop();
+    QVERIFY(putFile(fixturePath + "/getvar-behavior.txt", "hang"));
+    manager->updateDeviceInfo();
+    QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::Running);
+    QVERIFY(window.beginOperation());
+    window.performFlash("boot", "boot.img");
+    QVERIFY(!window.isOperationInProgress());
+    QVERIFY(!QFile::exists(fixturePath + "/flash-started.txt"));
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::externalFastbootBlocksLaterCommands_data()
+{
+    QTest::addColumn<int>("stage");
+    QTest::newRow("preflight") << int(DeviceCheckWindow::FlashStep::ProductProbe);
+    QTest::newRow("recovery") << int(DeviceCheckWindow::FlashStep::RecoveryReboot);
+    QTest::newRow("after-write") << int(DeviceCheckWindow::FlashStep::PostReboot);
+}
+
+void DeviceOperationTests::externalFastbootBlocksLaterCommands()
+{
+    QFETCH(int, stage);
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(window.beginOperation());
+    window.pendingFlashPartition = "boot";
+    window.flashStep = DeviceCheckWindow::FlashStep(stage);
+    QVERIFY(putFile(fixturePath + "/devices-delay-ms.txt", "2000"));
+    QProcess external;
+    external.setWorkingDirectory(fixturePath);
+    external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "devices"});
+    QVERIFY(external.waitForStarted(3000));
+    QTRY_VERIFY(DeviceManager::instance()->externalFastbootRunning());
+    bool advanced = false;
+    window.runFastbootCommand({"reboot"}, 1000, 1000, QString(),
+        [&advanced](const DeviceCheckWindow::FastbootCommandResult &) { advanced = true; });
+    QVERIFY(!window.isOperationInProgress());
+    QVERIFY(!advanced);
+    QVERIFY(!audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(!DeviceOperationLease::owner());
+    if (stage == int(DeviceCheckWindow::FlashStep::PostReboot))
+        QVERIFY(lastMessage.contains(QStringLiteral("镜像已写入")));
+    else
+        QVERIFY(lastMessage.contains(QStringLiteral("其他终端")));
+    QVERIFY(external.waitForFinished(5000));
 }
 
 void DeviceOperationTests::flashTransportFailureRecoversAndRetries()
