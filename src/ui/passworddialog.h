@@ -6,6 +6,7 @@
 
 class QLabel;
 class QLineEdit;
+class QShowEvent;
 
 // 启动时的本地密码校验。界面和校验实现见 passworddialog.cpp。
 class PasswordDialog : public QDialog
@@ -14,6 +15,9 @@ class PasswordDialog : public QDialog
 
 public:
     explicit PasswordDialog(QWidget *parent = nullptr);
+
+protected:
+    void showEvent(QShowEvent *event) override;
 
 private slots:
     void onOkClicked();

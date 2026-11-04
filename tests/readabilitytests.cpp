@@ -124,6 +124,7 @@ void ReadabilityTests::passwordDialogKeepsPresentation()
     QCOMPARE(dialog.size(), QSize(300, 164));
     QCOMPARE(dialog.findChild<QLineEdit *>()->echoMode(), QLineEdit::Password);
     QVERIFY(dialog.windowFlags().testFlag(Qt::FramelessWindowHint));
+    QVERIFY(dialog.windowFlags().testFlag(Qt::WindowStaysOnTopHint));
 }
 
 void ReadabilityTests::passwordAcceptsConfiguredDefault()

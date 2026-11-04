@@ -5,6 +5,7 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QPushButton>
+#include <QShowEvent>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -19,13 +20,21 @@ PasswordDialog::PasswordDialog(QWidget *parent)
     setupUI();
 }
 
+void PasswordDialog::showEvent(QShowEvent *event)
+{
+    QDialog::showEvent(event);
+    raise();
+    activateWindow();
+    passwordEdit->setFocus();
+}
+
 void PasswordDialog::setupUI()
 {
     setWindowTitle("密码验证");
     setFixedSize(300, 164);
 
-    // 无边框窗口，启用透明背景
-    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint);
+    // 无边框、置顶窗口，启用透明背景
+    setWindowFlags(Qt::Dialog | Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     setAttribute(Qt::WA_TranslucentBackground);
 
     // 创建主容器（用于圆角背景）- 浅蓝色风格
