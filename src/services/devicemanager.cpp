@@ -8,6 +8,7 @@
 #include <QDebug>
 #include <QRegularExpression>
 #include <QVariant>
+#include <QHash>
 #include <memory>
 
 #ifdef Q_OS_WIN
@@ -30,7 +31,7 @@ constexpr int kProbeTimeoutMs = 5000;
 constexpr int kConsoleToolWatchMs = 250;
 // 被强杀的探测进程若仍未退出，隔一段时间再次回收。
 constexpr int kProbeStuckRetryMs = 2000;
-// 信息查询总看门狗：覆盖三步捷径与 ADB 扩展查询的全部步骤。
+// 信息查询总看门狗：覆盖 Fastboot 查询链或单次 ADB 批量采集。
 constexpr int kInfoWatchdogFastbootMs = 25000;
 constexpr int kInfoWatchdogAdbMs = 45000;
 // 详情为空时缩短重试间隔，避免一次失败后长时间停在“获取中…”。
@@ -38,6 +39,55 @@ constexpr int kInfoEmptyRetryMs = 2000;
 constexpr int kProbeStuckMaxAttempts = 3;
 // Fastboot 目标需连续缺席三轮才切换状态，吸收 USB 枚举或并发查询造成的单轮空结果。
 constexpr int kFastbootDisconnectConfirmations = 3;
+constexpr int kAdbDisconnectConfirmations = 3;
+
+QString adbInfoScript()
+{
+    // 每段携带退出码；单项不支持或超时不能把错误文本当作属性值。
+    return QStringLiteral(
+        "echo __ORANGE_INFO_PROPS__; getprop; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
+        "echo __ORANGE_INFO_KERNEL__; uname -r; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
+        "echo __ORANGE_INFO_SELINUX__; getenforce; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
+        "echo __ORANGE_INFO_VERSION__; cat /proc/version; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
+        "echo __ORANGE_INFO_END__");
+}
+
+QHash<QString, QString> adbInfoSections(const QString &output)
+{
+    QHash<QString, QString> sections;
+    QString section;
+    QStringList lines;
+    for (QString line : output.split(QLatin1Char('\n'))) {
+        if (line.endsWith(QLatin1Char('\r'))) line.chop(1);
+        if (line.startsWith(QStringLiteral("__ORANGE_INFO_"))) {
+            if (line == QStringLiteral("__ORANGE_INFO_STATUS__0") && !section.isEmpty())
+                sections.insert(section, lines.join(QLatin1Char('\n')).trimmed());
+            section.clear();
+            lines.clear();
+            for (const QString &key : {QStringLiteral("PROPS"), QStringLiteral("KERNEL"),
+                                      QStringLiteral("SELINUX"), QStringLiteral("VERSION")}) {
+                if (line == QStringLiteral("__ORANGE_INFO_") + key + QStringLiteral("__"))
+                    section = key;
+            }
+        } else if (!section.isEmpty()) {
+            lines.append(line);
+        }
+    }
+    return sections;
+}
+
+QString adbDetectionWarning(const QString &output, bool success)
+{
+    if (output.contains(QStringLiteral("server version"), Qt::CaseInsensitive)
+        && output.contains(QStringLiteral("doesn't match"), Qt::CaseInsensitive))
+        return QStringLiteral("ADB 版本冲突，请关闭其他手机助手后重试");
+    if (output.contains(QStringLiteral("cannot connect to daemon"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("could not read ok from ADB Server"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("failed to start daemon"), Qt::CaseInsensitive)
+        || output.contains(QStringLiteral("cannot bind"), Qt::CaseInsensitive))
+        return QStringLiteral("ADB 服务连接失败，请检查其他手机助手或端口占用");
+    return success ? QString() : QStringLiteral("ADB 检测失败，保留上次设备状态，正在重试");
+}
 
 #ifdef Q_OS_WIN
 // 只把“不是本应用直接启动”的 fastboot 视为外部命令：应用内刷写/目标复核进程
@@ -385,6 +435,8 @@ void DeviceManager::stopMonitoring()
     }
     m_isChecking = false;
     m_fastbootMissStreak = 0;
+    m_adbMissStreak = 0;
+    setDetectionWarning(QString());
     m_probeStuckAttempts = 0;
 }
 
@@ -457,6 +509,7 @@ void DeviceManager::pauseMonitoring()
     });
     m_isChecking = false;
     m_fastbootMissStreak = 0;
+    m_adbMissStreak = 0;
 }
 
 void DeviceManager::resumeMonitoring(QObject *waitingOwner)
@@ -604,6 +657,7 @@ void DeviceManager::checkDeviceStatus()
     }
 
     m_isChecking = true;
+    m_pendingAdbValid = false;
     ++m_probeGeneration;
     startProbe(m_adbCheckProcess, ResourceExtractor::getAdbPath(),
                &DeviceManager::onAdbCheckFinished, &DeviceManager::onAdbCheckError, true);
@@ -635,6 +689,9 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
 
 void DeviceManager::onProbeWatchdog()
 {
+    if (m_adbCheckProcess->state() != QProcess::NotRunning)
+        setDetectionWarning(QStringLiteral("ADB 检测超时，保留上次设备状态，正在重试"));
+    m_adbMissStreak = 0;
     m_probeStuck->stop();
     ++m_probeGeneration;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
@@ -702,95 +759,81 @@ void DeviceManager::onProbeStuck()
     }
 }
 
+void DeviceManager::setDetectionWarning(const QString &warning)
+{
+    if (m_detectionWarning == warning) return;
+    m_detectionWarning = warning;
+    emit detectionWarningChanged(warning);
+}
+
+bool DeviceManager::holdMissingAdbTarget(const QVector<DeviceEntry> &entries)
+{
+    if (m_currentMode != ADB || m_deviceSerial.isEmpty() || DeviceOperationLease::owner()) {
+        m_adbMissStreak = 0;
+        return false;
+    }
+    // 明确报告 offline/unauthorized 时立即展示，只有目标完全缺席才防抖。
+    for (const DeviceEntry &entry : entries) {
+        if (entry.serial == m_deviceSerial) {
+            m_adbMissStreak = 0;
+            return false;
+        }
+    }
+    if (++m_adbMissStreak < kAdbDisconnectConfirmations) return true;
+    m_adbMissStreak = 0;
+    return false;
+}
+
 void DeviceManager::onAdbCheckFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    // 如果已暂停监控，直接返回，避免与 fastboot 操作冲突
-    if (m_isPaused) {
+    const QString output = QString::fromLocal8Bit(m_adbCheckProcess->readAllStandardOutput());
+    const QString diagnostics = QString::fromLocal8Bit(m_adbCheckProcess->readAllStandardError());
+    const bool validListing = output.split(lineSplitter(), Qt::SkipEmptyParts)
+        .contains(QStringLiteral("List of devices attached"));
+    completeAdbProbe(exitStatus == QProcess::NormalExit && exitCode == 0 && validListing,
+                     output, diagnostics);
+}
+
+void DeviceManager::completeAdbProbe(bool success, const QString &output, const QString &diagnostics)
+{
+    if (m_isPaused || !isCurrentProbe(m_adbCheckProcess)) {
         m_isChecking = false;
         return;
     }
-    if (!isCurrentProbe(m_adbCheckProcess)) {
-        m_isChecking = false;
-        return;
-    }
-
-    QVector<DeviceEntry> adbEntries;
-    if (exitStatus == QProcess::NormalExit && exitCode == 0) {
-        const QString adbOutput = QString::fromLocal8Bit(m_adbCheckProcess->readAllStandardOutput());
-        adbEntries = parseAdbEntries(adbOutput);
-    }
-    const QStringList adbSerials = operableSerials(adbEntries);
-    const bool adbConnected = !adbSerials.isEmpty();
-    // 目标设备可能在重启期间短暂离开 ADB，而其他手机仍在线。此时额外查一次
-    // Fastboot，避免目标已进入 bootloader 却被“另一台 ADB 设备”挡住。
-    const bool targetMissing = adbConnected && !m_deviceSerial.isEmpty()
-        && !adbSerials.contains(m_deviceSerial);
-    const bool probeFastboot = !m_adbOnly && (!adbConnected || targetMissing);
-
-    if (probeFastboot) {
-        if (externalFastbootRunning()) {
-            m_probeWatchdog->stop();
-            m_pendingAdbEntries.clear();
-            m_isChecking = false;
+    const quint64 generation = m_probeGeneration;
+    setDetectionWarning(adbDetectionWarning(output + QLatin1Char('\n') + diagnostics, success));
+    if (m_isPaused || generation != m_probeGeneration) return;
+    if (!success) m_adbMissStreak = 0;
+    const QVector<DeviceEntry> entries = success ? parseAdbEntries(output) : QVector<DeviceEntry>();
+    const QStringList serials = operableSerials(entries);
+    const bool targetMissing = !m_deviceSerial.isEmpty() && !serials.contains(m_deviceSerial);
+    if (!m_adbOnly && (!success || serials.isEmpty() || targetMissing)) {
+        if (!externalFastbootRunning()) {
+            m_pendingAdbEntries = entries;
+            m_pendingAdbValid = success;
+            startProbe(m_fastbootCheckProcess, ResourceExtractor::getFastbootPath(),
+                       &DeviceManager::onFastbootCheckFinished, &DeviceManager::onFastbootCheckError);
             return;
         }
-        m_pendingAdbEntries = adbEntries;
-        startProbe(m_fastbootCheckProcess, ResourceExtractor::getFastbootPath(),
-                   &DeviceManager::onFastbootCheckFinished, &DeviceManager::onFastbootCheckError);
-        return;
-    }
-
-    // 有目标 ADB 连接或处于 ADB-only 模式：本轮探测结束，停掉看门狗。
-    m_probeWatchdog->stop();
-    m_pendingAdbEntries.clear();
-    // An ADB-only subscriber cannot establish that the cached Fastboot device
-    // disconnected. Keep the snapshot until full monitoring verifies its mode.
-    if (m_adbOnly && !adbConnected && m_currentMode == Fastboot) {
+        m_probeWatchdog->stop();
         m_isChecking = false;
         return;
     }
-    setDetectedEntries(adbConnected ? ADB : None, adbEntries);
-    if (m_currentMode == ADB) updatePolledDeviceInfo();
+    m_probeWatchdog->stop();
+    m_pendingAdbEntries.clear();
+    m_pendingAdbValid = false;
+    if (success && !(m_adbOnly && serials.isEmpty() && m_currentMode == Fastboot)
+        && !holdMissingAdbTarget(entries)) {
+        setDetectedEntries(serials.isEmpty() ? None : ADB, entries);
+        if (m_currentMode == ADB) updatePolledDeviceInfo();
+    }
     m_isChecking = false;
 }
 
 void DeviceManager::onAdbCheckError(QProcess::ProcessError error)
 {
-    if (error != QProcess::FailedToStart) {
-        return;
-    }
-    if (!isCurrentProbe(m_adbCheckProcess)) {
-        m_isChecking = false;
-        return;
-    }
-
-    if (m_isPaused) {
-        m_isChecking = false;
-        return;
-    }
-
-    // ADB 启动失败时不能依赖 finished 信号恢复状态；全模式仍继续探测 Fastboot。
-    if (!m_adbOnly) {
-        if (externalFastbootRunning()) {
-            m_probeWatchdog->stop();
-            m_pendingAdbEntries.clear();
-            m_isChecking = false;
-            return;
-        }
-        m_pendingAdbEntries.clear();
-        startProbe(m_fastbootCheckProcess, ResourceExtractor::getFastbootPath(),
-                   &DeviceManager::onFastbootCheckFinished, &DeviceManager::onFastbootCheckError);
-        return;
-    }
-
-    m_probeWatchdog->stop();
-    m_pendingAdbEntries.clear();
-    if (m_currentMode == Fastboot) {
-        m_isChecking = false;
-        return;
-    }
-    setDetectedEntries(None, {});
-    m_isChecking = false;
+    if (error == QProcess::FailedToStart)
+        completeAdbProbe(false, QString(), m_adbCheckProcess->errorString());
 }
 void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
@@ -817,6 +860,7 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
         m_probeWatchdog->stop();
         m_pendingAdbEntries.clear();
         m_fastbootMissStreak = 0;
+        m_adbMissStreak = 0;
         m_isChecking = false;
         return;
     }
@@ -829,11 +873,23 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
     const bool targetInFastboot = !m_deviceSerial.isEmpty()
         && fastbootSerials.contains(m_deviceSerial);
     const QVector<DeviceEntry> pendingAdb = m_pendingAdbEntries;
+    const bool adbValid = m_pendingAdbValid;
     const QStringList pendingSerials = operableSerials(pendingAdb);
     m_pendingAdbEntries.clear();
 
     // fastboot 探测是本轮检测的最后一步，结束后停掉看门狗。
     m_probeWatchdog->stop();
+    // ADB 探测失败时，空的 Fastboot 列表也不能证明缓存设备已断开。
+    if (!adbValid && !targetInFastboot
+        && (m_currentMode != None || fastbootSerials.isEmpty())) {
+        m_fastbootMissStreak = 0;
+        m_isChecking = false;
+        return;
+    }
+    if (!targetInFastboot && adbValid && holdMissingAdbTarget(pendingAdb)) {
+        m_isChecking = false;
+        return;
+    }
     // USB 枚举或并发 getvar 可能让单轮 devices 返回空。Fastboot 目标短暂缺席时
     // 保持原状态，连续确认后才切换，避免界面在连接/未连接之间闪烁。
     const bool targetMissingFromFastboot = m_currentMode == Fastboot
@@ -850,6 +906,7 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
         }
     }
     m_fastbootMissStreak = 0;
+    m_adbMissStreak = 0;
     if (targetInFastboot || (!fastbootSerials.isEmpty() && pendingSerials.isEmpty())) {
         setDetectedEntries(Fastboot, fastbootEntries);
     } else if (!pendingAdb.isEmpty()) {
@@ -885,6 +942,7 @@ void DeviceManager::onFastbootCheckError(QProcess::ProcessError error)
     m_pendingAdbEntries.clear();
     // Failure to start the host tool provides no evidence of a disconnect.
     m_fastbootMissStreak = 0;
+    m_adbMissStreak = 0;
     m_isChecking = false;
 }
 
@@ -956,6 +1014,7 @@ void DeviceManager::setDetectedEntries(DeviceMode mode, const QVector<DeviceEntr
         }
     }
     if (dataChanged) {
+        m_adbMissStreak = 0;
         ++m_probeGeneration;
         m_infoRefreshTimer.invalidate();
         cancelInfoQuery();
@@ -1164,7 +1223,6 @@ bool DeviceManager::cancelInfoQuery()
 {
     ++m_infoGeneration;
     m_infoQueryActive = false;
-    m_pendingExtendedProps.clear();
     m_infoTimer->stop();
     m_infoWatchdog->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
@@ -1215,6 +1273,10 @@ void DeviceManager::publishUnknownDetailsFallback()
 void DeviceManager::onInfoWatchdog()
 {
     if (!m_infoQueryActive) return;
+    if (m_infoMode == ADB) {
+        finishInfoStep(false, QString());
+        return;
+    }
     if (m_infoMode == Fastboot) {
         markFastbootInfoFault(m_infoSerial, QStringLiteral("information-watchdog-timeout"));
         finishFastbootTrace(m_infoProcess, QString::fromLocal8Bit(
@@ -1242,7 +1304,7 @@ bool DeviceManager::isCurrentProbe(QProcess *process) const
 void DeviceManager::updatePolledDeviceInfo()
 {
     // Connectivity still polls every second. Reuse a completed information
-    // snapshot so an idle connected device does not spawn seven extra commands
+    // snapshot so an idle connected device does not repeat property queries
     // on each tick. Empty details retry sooner so a transient failure does not
     // leave the card on “获取中…” for a full refresh interval.
     const int interval = m_deviceDetails.isEmpty() ? kInfoEmptyRetryMs
@@ -1285,7 +1347,6 @@ void DeviceManager::updateDeviceInfo()
     m_infoMode = m_currentMode;
     m_infoSerial = m_deviceSerial;
     m_pendingDevice = m_pendingSlot = m_pendingUnlock = QStringLiteral("未知");
-    m_pendingKernelVersion = m_pendingSelinuxStatus = m_pendingBuildDate = QStringLiteral("未知");
     m_infoWatchdog->start(environmentTimeout("ORANGE_DEVICE_INFO_TIMEOUT_MS",
         m_currentMode == Fastboot ? kInfoWatchdogFastbootMs : kInfoWatchdogAdbMs));
     startInfoStep(0);
@@ -1341,8 +1402,7 @@ void DeviceManager::startInfoStep(int step)
         const bool success = status == QProcess::NormalExit && code == 0;
         const QString output = QString::fromLocal8Bit(m_infoMode == ADB ?
             process->readAllStandardOutput() : process->readAllStandardError() + process->readAllStandardOutput());
-        if (step < 3) finishInfoStep(success, output);
-        else finishExtendedInfoQuery(success, output);
+        finishInfoStep(success, output);
     });
     connect(process, &QProcess::errorOccurred, this,
             [this, process, generation, step](QProcess::ProcessError error) {
@@ -1352,27 +1412,19 @@ void DeviceManager::startInfoStep(int step)
                 publishDetailsFallback();
                 return;
             }
-            if (step < 3) finishInfoStep(false, QString());
-            else finishExtendedInfoQuery(false, QString());
+            finishInfoStep(false, QString());
         }
     });
     disconnect(m_infoTimer, nullptr, this, nullptr);
     connect(m_infoTimer, &QTimer::timeout, this, [this, process, generation, step]() {
         if (!isCurrentInfoQuery(generation, process, step)) return;
-        if (step < 3) finishInfoStep(false, QString());
-        else finishExtendedInfoQuery(false, QString());
+        finishInfoStep(false, QString());
     });
     QStringList arguments;
     if (!m_infoSerial.isEmpty()) arguments << "-s" << m_infoSerial;
-    const QStringList adbProperties = {"ro.product.device", "ro.boot.slot_suffix", "ro.boot.verifiedbootstate"};
     const QStringList fastbootVariables = {"product", "current-slot", "unlocked"};
     if (m_infoMode == ADB) {
-        arguments << "shell";
-        if (step < 3) arguments << "getprop" << adbProperties.at(step);
-        else if (step == 3) arguments << "getprop";
-        else if (step == 4) arguments << "uname" << "-r";
-        else if (step == 5) arguments << "getenforce";
-        else arguments << "cat" << "/proc/version";
+        arguments << "shell" << adbInfoScript();
     } else {
         arguments << "getvar" << fastbootVariables.at(step);
     }
@@ -1418,12 +1470,14 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
         publishDetailsFallback();
         return;
     }
+    if (m_infoMode == ADB) {
+        // 超时后也先等进程退出，再收尽管道中的完整段落，避免丢失已完成的数据。
+        finishAdbInfoQuery(output + QString::fromLocal8Bit(m_infoProcess->readAllStandardOutput()));
+        return;
+    }
     QString value;
     bool found = success;
-    if (success && m_infoMode == ADB) {
-        value = output.trimmed();
-        if (value.contains('\n') || value.contains('\r')) found = false;
-    } else if (success) {
+    if (success) {
         const QStringList keys = {"product", "current-slot", "unlocked"};
         const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + keys.at(m_infoStep) + ":\\s*(.*)$");
         found = false;
@@ -1437,12 +1491,10 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
         else if (m_infoStep == 1) {
             if (value == "a" || value == "_a") m_pendingSlot = "a";
             else if (value == "b" || value == "_b") m_pendingSlot = "b";
-            // Only a successful empty ADB property means no reported slot.
-            else if (m_infoMode == ADB && value.isEmpty()) m_pendingSlot = "无";
         } else if (m_infoStep == 2) {
-            if ((m_infoMode == ADB && value == "orange") || (m_infoMode == Fastboot && value == "yes"))
+            if (value == "yes")
                 m_pendingUnlock = "已解锁";
-            else if ((m_infoMode == ADB && value == "green") || (m_infoMode == Fastboot && value == "no"))
+            else if (value == "no")
                 m_pendingUnlock = "未解锁";
         }
     }
@@ -1468,10 +1520,6 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
         emit deviceDetailsUpdated(details);
         if (!m_infoQueryActive || generation != m_infoGeneration) return;
     }
-    if (m_infoMode == ADB) {
-        startInfoStep(3);
-        return;
-    }
     m_infoWatchdog->stop();
     m_infoRefreshTimer.start();
     m_infoQueryActive = false;
@@ -1484,64 +1532,63 @@ void DeviceManager::markFastbootInfoFault(const QString &serial, const QString &
     FastbootDiagnostics::recordEvent(QStringLiteral("device-monitor-first-fault"), serial, reason);
 }
 
-void DeviceManager::finishExtendedInfoQuery(bool success, const QString &output)
+void DeviceManager::finishAdbInfoQuery(const QString &output)
 {
-    m_infoTimer->stop();
-    disconnect(m_infoTimer, nullptr, this, nullptr);
-    // Retire the old command before advancing, including on timeout. Each next
-    // step owns a fresh process, so late output cannot become another field.
-    disconnect(m_infoProcess, nullptr, this, nullptr);
-    if (m_infoProcess->state() != QProcess::NotRunning) {
-        const quint64 generation = m_infoGeneration;
-        m_infoProcess->kill();
-        AsyncProcess::waitForStopped({m_infoProcess}, this, 1000,
-            [this, generation, success, output](bool ready) {
-                if (generation != m_infoGeneration || m_isPaused) return;
-                if (ready) finishExtendedInfoQuery(success, output);
-                else publishDetailsFallback();
-            });
-        return;
+    const auto sections = adbInfoSections(output);
+    QHash<QString, QString> props;
+    static const QRegularExpression propertyLine(QStringLiteral("^\\[([^\\]]+)\\]: \\[(.*)\\]$"));
+    for (const QString &line : sections.value(QStringLiteral("PROPS")).split(QLatin1Char('\n'))) {
+        const auto match = propertyLine.match(line);
+        if (match.hasMatch()) props.insert(match.captured(1), match.captured(2).trimmed());
     }
-    const int step = m_infoStep;
-    if (step == 3 && success) {
-        m_pendingExtendedProps = output;
-        const QString props = output;
-        auto property = [&props](const QStringList &keys, const QString &fallback = QStringLiteral("未知")) {
-            for (const QString &key : keys) {
-                const QRegularExpression re(QStringLiteral("\\[%1\\]\\s*:\\s*\\[(.*?)\\]").arg(QRegularExpression::escape(key)));
-                const auto match = re.match(props);
-                if (match.hasMatch() && !match.captured(1).trimmed().isEmpty()) return match.captured(1).trimmed();
-            }
-            return fallback;
-        };
-        m_pendingKernelVersion = QStringLiteral("未知");
-        m_pendingSelinuxStatus = property({"ro.boot.selinux", "ro.build.version.selinux"});
-        m_pendingBuildDate = property({"ro.build.date", "ro.product.build.date", "ro.system.build.date"});
-    } else if (step == 4) {
-        const QString value = success ? output.trimmed() : QString();
-        if (!value.isEmpty()) m_pendingKernelVersion = value;
-    } else if (step == 5) {
-        const QString value = success ? output.trimmed() : QString();
-        if (!value.isEmpty()) m_pendingSelinuxStatus = value;
-    } else if (step == 6 && success && !output.trimmed().isEmpty()) {
-        const QString value = success ? output.trimmed() : QString();
-        const QRegularExpression full(QStringLiteral("#\\d+[^\\n]*\\d{2}:\\d{2}:\\d{2}[^\\n]*\\d{4}"));
-        const auto match = full.match(value);
-        m_pendingBuildDate = match.hasMatch() ? match.captured(0).trimmed() : value;
-    }
-    if (step < 6) {
-        startInfoStep(step + 1);
-        return;
-    }
-    const QString props = m_pendingExtendedProps;
     auto property = [&props](const QStringList &keys, const QString &fallback = QStringLiteral("未知")) {
         for (const QString &key : keys) {
-            const QRegularExpression re(QStringLiteral("\\[%1\\]\\s*:\\s*\\[(.*?)\\]").arg(QRegularExpression::escape(key)));
-            const auto match = re.match(props);
-            if (match.hasMatch() && !match.captured(1).trimmed().isEmpty()) return match.captured(1).trimmed();
+            const QString value = props.value(key);
+            if (!value.isEmpty()) return value;
         }
         return fallback;
     };
+    m_pendingDevice = property({"ro.product.device"});
+    if (sections.contains(QStringLiteral("PROPS")) && !props.isEmpty()
+        && (props.contains(QStringLiteral("ro.boot.slot_suffix"))
+            || !sections.value(QStringLiteral("PROPS")).contains(QStringLiteral("[ro.boot.slot_suffix]:")))) {
+        const QString slot = props.value(QStringLiteral("ro.boot.slot_suffix"));
+        if (slot == "a" || slot == "_a") m_pendingSlot = "a";
+        else if (slot == "b" || slot == "_b") m_pendingSlot = "b";
+        else if (slot.isEmpty()) m_pendingSlot = QStringLiteral("无");
+    }
+    const QString verified = props.value(QStringLiteral("ro.boot.verifiedbootstate"));
+    if (verified == "orange") m_pendingUnlock = QStringLiteral("已解锁");
+    else if (verified == "green") m_pendingUnlock = QStringLiteral("未解锁");
+    const quint64 generation = m_infoGeneration;
+    const QString info = QStringLiteral("代号:%1\n分区:%2\n解锁:%3")
+        .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
+    const QString basic = QStringLiteral("设备代号：%1\n活动分区：%2\n解锁状态：%3")
+        .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
+    if (info != m_deviceInfo) {
+        m_deviceInfo = info;
+        emit deviceInfoUpdated(info);
+        if (!isCurrentInfoQuery(generation, m_infoProcess, m_infoStep)) return;
+    }
+    if (basic != m_deviceDetails) {
+        m_deviceDetails = basic;
+        emit deviceDetailsUpdated(basic);
+        if (!isCurrentInfoQuery(generation, m_infoProcess, m_infoStep)) return;
+    }
+    auto singleValue = [&sections](const QString &key, const QString &fallback) {
+        const QString value = sections.value(key);
+        return value.isEmpty() || value.contains(QLatin1Char('\n')) ? fallback : value;
+    };
+    const QString kernelVersion = singleValue(QStringLiteral("KERNEL"), QStringLiteral("未知"));
+    const QString selinuxStatus = singleValue(QStringLiteral("SELINUX"),
+        property({"ro.boot.selinux", "ro.build.version.selinux"}));
+    QString buildDate = property({"ro.build.date", "ro.product.build.date", "ro.system.build.date"});
+    const QString version = sections.value(QStringLiteral("VERSION"));
+    if (!version.isEmpty()) {
+        static const QRegularExpression full(QStringLiteral("#\\d+[^\\n]*\\d{2}:\\d{2}:\\d{2}[^\\n]*\\d{4}"));
+        const auto match = full.match(version);
+        buildDate = match.hasMatch() ? match.captured(0).trimmed() : version;
+    }
     const QString unlock = m_pendingUnlock == QStringLiteral("未知") ? property({"ro.boot.verifiedbootstate"}) : m_pendingUnlock;
     const QString manufacturer = property({"ro.product.manufacturer", "ro.product.brand", "ro.product.vendor.brand"}, QString());
     const QString model = property({"ro.product.marketname", "ro.config.marketing_name", "ro.product.model"});
@@ -1565,13 +1612,13 @@ void DeviceManager::finishExtendedInfoQuery(bool success, const QString &output)
         .arg(property({"ro.build.version.release", "ro.product.build.version.release"}))
         .arg(unlock == QStringLiteral("orange") ? QStringLiteral("已解锁") : unlock == QStringLiteral("green") ? QStringLiteral("未解锁") : unlock)
         .arg(versionInfo)
-        .arg(m_pendingBuildDate)
-        .arg(m_pendingKernelVersion)
+        .arg(buildDate)
+        .arg(kernelVersion)
         .arg(m_pendingSlot)
         .arg(property({"ro.product.board", "ro.board.platform", "ro.hardware", "ro.product.cpu.abi"}))
-        .arg(m_pendingSelinuxStatus == QStringLiteral("Enforcing") ? QStringLiteral("严格模式") :
-             m_pendingSelinuxStatus == QStringLiteral("Permissive") ? QStringLiteral("宽容模式") :
-             m_pendingSelinuxStatus == QStringLiteral("Disabled") ? QStringLiteral("已禁用") : m_pendingSelinuxStatus);
+        .arg(selinuxStatus == QStringLiteral("Enforcing") ? QStringLiteral("严格模式") :
+             selinuxStatus == QStringLiteral("Permissive") ? QStringLiteral("宽容模式") :
+             selinuxStatus == QStringLiteral("Disabled") ? QStringLiteral("已禁用") : selinuxStatus);
     // Finish the batch before notifying observers; a slot may start a new one.
     m_infoWatchdog->stop();
     m_infoRefreshTimer.start();

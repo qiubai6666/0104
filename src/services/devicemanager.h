@@ -57,6 +57,7 @@ public:
     QVector<DeviceEntry> deviceEntries() const { return m_deviceEntries; }
     // 目标设备的用户可见名称；优先取扩展信息，其次取 ADB 列表型号。
     QString deviceDisplayName() const { return m_deviceDisplayName; }
+    QString detectionWarning() const { return m_detectionWarning; }
     QString uniqueDeviceSerial(QString *error = nullptr) const;
     bool hasUniqueOperableDevice() const { return !uniqueDeviceSerial().isEmpty(); }
     // 多设备场景下选择目标；仅接受当前列表中可操作的序列号。
@@ -123,6 +124,7 @@ signals:
     void deviceSelectionChanged(const QString &serial);
     // 用户手动暂停/恢复检测状态变化。
     void manualPauseChanged(bool paused);
+    void detectionWarningChanged(const QString &warning);
 
 private slots:
     void checkDeviceStatus();
@@ -161,7 +163,10 @@ private:
     void updatePolledDeviceInfo();
     void startInfoStep(int step);
     void finishInfoStep(bool success, const QString &output);
-    void finishExtendedInfoQuery(bool success, const QString &output);
+    void finishAdbInfoQuery(const QString &output);
+    void completeAdbProbe(bool success, const QString &output, const QString &diagnostics);
+    bool holdMissingAdbTarget(const QVector<DeviceEntry> &entries);
+    void setDetectionWarning(const QString &warning);
     bool isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const;
     // 探测结果是否属于当前轮次；暂停/模式切换后丢弃旧结果。
     bool isCurrentProbe(QProcess *process) const;
@@ -205,6 +210,8 @@ private:
     bool m_externalToolPaused = false;
     // Fastboot 目标短暂缺席的连续轮次；达到确认次数前保持原状态，避免界面闪烁。
     int m_fastbootMissStreak = 0;
+    int m_adbMissStreak = 0;
+    QString m_detectionWarning;
     QString m_deviceInfo;
     QString m_deviceDetails;
     QString m_extendedDeviceDetails;
@@ -214,6 +221,7 @@ private:
     QVector<DeviceEntry> m_deviceEntries;
     // ADB 目标暂时缺席时先查 Fastboot，再决定回退到其余 ADB 设备。
     QVector<DeviceEntry> m_pendingAdbEntries;
+    bool m_pendingAdbValid = false;
     QTimer *m_infoTimer;
     QElapsedTimer m_infoRefreshTimer;
     quint64 m_infoGeneration = 0;
@@ -226,10 +234,6 @@ private:
     QString m_pendingDevice;
     QString m_pendingSlot;
     QString m_pendingUnlock;
-    QString m_pendingKernelVersion;
-    QString m_pendingSelinuxStatus;
-    QString m_pendingBuildDate;
-    QString m_pendingExtendedProps;
 };
 
 #endif // DEVICEMANAGER_H

@@ -1247,6 +1247,8 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
             this, [this](bool) {
         updateUIForMode(DeviceManager::instance()->currentMode());
     });
+    connect(manager, &DeviceManager::detectionWarningChanged,
+            this, [this](const QString &) { updateFooter(); });
 
     updateUIForMode(manager->currentMode());
 
@@ -2700,6 +2702,8 @@ void DeviceCheckWindow::updateBottomSlot()
 
 void DeviceCheckWindow::updateFooter()
 {
+    const QString warning = DeviceManager::instance()->detectionWarning();
+    footLabel->setToolTip(warning);
     const auto mode = DeviceManager::instance()->currentMode();
     const bool connected = mode != DeviceManager::None;
     const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
@@ -2718,6 +2722,10 @@ void DeviceCheckWindow::updateFooter()
         dot->setPulse(true);
     } else if (manualPaused) {
         footLabel->setText(QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
+        dot->setColor(kAmber);
+        dot->setPulse(false);
+    } else if (!warning.isEmpty()) {
+        footLabel->setText(warning);
         dot->setColor(kAmber);
         dot->setPulse(false);
     } else if (consoleActive) {
