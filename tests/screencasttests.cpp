@@ -118,6 +118,9 @@ private slots:
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::tempPath() + "/settings");
         DeviceOperationLease::setIdleCheck([] { return !ProcessManager::hasActiveDeviceProcesses(); });
+        DeviceOperationLease::setReadyCheck([](QObject *context, DeviceOperationLease::ReadyCallback done) {
+            DeviceManager::instance()->whenChannelsReady(context, std::move(done));
+        });
         connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, this, [](bool held) {
             if (held) DeviceManager::instance()->pauseMonitoring();
             else DeviceManager::instance()->resumeMonitoring();
@@ -899,7 +902,13 @@ private slots:
         QObject operation;
         QVERIFY(DeviceOperationLease::acquire(
             &operation, nullptr, DeviceOperationLease::OperationKind::Fastboot));
-        QVERIFY(!oldProcess || oldProcess->state() == QProcess::NotRunning);
+        bool ready = false;
+        DeviceOperationLease::whenReady(this, [&](bool ok) {
+            QVERIFY(ok);
+            QVERIFY(!oldProcess || oldProcess->state() == QProcess::NotRunning);
+            ready = true;
+        });
+        QTRY_VERIFY(ready);
         QVERIFY(!controller.m_process);
         QCOMPARE(controller.state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller.m_autoCastEnabled);
@@ -1373,7 +1382,7 @@ private slots:
         unrelated.start(fixturePath + "/scrcpy.exe", {"--serial", "OTHER"});
         QVERIFY(unrelated.waitForStarted());
         menu.reset();
-        QVERIFY(owned.isNull());
+        QTRY_VERIFY(owned.isNull());
         QCOMPARE(unrelated.state(), QProcess::Running);
         unrelated.kill(); QVERIFY(unrelated.waitForFinished());
     }

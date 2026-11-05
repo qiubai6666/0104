@@ -1,5 +1,6 @@
 #include "deviceoperationlease.h"
 #include "processmanager.h"
+#include "asyncprocess.h"
 #include "deviceinfowindow.h"
 #include "resourceextractor.h"
 #include "uihelper.h"
@@ -224,13 +225,12 @@ DeviceInfoWindow::~DeviceInfoWindow()
     disconnect(DeviceOperationLease::instance(), nullptr, this, nullptr);
     disconnect(scrcpyProcess, nullptr, this, nullptr);
     // 终止scrcpy进程
-    if (scrcpyProcess && scrcpyProcess->state() == QProcess::Running) {
-        scrcpyProcess->kill();
-        scrcpyProcess->waitForFinished(100);
+    if (scrcpyProcess && scrcpyProcess->state() != QProcess::NotRunning) {
+        AsyncProcess::dispose(scrcpyProcess);
     }
     if (transferProcess) {
-        transferProcess->kill();
-        transferProcess->deleteLater();
+        disconnect(transferProcess, nullptr, this, nullptr);
+        AsyncProcess::dispose(transferProcess);
     }
     
     // 释放 ADB-only 监控引用
@@ -377,11 +377,7 @@ void DeviceInfoWindow::cancelDeviceQuery()
     if (old) {
         // Invalidate and disconnect BEFORE kill: finished can run synchronously.
         disconnect(old, nullptr, this, nullptr);
-        if (old->state() != QProcess::NotRunning) {
-            old->kill();
-            old->waitForFinished(1000);
-        }
-        old->deleteLater();
+        AsyncProcess::dispose(old);
     }
 }
 
@@ -463,8 +459,15 @@ void DeviceInfoWindow::finishDeviceQueryStep(bool success, const QString &output
     queryTimer->stop();
     disconnect(queryProcess, nullptr, this, nullptr);
     if (queryProcess->state() != QProcess::NotRunning) {
-        queryProcess->kill();
-        queryProcess->waitForFinished(1000);
+        const quint64 generation = queryGeneration;
+        QProcess *process = queryProcess;
+        process->kill();
+        AsyncProcess::waitForStopped({process}, this, -1,
+            [this, generation, process, success, output](bool) {
+                if (generation == queryGeneration && queryProcess == process)
+                    finishDeviceQueryStep(success, output);
+            });
+        return;
     }
     const QString value = output.trimmed();
     const QString validated = success && !value.isEmpty() && !value.contains('\n') && !value.contains('\r')
@@ -643,11 +646,8 @@ void DeviceInfoWindow::transferFiles(const QStringList &filePaths)
     
     // 创建传输进程
     if (transferProcess) {
-        if (transferProcess->state() == QProcess::Running) {
-            transferProcess->kill();
-            transferProcess->waitForFinished(100);
-        }
-        transferProcess->deleteLater();
+        disconnect(transferProcess, nullptr, this, nullptr);
+        AsyncProcess::dispose(transferProcess);
     }
     transferProcess = ProcessManager::createProcess(this);
     connect(transferProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if(e==QProcess::FailedToStart) DeviceOperationLease::release(this); });

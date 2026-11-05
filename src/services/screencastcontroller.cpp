@@ -2,6 +2,7 @@
 #include "devicemanager.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
+#include "asyncprocess.h"
 #include "resourceextractor.h"
 #include <QDir>
 
@@ -71,8 +72,7 @@ ScreenCastController::~ScreenCastController()
     if (!m_process) return;
     disconnect(m_process, nullptr, this, nullptr);
     if (m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-        m_process->waitForFinished(1000);
+        AsyncProcess::dispose(m_process);
     }
 }
 
@@ -331,21 +331,16 @@ bool ScreenCastController::suspendForDeviceOperation(int timeoutMs)
     }
 
     QProcess *process = m_process;
+    process->setProperty("orangeDeviceReleasePending", true);
     m_stopStatus = QStringLiteral("设备操作中，投屏已暂停；完成后自动恢复");
     setState(Stopping, m_stopStatus);
     if (process->state() != QProcess::NotRunning) process->kill();
-    bool exited = process->state() == QProcess::NotRunning;
-    if (!exited) exited = process->waitForFinished(timeoutMs);
-    if (!exited) {
-        qWarning() << "投屏进程未在期限内退出，继续设备操作";
-    }
-    // waitForFinished 可能同步派发 finished() 并进入 finish()；只有仍然指向
-    // 该进程时才需要手动收尾，避免双重 deleteLater/重试。
-    if (m_process == process) {
+    // finished() owns cleanup. Keep the session in Stopping until actual exit.
+    if (process->state() == QProcess::NotRunning && m_process == process)
         finish(process, m_stopStatus);
-    }
+    Q_UNUSED(timeoutMs);
     if (m_autoCastEnabled) m_retryTimer.start();
-    return exited;
+    return process->state() == QProcess::NotRunning;
 }
 
 void ScreenCastController::checkDevice()

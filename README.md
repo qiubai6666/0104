@@ -80,7 +80,7 @@
 | `src/services/externallauncher.cpp/.h` | 读取 PE 子系统并按 Windows Shell 启动外部程序；把常见 Win32 错误转换为中文提示 | `executableKind()`、`launch()`；不接管进程生命周期 |
 | `src/ui/uihelper.cpp/.h` | 统一菜单按钮样式、创建按钮、显示居中消息框 | `createMenuButtons()` 只管界面，各窗口自行连接业务信号 |
 | `src/services/devicemanager.cpp/.h` | 共享设备监控、设备模式和信息缓存 | 单例；全模式/仅 ADB 的引用计数；轮询和暂停/恢复 |
-| `src/services/processmanager.cpp/.h` | 持有本程序创建的 QProcess，退出时仅停止受管实例 | `createProcess()`、`startProcess()`、`stopAllProcesses()` |
+| `src/services/processmanager.cpp/.h` | 持有本程序创建的 QProcess，异步启动和停止受管实例 | `createProcess()`、`startProcessAsync()`、`stopAllProcessesAsync()` |
 | `src/services/resourceextractor.cpp/.h` | 从 Qt 嵌入资源提取工具，提供统一的工具和图片路径 | `extractResources()`、`getResourcePath()`、`getAdbPath()` |
 | `src/services/integritychecker.cpp/.h` | 检查调试器和关键资源的存在性、可读性及非空性 | `verifyIntegrity()`；哈希函数存在，但启动时没有做可信哈希比对 |
 
@@ -105,24 +105,27 @@ QApplication
       已有实例或无法取得锁：退出，避免重建/清理另一实例的资源
   → IntegrityChecker::verifyIntegrity()
       检测到调试器，或关键嵌入资源缺失/为空：报错退出
-  → ResourceExtractor::extractResources()
+  → PasswordDialog
+      取消 / 验证未通过：退出，不释放工具资源
+      验证通过：显示工具准备提示
+  → 在工作线程执行 ResourceExtractor::extractResources()
       尽力删除并重建用户数据目录中的 qiubai 文件夹；内容一致且被占用的文件直接复用
       仍有资源无法写入：列出文件名并退出（内容不同且被占用时需要先结束占用进程）
-  → 注册 aboutToQuit 受管进程清理
-  → PasswordDialog
-      取消 / 验证未通过：退出
-      验证通过：显示 MenuWidget
+  → 注册退出事件拦截，异步清理受管进程
+  → 准备成功后显示 MenuWidget 悬浮球
   → QApplication 事件循环
 
 点击主菜单“退出”
   → 停止设备轮询
-  → 仅停止当前程序持有的 QProcess 实例
-  → 等待 500 ms
+  → 异步停止当前程序持有的 QProcess 实例，确认它们已经退出
+  → 定时延迟 500 ms（界面事件循环继续运行）
   → 尝试删除运行时 qiubai 目录
   → QApplication::quit()
 ```
 
-**进程清理也接入 `aboutToQuit`**，覆盖正常退出方式；运行时目录删除仍属于主菜单“退出”按钮的流程。不再读取 `PID.txt`、按名称扫描进程或无条件停止共享 ADB Server。外部工具和 CMD 直接由本程序持有，不自动接管它们派生的进程；其他软件的同名实例不受影响。共享服务仍占用工具文件时，目录删除可能失败，程序不会为了删除目录而强杀共享服务。下次启动时，被该服务占用且内容与内嵌资源一致的文件会直接复用，不再因无法覆盖而拒绝启动；只有内容不同且无法写入的文件才会被列出并阻止启动。
+**正常退出事件会先被拦截，待受管进程异步停止后再继续退出**；设备操作期间仍阻止退出，OpenList 的既有退出例外保持不变。运行时目录删除仍属于主菜单“退出”按钮的流程。不再读取 `PID.txt`、按名称扫描进程或无条件停止共享 ADB Server。外部工具和 CMD 直接由本程序持有，不自动接管它们派生的进程；其他软件的同名实例不受影响。共享服务仍占用工具文件时，目录删除可能失败，程序不会为了删除目录而强杀共享服务。下次启动时，被该服务占用且内容与内嵌资源一致的文件会直接复用，不再因无法覆盖而拒绝启动；只有内容不同且无法写入的文件才会被列出并阻止启动。
+
+工具资源只在密码验证通过后释放，准备期间界面仍能响应。设备查询、Fastboot 通道交接、外部工具启动和受管进程停止使用信号或定时回调串联；旧进程真正退出后才进入下一步，过期回调不会向替换后的设备继续发送命令。资源仍按原策略每次启动重建、点击“退出”时清理，不增加跨启动缓存。
 
 ### 各部分的调用关系
 
@@ -217,7 +220,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | 位置 | 内容与生命周期 |
 | --- | --- |
 | 仓库 `qiubai/` | 编译输入：工具、依赖 DLL、脚本及图片；不要和运行时目录混淆 |
-| `%LOCALAPPDATA%/qiubai` | 每次启动尽力删除并重建；被上一轮 ADB Server 占用且内容一致的文件直接复用。也存放 `download_config.txt` 及各配置项下载物：`config-tools/<编号>/` 保存下载文件，`config-tools/<编号>/app/` 保存解压结果；点击“退出”尝试删除 |
+| `%LOCALAPPDATA%/qiubai` | 每次密码验证通过后在后台尽力删除并重建；被上一轮 ADB Server 占用且内容一致的文件直接复用。也存放 `download_config.txt` 及各配置项下载物：`config-tools/<编号>/` 保存下载文件，`config-tools/<编号>/app/` 保存解压结果；点击“退出”尝试删除 |
 | `%LOCALAPPDATA%/Neil.jpg` | 单独提取的作者图片，与运行时 qiubai 目录同级；退出清理不删除它 |
 | 系统桌面下的 `IMG/` | IMG 拉取和 Payload 提取输出；程序退出时保留 |
 | `OrangeToolsApp/` | 发布包，包含主 exe、Qt DLL、运行库、插件和 `qt.conf` |
@@ -642,7 +645,7 @@ try {
 
 - 密码是源码中的普通字符串，反调试和“资源非空”检查都不能当作完整的安全防护。
 - `verifyExtractedResources()`、哈希辅助函数存在，但 `main()` 当前只调用嵌入资源检查。
-- 主启动流程没有独立的 ADB Server 预启动步骤。大部分命令是异步的，但配置窗口初次等待配置使用嵌套事件循环，部分进程清理使用短暂 `waitForFinished()`，不能称为“所有操作都完全非阻塞”。
+- 主启动流程没有独立的 ADB Server 预启动步骤。资源准备在工作线程完成，界面中的进程启动、通道交接和进程停止不再调用同步等待；ROM 选择对话框加载列表仍使用会处理界面事件的嵌套事件循环，同步兼容接口仅供测试等非界面调用，不能称为“所有操作都完全非阻塞”。
 - 当前命令没有统一用 `-s` 选择设备，建议一次只连接一台设备。
 - 连接判断依赖共享缓存；部分流程只监听 `finished`，外部工具启动失败时的 `errorOccurred` 处理并不完整。
 - 资源提取只有在每个内嵌文件都已存在且内容一致、或写入成功时才返回成功；被占用的工具需要内容一致才能复用，工具版本更新时仍可能要求先结束旧 ADB Server。

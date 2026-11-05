@@ -3,6 +3,8 @@
 #include "version.h"
 #include "resourceextractor.h"
 #include "integritychecker.h"
+#include "startuppreparation.h"
+#include <QThread>
 #include <QTemporaryDir>
 
 #include <QCryptographicHash>
@@ -25,6 +27,7 @@ class ReadabilityTests : public QObject
 private slots:
     void embeddedToolsMatchSourceFiles();
     void isolatedStartupResourceExtraction();
+    void authorizationGatesBackgroundPreparation();
     void applicationNameUsesOrangeTools();
     void menuButtonsKeepOrderAndPresentation();
     void menuButtonsHandleEmptyList();
@@ -88,6 +91,39 @@ void ReadabilityTests::embeddedToolsMatchSourceFiles()
 void ReadabilityTests::applicationNameUsesOrangeTools()
 {
     QCOMPARE(QString::fromUtf8(APP_NAME), QStringLiteral("Orange Tools"));
+}
+
+void ReadabilityTests::authorizationGatesBackgroundPreparation()
+{
+    QTemporaryDir work(QDir::tempPath() + "/authorization-XXXXXX");
+    QVERIFY(work.isValid());
+    const QString marker = work.path() + "/released.txt";
+    bool completed = false;
+    auto prepare = [marker] {
+        QThread::msleep(180);
+        QFile file(marker);
+        StartupPreparation::Result result;
+        result.success = file.open(QIODevice::WriteOnly) && file.write("authorized") == 10;
+        return result;
+    };
+    StartupPreparation::start(false, this, prepare, [&completed](const StartupPreparation::Result &) {
+        completed = true;
+    });
+    QTest::qWait(220);
+    QVERIFY(!completed);
+    QVERIFY(!QFile::exists(marker));
+    int heartbeats = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(10);
+    connect(&heartbeat, &QTimer::timeout, this, [&] { ++heartbeats; });
+    heartbeat.start();
+    StartupPreparation::start(true, this, prepare, [&](const StartupPreparation::Result &result) {
+        completed = result.success;
+    });
+    QVERIFY(!QFile::exists(marker));
+    QTRY_VERIFY(completed);
+    QVERIFY(QFile::exists(marker));
+    QVERIFY2(heartbeats >= 5, "Resource preparation must keep the UI event loop running");
 }
 
 void ReadabilityTests::menuButtonsKeepOrderAndPresentation()

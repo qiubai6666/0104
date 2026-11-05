@@ -1,4 +1,5 @@
 #include "processmanager.h"
+#include "asyncprocess.h"
 #include "payloadwindow.h"
 #include "resourceextractor.h"
 #include "uihelper.h"
@@ -471,8 +472,10 @@ PayloadWindow::~PayloadWindow()
     if (m_localProcess) {
         m_localProcess->disconnect(this);
         if (m_localProcess->state() != QProcess::NotRunning) {
-            m_localProcess->kill();
-            m_localProcess->waitForFinished(500);
+            // Retain the stage until the dumper has stopped writing to it.
+            const auto staging = m_staging;
+            connect(m_localProcess, &QObject::destroyed, qApp, [staging] {});
+            AsyncProcess::dispose(m_localProcess);
         }
     }
     m_staging.clear();

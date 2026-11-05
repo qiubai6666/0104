@@ -1,4 +1,5 @@
 #include "processmanager.h"
+#include "asyncprocess.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -54,6 +55,9 @@ private slots:
     void interactiveConsoleDoesNotBlockDeviceOperations();
     void applicationQuitStopsOwnedProcesses();
     void sharedDescendantIsNotStopped();
+    void asynchronousStartReportsFailureOnce();
+    void asynchronousShutdownSuppressesContinuation();
+    void waitKeepsEventLoopResponsive();
 
 private:
     QString helperPath(const QString &name) const;
@@ -63,6 +67,58 @@ private:
 QString ProcessManagerTests::helperPath(const QString &name) const
 {
     return QDir(QCoreApplication::applicationDirPath()).filePath(name);
+}
+
+void ProcessManagerTests::asynchronousStartReportsFailureOnce()
+{
+    int calls = 0;
+    ProcessManager::startProcessAsync(helperPath("missing-async.exe"), {},
+        QCoreApplication::applicationDirPath(), this,
+        [&](QProcess *process, const QString &error) {
+            ++calls;
+            QVERIFY(!process);
+            QVERIFY(!error.isEmpty());
+        });
+    QTRY_COMPARE(calls, 1);
+    QTest::qWait(40);
+    QCOMPARE(calls, 1);
+}
+
+void ProcessManagerTests::asynchronousShutdownSuppressesContinuation()
+{
+    QObject owner;
+    QPointer<QProcess> process;
+    bool started = false, continued = false, stopped = false;
+    ProcessManager::startProcessAsync(helperPath("adb.exe"), {"--process-helper"},
+        QCoreApplication::applicationDirPath(), this,
+        [&](QProcess *child, const QString &) { process = child; started = child != nullptr; });
+    QTRY_VERIFY(started);
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        &owner, [&] { continued = true; });
+    ProcessManager::stopAllProcessesAsync(this, [&] {
+        QVERIFY(!process || process->state() == QProcess::NotRunning);
+        stopped = true;
+    });
+    QTRY_VERIFY(stopped);
+    QVERIFY(!continued);
+}
+
+void ProcessManagerTests::waitKeepsEventLoopResponsive()
+{
+    bool ready = false, finished = false;
+    int beats = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(10);
+    connect(&heartbeat, &QTimer::timeout, this, [&] { ++beats; });
+    heartbeat.start();
+    QTimer::singleShot(150, this, [&] { ready = true; });
+    AsyncProcess::waitUntil(this, [&] { return ready; }, 1000, [&](bool success) {
+        QVERIFY(success);
+        finished = true;
+    });
+    QVERIFY(!finished);
+    QTRY_VERIFY(finished);
+    QVERIFY(beats >= 5);
 }
 
 bool ProcessManagerTests::waitForReady(QProcess *process)

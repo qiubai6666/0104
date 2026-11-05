@@ -59,34 +59,48 @@ OugaPayloadProcess::OugaPayloadProcess(QObject *parent)
   });
 }
 OugaPayloadProcess::~OugaPayloadProcess() {
-  // Normal users cannot close a busy preparation window. Also safely reap only
-  // this preparation child if the owner is destroyed during application teardown.
+  // Retire the local extraction child and terminal without blocking a closing
+  // window. The detached state owns all pipes until its worker has drained them.
   d->poll.stop();
   disconnect(&d->process, nullptr, this, nullptr);
-  if (d->process.state() != QProcess::NotRunning) {
-    d->process.kill();
-    d->process.waitForFinished();
-  }
 #ifdef Q_OS_WIN
-  if (d->console) {
-    const auto console = d->console;
-    const auto close = d->close;
-    d->console = nullptr;
-    d->closed = QtConcurrent::run([console, close] { close(console); });
+  d->process.setCreateProcessArgumentsModifier({});
+  if (d->process.state() == QProcess::NotRunning && !d->console
+      && !d->closed.isRunning()) {
+    d->release();
+    return;
   }
-  // ClosePseudoConsole may block while emitting its final frame. Drain its pipe
-  // on this thread while the closer runs, rather than deadlocking on shutdown.
-  while (d->closed.isRunning()) {
-    DWORD available = 0, read = 0;
-    char buffer[8192];
-    if (d->output && PeekNamedPipe(d->output, nullptr, 0, nullptr, &available, nullptr)
-        && available)
-      ReadFile(d->output, buffer, qMin<DWORD>(available, sizeof(buffer)), &read, nullptr);
-    else
-      QThread::msleep(1);
-  }
-  d->release();
+#else
+  if (d->process.state() == QProcess::NotRunning) return;
 #endif
+  if (d->process.state() != QProcess::NotRunning) d->process.kill();
+  d->process.moveToThread(nullptr);
+  d->poll.moveToThread(nullptr);
+  const auto retired = std::shared_ptr<State>(d.release());
+  (void)QtConcurrent::run([retired] {
+    retired->process.moveToThread(QThread::currentThread());
+    retired->poll.moveToThread(QThread::currentThread());
+    if (retired->process.state() != QProcess::NotRunning)
+      retired->process.waitForFinished();
+#ifdef Q_OS_WIN
+    if (retired->console) {
+      const auto console = retired->console;
+      const auto close = retired->close;
+      retired->console = nullptr;
+      retired->closed = QtConcurrent::run([console, close] { close(console); });
+    }
+    while (retired->closed.isRunning()) {
+      DWORD available = 0, read = 0;
+      char buffer[8192];
+      if (retired->output && PeekNamedPipe(retired->output, nullptr, 0, nullptr, &available, nullptr)
+          && available)
+        ReadFile(retired->output, buffer, qMin<DWORD>(available, sizeof(buffer)), &read, nullptr);
+      else
+        QThread::msleep(1);
+    }
+    retired->release();
+#endif
+  });
 }
 void OugaPayloadProcess::start(const QString &tool, const QStringList &args,
                                const QString &cwd) {

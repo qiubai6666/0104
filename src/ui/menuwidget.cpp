@@ -1833,10 +1833,10 @@ void MenuWidget::cleanupAndExit()
     screenCastController->stop();
     // 先停止轮询，再仅结束本程序持有的进程；共享 ADB Server 保持运行。
     DeviceManager::instance()->stopMonitoring();
-    ProcessManager::stopAllProcesses();
-
-    // 使用定时器等待进程释放文件
-    QTimer::singleShot(500, this, &MenuWidget::onCleanupProcessFinished);
+    setEnabled(false);
+    ProcessManager::stopAllProcessesAsync(this, [this] {
+        QTimer::singleShot(500, this, &MenuWidget::onCleanupProcessFinished);
+    });
 }
 
 void MenuWidget::onCleanupProcessFinished()

@@ -1,6 +1,8 @@
 QT += core gui widgets network
 
 CONFIG += c++11
+QT += concurrent
+HEADERS += $$PWD/src/app/startuppreparation.h $$PWD/src/services/asyncprocess.h
 
 # 应用名称与输出文件名统一；引号保留名称中的空格。
 TARGET = "Orange Tools"

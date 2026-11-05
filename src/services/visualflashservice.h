@@ -79,6 +79,7 @@ private:
     void skipRemaining();
     void finish(bool success, const QString &summary);
     void failStart(const QString &message);
+    void stopProcessThen(std::function<void()> completed);
     void updateProgress(double fraction);
     void consumeReadback(const QByteArray &data);
     void applyFastbootLine(const QString &line);
@@ -101,6 +102,7 @@ private:
     DeviceManager::DeviceMode m_mode = DeviceManager::None;
     bool m_fastbootMode = false;
     bool m_stopRequested = false;
+    bool m_stoppingProcess = false;
     bool m_retryWithRoot = false;
     bool m_failSeen = false;
     bool m_writeClosed = false;

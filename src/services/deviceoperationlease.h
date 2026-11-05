@@ -23,6 +23,9 @@ public:
   static OperationKind activeKind();
   static bool blocksApplicationExit();
   static void setIdleCheck(std::function<bool()> check);
+  using ReadyCallback = std::function<void(bool)>;
+  static void setReadyCheck(std::function<void(QObject *, ReadyCallback)> check);
+  static void whenReady(QObject *context, ReadyCallback completed);
 signals:
   void changed(bool held);
 
@@ -34,5 +37,6 @@ private:
   OperationKind m_kind = OperationKind::Generic;
   QMetaObject::Connection m_ownerDestroyed;
   std::function<bool()> m_idle;
+  std::function<void(QObject *, ReadyCallback)> m_ready;
 };
 #endif

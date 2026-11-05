@@ -1,6 +1,7 @@
 #include "deviceoperationlease.h"
 #include "processmanager.h"
 #include "devicemanager.h"
+#include "asyncprocess.h"
 #include "resourceextractor.h"
 #include "version.h"
 #include <QDebug>
@@ -70,32 +71,6 @@ int environmentTimeout(const char *name, int fallback)
     bool ok = false;
     const int value = qEnvironmentVariableIntValue(name, &ok);
     return ok && value > 0 ? value : fallback;
-}
-
-// 结束并等待一批进程真正退出；共享截止时间，避免逐个等待叠加。
-bool waitForProcesses(QProcess *const *processes, int count, int timeoutMs)
-{
-    for (int index = 0; index < count; ++index) {
-        QProcess *process = processes[index];
-        if (process && process->state() != QProcess::NotRunning) process->kill();
-    }
-    QElapsedTimer clock;
-    clock.start();
-    bool released = true;
-    for (int index = 0; index < count; ++index) {
-        QProcess *process = processes[index];
-        if (!process || process->state() == QProcess::NotRunning) continue;
-        const int remaining = timeoutMs - int(clock.elapsed());
-        if (remaining > 0) process->waitForFinished(remaining);
-        if (process->state() != QProcess::NotRunning) released = false;
-    }
-    return released;
-}
-
-bool waitForProcess(QProcess *process, int timeoutMs)
-{
-    QProcess *processes[] = {process};
-    return waitForProcesses(processes, 1, timeoutMs);
 }
 
 const QRegularExpression &lineSplitter()
@@ -307,13 +282,15 @@ void DeviceManager::stopMonitoring()
     m_infoRefreshTimer.invalidate();
     m_probeStuck->stop();
     m_infoWatchdog->stop();
-    cancelInfoQuery(500);
+    ++m_drainGeneration;
+    m_drainPending = false;
+    cancelInfoQuery();
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
-    // 窗口/应用收尾时可以接受很短的等待，换取 USB 句柄尽快释放。
-    waitForProcesses(processes, 2, 500);
+    for (QProcess *process : processes)
+        if (process->state() != QProcess::NotRunning) process->kill();
     m_isChecking = false;
     m_fastbootMissStreak = 0;
     m_probeStuckAttempts = 0;
@@ -337,22 +314,35 @@ void DeviceManager::pauseMonitoring()
     for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
         disconnect(process, nullptr, this, nullptr);
     }
-    QElapsedTimer drainClock;
-    drainClock.start();
+    const quint64 generation = ++m_drainGeneration;
+    m_drainPending = true;
+    const QVector<QPointer<QProcess>> processes{m_infoProcess, m_fastbootCheckProcess, m_adbCheckProcess};
+    const bool fastbootInfo = m_infoMode == Fastboot;
     const int drainMs = environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500);
-    for (QProcess *process : {m_infoProcess, m_fastbootCheckProcess, m_adbCheckProcess}) {
-        if (process->state() == QProcess::NotRunning) continue;
-        const int remaining = drainMs - int(drainClock.elapsed());
-        if (remaining > 0) process->waitForFinished(remaining);
-        if (process->state() != QProcess::NotRunning) {
-            if (process == m_fastbootCheckProcess || (process == m_infoProcess && m_infoMode == Fastboot)) {
-                m_pauseInterruptedFastboot = true;
-                qWarning() << "Fastboot 检测未能自然结束，停止本次刷写交接:" << process->arguments();
+    AsyncProcess::waitForStopped(processes, this, drainMs,
+        [this, processes, generation, fastbootInfo](bool drained) {
+        if (generation != m_drainGeneration) return;
+        if (!drained) {
+            for (const auto &process : processes) {
+                if (!process || process->state() == QProcess::NotRunning) continue;
+                if (process == m_fastbootCheckProcess || (process == m_infoProcess && fastbootInfo)) {
+                    m_pauseInterruptedFastboot = true;
+                    qWarning() << "Fastboot 检测未能自然结束，停止本次刷写交接:" << process->arguments();
+                }
+                process->kill();
             }
-            process->kill();
         }
-    }
-    cancelInfoQuery();
+        // Keep the gate closed until actual process exit, including after kill().
+        AsyncProcess::waitForStopped(processes, this, -1, [this, generation](bool) {
+            if (generation != m_drainGeneration) return;
+            cancelInfoQuery();
+            m_drainPending = false;
+            if (!m_isPaused) {
+                m_pauseInterruptedFastboot = false;
+                updateDeviceInfo();
+            }
+        });
+    });
     m_isChecking = false;
     m_fastbootMissStreak = 0;
 }
@@ -381,23 +371,35 @@ void DeviceManager::setManualPause(bool paused)
     if (!paused) resumeMonitoring();
 }
 
-bool DeviceManager::quiesceDeviceChannels(int timeoutMs)
+void DeviceManager::whenChannelsReady(QObject *context, std::function<void(bool)> completed)
+{
+    const auto released = [this] {
+        return !m_drainPending && !ProcessManager::hasPendingDeviceReleases()
+            && m_adbCheckProcess->state() == QProcess::NotRunning
+            && m_fastbootCheckProcess->state() == QProcess::NotRunning
+            && m_infoProcess->state() == QProcess::NotRunning;
+    };
+    if (released()) {
+        completed(!m_pauseInterruptedFastboot);
+        return;
+    }
+    AsyncProcess::waitUntil(context, released,
+        environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + 1500,
+        [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); });
+}
+
+void DeviceManager::quiesceDeviceChannels(QObject *context, std::function<void(bool)> completed,
+                                         int timeoutMs)
 {
     pauseMonitoring();
-    m_probeWatchdog->stop();
-    m_probeStuck->stop();
-    m_infoWatchdog->stop();
-    cancelInfoQuery();
-    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess, m_infoProcess};
-    for (QProcess *process : processes) {
-        if (process != m_infoProcess) disconnect(process, nullptr, this, nullptr);
-    }
-    const bool released = waitForProcesses(processes, 3, timeoutMs);
-    m_isChecking = false;
-    if (!released) {
-        qWarning() << "Fastboot 通道仍被未退出的进程占用，放弃后续命令";
-    }
-    return released && !m_pauseInterruptedFastboot;
+    AsyncProcess::waitUntil(context, [this] {
+        return !m_drainPending
+            && !ProcessManager::hasPendingDeviceReleases()
+            && m_adbCheckProcess->state() == QProcess::NotRunning
+            && m_fastbootCheckProcess->state() == QProcess::NotRunning
+            && m_infoProcess->state() == QProcess::NotRunning;
+    }, environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + timeoutMs,
+        [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); });
 }
 
 bool DeviceManager::beginConsoleSession(QObject *owner)
@@ -463,7 +465,7 @@ QString DeviceManager::getDeviceInfo() const
 void DeviceManager::checkDeviceStatus()
 {
     // 如果正在检测或已暂停，跳过本次。
-    if (m_isChecking || m_isPaused) {
+    if (m_isChecking || m_isPaused || m_drainPending || ProcessManager::hasPendingDeviceReleases()) {
         return;
     }
     // 包括应用外启动的终端；外部命令结束后下一 tick 自动恢复。
@@ -528,7 +530,12 @@ void DeviceManager::onProbeWatchdog()
         if (process->state() != QProcess::NotRunning) killed = true;
     }
     // 等待时间有上限；仍未退出的进程交给 onProbeStuck 继续回收。
-    const bool released = waitForProcesses(processes, 2, 1000);
+    bool released = true;
+    for (QProcess *process : processes) {
+        if (process->state() == QProcess::NotRunning) continue;
+        process->kill();
+        released = false;
+    }
     m_pendingAdbEntries.clear();
     m_isChecking = false;
     m_fastbootMissStreak = 0;
@@ -548,7 +555,12 @@ void DeviceManager::onProbeStuck()
     ++m_probeGeneration;
     QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
     for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
-    const bool released = waitForProcesses(processes, 2, 1000);
+    bool released = true;
+    for (QProcess *process : processes) {
+        if (process->state() == QProcess::NotRunning) continue;
+        process->kill();
+        released = false;
+    }
     m_pendingAdbEntries.clear();
     m_isChecking = false;
     m_fastbootMissStreak = 0;
@@ -926,6 +938,16 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
                                         QObject *context,
                                         std::function<void(TargetPresence, const QString &)> completed)
 {
+    if (m_drainPending || ProcessManager::hasPendingDeviceReleases()) {
+        whenChannelsReady(context, [this, mode, serial, context, completed](bool ready) {
+            if (!ready) {
+                completed(TargetPresence::Unknown, QStringLiteral("后台设备查询未能安全结束，未执行后续命令。"));
+                return;
+            }
+            probeTargetPresence(mode, serial, context, completed);
+        });
+        return;
+    }
     if (mode == Fastboot && externalFastbootRunning()) {
         completed(TargetPresence::Unknown, QStringLiteral("其他终端正在运行 Fastboot，已推迟设备复核。"));
         return;
@@ -938,8 +960,7 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
         if (*done) return;
         *done = true;
         timer->stop();
-        if (process->state() != QProcess::NotRunning) process->kill();
-        process->deleteLater();
+        AsyncProcess::dispose(process);
         completed(presence, reason);
     };
     connect(timer, &QTimer::timeout, context, [finish] {
@@ -973,7 +994,7 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
                    {QStringLiteral("devices")});
 }
 
-bool DeviceManager::cancelInfoQuery(int waitMs)
+bool DeviceManager::cancelInfoQuery()
 {
     ++m_infoGeneration;
     m_infoQueryActive = false;
@@ -984,7 +1005,6 @@ bool DeviceManager::cancelInfoQuery(int waitMs)
     disconnect(m_infoProcess, nullptr, this, nullptr);
     if (m_infoProcess->state() != QProcess::NotRunning) {
         m_infoProcess->kill();
-        if (waitMs > 0) m_infoProcess->waitForFinished(waitMs);
     }
     return m_infoProcess->state() == QProcess::NotRunning;
 }
@@ -1053,7 +1073,7 @@ void DeviceManager::updatePolledDeviceInfo()
 
 void DeviceManager::updateDeviceInfo()
 {
-    if (m_isPaused || m_currentMode == None) return;
+    if (m_isPaused || m_drainPending || m_currentMode == None) return;
     // 所有外部 fastboot 都应让路，不依赖是否从本应用打开 CMD。
     if (externalFastbootRunning()) return;
     // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
@@ -1065,8 +1085,17 @@ void DeviceManager::updateDeviceInfo()
     // Polling checks connectivity, but must not interrupt a slow property query.
     if (m_infoQueryActive && m_infoMode == m_currentMode && m_infoSerial == m_deviceSerial) return;
     // 新查询开始前确保旧 getvar 已退出；否则宁可推迟，也不叠加 USB 命令。
-    if (!cancelInfoQuery(500)) {
-        qWarning() << "上一条设备信息查询未退出，推迟本轮查询";
+    if (!cancelInfoQuery()) {
+        const quint64 generation = m_infoGeneration;
+        m_infoQueryActive = true;
+        m_infoMode = m_currentMode;
+        m_infoSerial = m_deviceSerial;
+        AsyncProcess::waitForStopped({m_infoProcess}, this, 1000, [this, generation](bool ready) {
+            if (generation != m_infoGeneration) return;
+            m_infoQueryActive = false;
+            if (ready) updateDeviceInfo();
+            else publishDetailsFallback();
+        });
         return;
     }
     m_infoQueryActive = true;
@@ -1095,10 +1124,14 @@ void DeviceManager::startInfoStep(int step)
     }
     m_infoStep = step;
     disconnect(m_infoProcess, nullptr, this, nullptr);
-    if (!waitForProcess(m_infoProcess, 1000)) {
-        qWarning() << "上一条设备信息命令未退出，停止本轮查询";
-        m_infoTimer->stop();
-        publishDetailsFallback();
+    if (m_infoProcess->state() != QProcess::NotRunning) {
+        const quint64 generation = m_infoGeneration;
+        m_infoProcess->kill();
+        AsyncProcess::waitForStopped({m_infoProcess}, this, 1000, [this, generation, step](bool ready) {
+            if (generation != m_infoGeneration || m_isPaused) return;
+            if (ready) startInfoStep(step);
+            else publishDetailsFallback();
+        });
         return;
     }
     m_infoProcess->deleteLater();
@@ -1155,9 +1188,15 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
     disconnect(m_infoProcess, nullptr, this, nullptr);
     // 超时路径必须等旧进程真正退出，再启动下一条 getvar；
     // 否则两个 fastboot 会话会同时争抢同一个 USB 接口。
-    if (!waitForProcess(m_infoProcess, 1000)) {
-        qWarning() << "设备信息命令未退出，停止本轮查询以避免接口争用";
-        publishDetailsFallback();
+    if (m_infoProcess->state() != QProcess::NotRunning) {
+        const quint64 generation = m_infoGeneration;
+        m_infoProcess->kill();
+        AsyncProcess::waitForStopped({m_infoProcess}, this, 1000,
+            [this, generation, success, output, interruptedFastboot](bool ready) {
+                if (generation != m_infoGeneration || m_isPaused) return;
+                if (ready && !interruptedFastboot) finishInfoStep(success, output);
+                else publishDetailsFallback();
+            });
         return;
     }
     // 查询超时后不继续 current-slot/unlocked，避免向状态不明的端点追加命令。
@@ -1232,9 +1271,15 @@ void DeviceManager::finishExtendedInfoQuery(bool success, const QString &output)
     // Retire the old command before advancing, including on timeout. Each next
     // step owns a fresh process, so late output cannot become another field.
     disconnect(m_infoProcess, nullptr, this, nullptr);
-    if (!waitForProcess(m_infoProcess, 1000)) {
-        qWarning() << "扩展设备信息命令未退出，停止本轮查询以避免接口争用";
-        publishDetailsFallback();
+    if (m_infoProcess->state() != QProcess::NotRunning) {
+        const quint64 generation = m_infoGeneration;
+        m_infoProcess->kill();
+        AsyncProcess::waitForStopped({m_infoProcess}, this, 1000,
+            [this, generation, success, output](bool ready) {
+                if (generation != m_infoGeneration || m_isPaused) return;
+                if (ready) finishExtendedInfoQuery(success, output);
+                else publishDetailsFallback();
+            });
         return;
     }
     const int step = m_infoStep;

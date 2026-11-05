@@ -94,7 +94,10 @@ public:
     void setManualPause(bool paused);
     bool manuallyPaused() const { return m_manualPaused; }
     // 暂停监控并等待探测/信息进程退出；交接时被迫中断 Fastboot 则拒绝刷写。
-    bool quiesceDeviceChannels(int timeoutMs = 1500);
+    void quiesceDeviceChannels(QObject *context, std::function<void(bool)> completed,
+                               int timeoutMs = 1500);
+    // Commands must wait for an outstanding monitor drain before using USB.
+    void whenChannelsReady(QObject *context, std::function<void(bool)> completed);
     // 应用内 CMD 窗口打开期间只限制并发窗口；检测照常运行，终端真正执行
     // fastboot 时由活动监控临时让路，命令结束后自动恢复。
     bool beginConsoleSession(QObject *owner);
@@ -148,8 +151,8 @@ private:
     void setDetectedDevice(DeviceMode mode, const QString &serial);
     void setDetectedDevices(DeviceMode mode, const QStringList &serials);
     void setDetectedEntries(DeviceMode mode, const QVector<DeviceEntry> &entries);
-    // 返回信息进程是否已退出；waitMs 为 0 时保持原有的非阻塞行为。
-    bool cancelInfoQuery(int waitMs = 0);
+    // 请求取消查询；返回当前进程是否已经退出，不等待。
+    bool cancelInfoQuery();
     // 查询链无法收尾时，至少发布“未知”快照，避免界面永久“获取中…”。
     void publishDetailsFallback();
     // 仅在没有任何详情快照时发布“未知”，不覆盖最后已知信息。
@@ -185,6 +188,8 @@ private:
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
     bool m_pauseInterruptedFastboot = false;
+    bool m_drainPending = false;
+    quint64 m_drainGeneration = 0;
     bool m_manualPaused = false;
     quint64 m_probeGeneration = 0;
     // 应用内 CMD 会话：owner 匹配才允许结束，避免其他窗口误恢复。

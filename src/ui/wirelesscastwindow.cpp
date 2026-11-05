@@ -2,6 +2,7 @@
 #include "screencastcontroller.h"
 #include "devicemanager.h"
 #include "processmanager.h"
+#include "asyncprocess.h"
 #include "resourceextractor.h"
 #include "uihelper.h"
 #include "elidedlabel.h"
@@ -567,10 +568,9 @@ WirelessCastWindow::~WirelessCastWindow()
     if (m_adbProcess) {
         disconnect(m_adbProcess, nullptr, this, nullptr);
         if (m_adbProcess->state() != QProcess::NotRunning) {
-            m_adbProcess->kill();
-            m_adbProcess->waitForFinished(800);
+            AsyncProcess::dispose(m_adbProcess);
         }
-        m_adbProcess->deleteLater();
+        else m_adbProcess->deleteLater();
     }
 }
 
@@ -2004,8 +2004,8 @@ void WirelessCastWindow::cancelAdb()
     if (!process) return;
     disconnect(process, nullptr, this, nullptr);
     if (process->state() != QProcess::NotRunning) {
-        process->kill();
-        process->waitForFinished(300);
+        AsyncProcess::dispose(process);
+        return;
     }
     process->deleteLater();
 }

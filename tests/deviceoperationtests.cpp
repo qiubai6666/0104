@@ -354,6 +354,8 @@ private slots:
     void xiaomiMenuAndSingleWindow();
     void visualFlashMenuAndSingleWindow();
     void visualFlashReadbackRunsAndFinishes();
+    void visualFlashReadbackStopsAsynchronously_data();
+    void visualFlashReadbackStopsAsynchronously();
     void visualFlashAdbWriteSucceeds();
     void visualFlashAdbWriteFailsOnStderr();
     void visualFlashAdbEraseFrpSucceeds();
@@ -842,6 +844,9 @@ void DeviceOperationTests::initTestCase()
     QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, QDir::tempPath()+"/settings");
     DeviceOperationLease::setIdleCheck([] {
         return !ProcessManager::hasActiveDeviceProcesses();
+    });
+    DeviceOperationLease::setReadyCheck([](QObject *context, DeviceOperationLease::ReadyCallback done) {
+        DeviceManager::instance()->whenChannelsReady(context, std::move(done));
     });
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, this, [](bool held) {
         if (held) DeviceManager::instance()->pauseMonitoring();
@@ -1370,6 +1375,76 @@ void DeviceOperationTests::visualFlashReadbackRunsAndFinishes()
     // dd 的 "records in/out ... copied" 统计必须被丢弃，文件保持 16 字节。
     QCOMPARE(image.size(), qint64(16));
     QCOMPARE(image.readAll(), QByteArray("VISUALFLASH0001!"));
+}
+
+void DeviceOperationTests::visualFlashReadbackStopsAsynchronously_data()
+{
+    QTest::addColumn<bool>("timeout");
+    QTest::newRow("cancel") << false;
+    QTest::newRow("watchdog") << true;
+}
+
+void DeviceOperationTests::visualFlashReadbackStopsAsynchronously()
+{
+    QFETCH(bool, timeout);
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QVERIFY(putFile(fixturePath + "/readback-behavior.txt", "hang"));
+    auto *manager = DeviceManager::instance();
+    manager->m_currentMode = DeviceManager::ADB;
+    manager->m_deviceSerial = QStringLiteral("mock-serial");
+    manager->m_deviceSerials = QStringList{QStringLiteral("mock-serial")};
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    auto *process = service.findChild<QProcess *>();
+    QVERIFY(process);
+    bool exitedBeforeCompletion = false;
+    connect(&service, &VisualFlashService::finished, this, [&] {
+        exitedBeforeCompletion = process->state() == QProcess::NotRunning;
+    });
+    VisualFlash::PartitionEntry entry;
+    entry.name = QStringLiteral("boot_a");
+    entry.bytes = 16;
+    entry.blockPath = QStringLiteral("/dev/block/by-name/boot_a");
+    VisualFlash::Request request;
+    request.kind = VisualFlash::JobKind::Readback;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("ADB");
+    request.items = {entry};
+    if (!timeout) {
+        entry.name = QStringLiteral("vendor_a");
+        entry.blockPath = QStringLiteral("/dev/block/by-name/vendor_a");
+        request.items.append(entry);
+    }
+    request.outputDirectory = output.path();
+    request.extension = QStringLiteral(".img");
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_VERIFY(QFile::exists(fixturePath + "/readback-started.txt"));
+    QCOMPARE(DeviceOperationLease::owner(), &service);
+    int beats = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(10);
+    connect(&heartbeat, &QTimer::timeout, this, [&] { ++beats; });
+    heartbeat.start();
+    QTimer::singleShot(150, &service, [&] {
+        if (!timeout) { service.stop(); return; }
+        for (auto *timer : service.findChildren<QTimer *>())
+            if (timer->isSingleShot() && timer->isActive()) {
+                QMetaObject::invokeMethod(timer, "timeout", Qt::DirectConnection);
+                return;
+            }
+        QFAIL("Readback watchdog was not active");
+    });
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+    QVERIFY(!finished.first().first().toBool());
+    QVERIFY(exitedBeforeCompletion);
+    QVERIFY(beats >= 5);
+    QVERIFY(!service.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(QDir(output.path()).entryList(QDir::Files | QDir::Hidden).isEmpty());
+    QCOMPARE(audit().count(QStringLiteral("\"exec-out\"")), 1);
 }
 
 void DeviceOperationTests::visualFlashAdbWriteSucceeds()
@@ -1948,7 +2023,9 @@ void DeviceOperationTests::openListApplicationExit()
     QVERIFY(child.waitForFinished(10000));
     const QByteArray output = child.readAllStandardOutput() + child.readAllStandardError();
     QVERIFY2(child.exitStatus() == QProcess::NormalExit, output.constData());
-    QVERIFY2(child.exitCode() == 0, output.constData());
+    QVERIFY2(child.exitCode() == 0,
+             qPrintable(QStringLiteral("Exit helper returned %1: %2")
+                            .arg(child.exitCode()).arg(QString::fromLocal8Bit(output))));
     QCOMPARE(readFile(fixturePath + "/exit-result.txt"), QByteArray("all windows closed"));
     if (state == "busy") QCOMPARE(readFile(fixturePath + "/busy-result.txt"), QByteArray("exit blocked"));
     QVERIFY2(!QFileInfo::exists(desktop + "/Tools Folder"), "exit must remove desktop Tools Folder");
@@ -2703,7 +2780,7 @@ void DeviceOperationTests::cmdSessionSurvivesHideAndDestruction()
     QVERIFY(DeviceManager::instance()->consoleSessionActive());
     delete window;
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
-    QVERIFY(!process);
+    QTRY_VERIFY(!process);
     QTRY_VERIFY(!DeviceManager::instance()->consoleSessionActive());
     QTRY_VERIFY(!DeviceManager::instance()->m_isPaused);
 }
@@ -3059,7 +3136,7 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
 
     const int commandsBefore = deviceCommandCount();
     window.finishOperation();
-    QVERIFY(!window.isOperationInProgress());
+    QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(manager->manuallyPaused());
     QVERIFY2(manager->m_isPaused, "finishOperation must not clear manual pause");
     QTest::qWait(1200);
@@ -3120,7 +3197,7 @@ void DeviceOperationTests::interruptedMonitorPreventsFlash()
     QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::Running);
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
-    QVERIFY(!window.isOperationInProgress());
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 5000);
     QVERIFY(!QFile::exists(fixturePath + "/flash-started.txt"));
     QVERIFY(!DeviceOperationLease::owner());
 }
@@ -3787,6 +3864,12 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (base == "adb" && args.value(0) == "exec-out") {
+        if (readFile(directory + "/readback-behavior.txt") == "hang") {
+            std::fputs("PARTIAL", stdout);
+            std::fflush(stdout);
+            if (!putFile(directory + "/readback-started.txt", "started")) return 97;
+            return application.exec();
+        }
         const QString competing = QString::fromUtf8(readFile(directory + "/competing-backup.txt"));
         if (!competing.isEmpty() && !putFile(competing, "original-backup")) return 98;
         // 分区回读替身：16 字节裸数据 + dd 打到 stdout 的统计信息，

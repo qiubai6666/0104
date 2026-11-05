@@ -122,11 +122,16 @@ private slots:
         QTRY_COMPARE(queryCount("product"), 1);
         QProcess *query = manager->m_infoProcess;
         manager->pauseMonitoring();
-        QCOMPARE(query->state(), QProcess::NotRunning);
+        QTRY_COMPARE(query->state(), QProcess::NotRunning);
         QCOMPARE(query->exitStatus(), QProcess::NormalExit);
         QCOMPARE(query->exitCode(), 0);
         QCOMPARE(queryCount("current-slot"), 0);
-        QVERIFY(manager->quiesceDeviceChannels());
+        {
+            bool finished = false, ready = false;
+            manager->quiesceDeviceChannels(this, [&](bool ok) { ready = ok; finished = true; });
+            QTRY_VERIFY(finished);
+            QVERIFY(ready);
+        }
         QVERIFY(manager->getDeviceInfo().isEmpty());
         manager->resumeMonitoring();
         select(DeviceManager::Fastboot);
@@ -137,21 +142,36 @@ private slots:
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
         manager->pauseMonitoring();
-        QVERIFY(!manager->quiesceDeviceChannels());
-        QCOMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+        bool finished = false, ready = true;
+        int beats = 0;
+        QTimer heartbeat;
+        heartbeat.setInterval(10);
+        connect(&heartbeat, &QTimer::timeout, this, [&] { ++beats; });
+        heartbeat.start();
+        manager->quiesceDeviceChannels(this, [&](bool ok) { ready = ok; finished = true; });
+        QVERIFY(!finished);
+        QTRY_VERIFY_WITH_TIMEOUT(finished, 4000);
+        QVERIFY(!ready);
+        QVERIFY(beats >= 5);
+        QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
         QCOMPARE(queryCount("current-slot"), 0);
         manager->resumeMonitoring();
         setting("product.delay", 0);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
-        QVERIFY(manager->quiesceDeviceChannels());
+        {
+            bool finished = false, ready = false;
+            manager->quiesceDeviceChannels(this, [&](bool ok) { ready = ok; finished = true; });
+            QTRY_VERIFY(finished);
+            QVERIFY(ready);
+        }
     }
     void fastbootInfoTimeoutStopsQueryChain() {
         setting("product.delay", 10000);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
         QVERIFY(QMetaObject::invokeMethod(manager->m_infoTimer, "timeout", Qt::DirectConnection));
-        QVERIFY(!manager->m_infoQueryActive);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
         QCOMPARE(queryCount("current-slot"), 0);
         QCOMPARE(queryCount("unlocked"), 0);
         QVERIFY(manager->getDeviceDetails().contains(QStringLiteral("未知")));
@@ -854,7 +874,7 @@ private slots:
                               (command == "getprop" ? QStringLiteral("未知") : QStringLiteral("16")) + '\n'));
         QTest::qWait(200);
         QCOMPARE(manager->getExtendedDeviceDetails(), info);
-        QCOMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+        QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
         QCOMPARE(queryCount("uname"), 1);
         QCOMPARE(queryCount("getenforce"), 1);
         QCOMPARE(queryCount("/proc/version"), 1);
@@ -893,7 +913,7 @@ private slots:
         QVERIFY(info.contains(QStringLiteral("安卓版本：未知\n")));
         QVERIFY(info.contains(QStringLiteral("版本信息：未知\n")));
         QVERIFY(!info.contains("OrangeOS-16"));
-        QCOMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+        QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
     }
     void canceledExtendedQueryCannotPublishForReplacement() {
         setting("uname.delay", 1000);
@@ -923,7 +943,7 @@ private slots:
         QVERIFY(manager->getExtendedDeviceDetails().isEmpty());
         QCOMPARE(queryCount("getprop"), 3);
         QCOMPARE(queryCount("uname"), 0);
-        QCOMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
+        QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
     }
     void extendedSnapshotObserverCanStartReplacementQuery() {
         QObject observer;

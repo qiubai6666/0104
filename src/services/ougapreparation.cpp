@@ -123,7 +123,16 @@ void OugaPreparation::run(const QString &tool, const QStringList &args,
     end(false, "准备已取消；保留输出文件");
     return;
   }
-  m_process.start(tool, args);
+  const auto start = [this, tool, args](bool ready) {
+    if (!ready || m_cancel) {
+      m_callback = {};
+      end(false, m_cancel ? "准备已取消；保留输出文件" : "后台设备查询未能安全结束");
+      return;
+    }
+    m_process.start(tool, args);
+  };
+  if (m_lease) DeviceOperationLease::whenReady(this, start);
+  else start(true);
 }
 void OugaPreparation::publishArchiveProgress(int percent) {
   // A tool's 100% is not completion: output safety checks must also succeed.

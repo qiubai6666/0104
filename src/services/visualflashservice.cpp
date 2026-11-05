@@ -2,6 +2,7 @@
 
 #include "deviceoperationlease.h"
 #include "processmanager.h"
+#include "asyncprocess.h"
 #include "resourceextractor.h"
 #include "shellcommand.h"
 #include "visualflashtable.h"
@@ -63,8 +64,8 @@ VisualFlashService::~VisualFlashService()
     m_rateTimer->stop();
     m_watchdog->stop();
     if (m_process && m_process->state() != QProcess::NotRunning) {
-        m_process->blockSignals(true);
-        m_process->kill();
+        disconnect(m_process, nullptr, this, nullptr);
+        AsyncProcess::dispose(m_process);
     }
     closeStreams();
     DeviceOperationLease::release(this);
@@ -129,22 +130,28 @@ bool VisualFlashService::begin(Task task, const QString &serial,
     return true;
 }
 
-void VisualFlashService::failStart(const QString &message)
+void VisualFlashService::stopProcessThen(std::function<void()> completed)
 {
+    if (m_stoppingProcess) return;
     m_watchdog->stop();
     m_rateTimer->stop();
-    // 先摘掉角色，迟到的 finished 回调会直接返回，不会误判成下一项的结果。
     m_role = Role::None;
-    if (m_process && m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-        m_process->waitForFinished(2000);
+    if (!m_process || m_process->state() == QProcess::NotRunning) {
+        completed();
+        return;
     }
-    closeStreams();
-    m_task = Task::Idle;
-    DeviceOperationLease::release(this);
-    emit finished(false, message);
+    m_stoppingProcess = true;
+    m_process->kill();
+    AsyncProcess::waitForStopped({m_process}, this, -1, [this, completed](bool) {
+        m_stoppingProcess = false;
+        completed();
+    });
 }
 
+void VisualFlashService::failStart(const QString &message)
+{
+    finish(false, message);
+}
 bool VisualFlashService::readTable(QString *error)
 {
     QString serialError;
@@ -316,13 +323,9 @@ void VisualFlashService::stop()
     m_stopRequested = true;
     if (m_task == Task::Readback && m_role == Role::Item) {
         emit log(stamp() + QStringLiteral("已请求停止，正在中止当前回读 ..."));
-        m_role = Role::None;
-        if (m_process && m_process->state() != QProcess::NotRunning) {
-            m_process->kill();
-            m_process->waitForFinished(2000);
-        }
-        m_watchdog->stop();
-        completeItem(false, QStringLiteral("已按用户请求停止，未完成的镜像已删除。"));
+        stopProcessThen([this] {
+            completeItem(false, QStringLiteral("已按用户请求停止，未完成的镜像已删除。"));
+        });
         return;
     }
     emit log(stamp() + QStringLiteral("已请求停止，将在当前分区处理完成后停止后续分区。"));
@@ -733,6 +736,7 @@ void VisualFlashService::onProcessFinished(int code, QProcess::ExitStatus status
 
 void VisualFlashService::onProcessError(QProcess::ProcessError error)
 {
+    if (m_stoppingProcess) return;
     if (error != QProcess::FailedToStart) return;
     const QString message = QStringLiteral("无法启动 %1：%2")
                                 .arg(m_fastbootMode ? QStringLiteral("fastboot")
@@ -746,22 +750,16 @@ void VisualFlashService::onProcessError(QProcess::ProcessError error)
 
 void VisualFlashService::onWatchdog()
 {
-    if (m_task == Task::Idle) return;
+    if (m_task == Task::Idle || m_stoppingProcess) return;
     const bool item = m_role == Role::Item;
-    m_role = Role::None;
-    if (m_process && m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-        m_process->waitForFinished(2000);
-    }
     const QString message = QStringLiteral("命令超时（%1 秒无响应），已终止。"
                                            "请检查设备连接、Root 授权与镜像大小。")
                                 .arg(kIdleTimeoutMs / 1000);
-    if (item)
-        completeItem(false, message);
-    else
-        failStart(message);
+    stopProcessThen([this, item, message] {
+        if (item) completeItem(false, message);
+        else failStart(message);
+    });
 }
-
 void VisualFlashService::onRateTick()
 {
     if (m_task == Task::Idle) return;
@@ -931,19 +929,13 @@ void VisualFlashService::skipRemaining()
 
 void VisualFlashService::finish(bool success, const QString &summary)
 {
-    m_watchdog->stop();
-    m_rateTimer->stop();
-    closeStreams();
-    m_role = Role::None;
-    if (m_process && m_process->state() != QProcess::NotRunning) {
-        m_process->kill();
-        m_process->waitForFinished(2000);
-    }
-    m_task = Task::Idle;
-    DeviceOperationLease::release(this);
-    emit finished(success, summary);
+    stopProcessThen([this, success, summary] {
+        closeStreams();
+        m_task = Task::Idle;
+        DeviceOperationLease::release(this);
+        emit finished(success, summary);
+    });
 }
-
 QString VisualFlashService::summaryText(bool success) const
 {
     QStringList parts;

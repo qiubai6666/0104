@@ -1,4 +1,6 @@
 QT += core gui widgets testlib
+QT += concurrent
+HEADERS += $$PWD/../src/app/startuppreparation.h
 CONFIG += c++11 testcase console
 CONFIG -= app_bundle
 TARGET = ReadabilityTests

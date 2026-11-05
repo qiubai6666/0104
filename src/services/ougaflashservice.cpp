@@ -371,14 +371,22 @@ void OugaFlashService::command(
     timeout = qMax(
         1, qMin(timeout, m_connectionReady ? m_timing.stableWindowMs - int(m_stableClock.elapsed())
                                           : m_timing.modeTimeoutMs - int(m_modeClock.elapsed())));
-  if (args.value(0) == "reboot") {
-    const bool fastbootd = args.value(1) == "fastboot";
-    const int deadline = fastbootd ? (m_executing && m_plan.options.mode == FlashMode::RepairFastbootd ? 60000 : 8000)
-                                 : args.value(1) == "bootloader" ? 30000 : 60000;
-    m_runner->runWithPolicy(m_tool, a, deadline, fastbootd);
-  } else {
-    m_runner->run(m_tool, a, timeout);
-  }
+  const quint64 generation = m_generation;
+  DeviceOperationLease::whenReady(this, [this, generation, args, a, timeout](bool ready) {
+    if (!m_busy || generation != m_generation) return;
+    if (!ready || m_stop) {
+      finish(false, m_stop ? "已请求停止；不会启动下一条命令" : "后台设备查询未能安全结束，未发送命令");
+      return;
+    }
+    if (args.value(0) == "reboot") {
+      const bool fastbootd = args.value(1) == "fastboot";
+      const int deadline = fastbootd ? (m_executing && m_plan.options.mode == FlashMode::RepairFastbootd ? 60000 : 8000)
+                                   : args.value(1) == "bootloader" ? 30000 : 60000;
+      m_runner->runWithPolicy(m_tool, a, deadline, fastbootd);
+    } else {
+      m_runner->run(m_tool, a, timeout);
+    }
+  });
 }
 void OugaFlashService::discover(const QString &preferredSerial, std::optional<bool> userspace, bool repair) {
   if (!acquire()) return;

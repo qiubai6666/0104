@@ -199,15 +199,12 @@ void ConfigWindow::openNDM()
         return;
     }
 
-    QProcess *process = ProcessManager::startProcess(ndmPath, QStringList(), qiubaiPath, false, true);
-
-    if (process) {
-        qDebug() << "NDM已启动，PID:" << process->processId();
-    } else {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "无法启动 NDM.exe！", this);
-    }
+    ProcessManager::startProcessAsync(ndmPath, {}, qiubaiPath, this,
+        [this](QProcess *process, const QString &error) {
+            if (!process) UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+                QStringLiteral("无法启动 NDM.exe：") + error, this);
+        }, false, true);
 }
-
 void ConfigWindow::openMirrorCompare()
 {
     MirrorCompareDialog dialog(this);
@@ -692,14 +689,16 @@ void ConfigWindow::openExecutable(const QString &exePath)
     qDebug() << "正在启动程序:" << exePath;
 
     if (ExternalLauncher::executableKind(exePath) == ExternalLauncher::Kind::Gui) {
-        QProcess *process = ProcessManager::startProcess(exePath, QStringList(), workingDir);
-        if (process) {
-            qDebug() << "程序已启动（受管），PID:" << process->processId() << "名称:" << fileName;
-            return;
-        }
-        qDebug() << "受管启动失败，改由系统 Shell 启动:" << exePath;
+        ProcessManager::startProcessAsync(exePath, {}, workingDir, this,
+            [this, exePath, workingDir, fileName](QProcess *process, const QString &) {
+                if (process) return;
+                if (DeviceOperationLease::busyFor(this)) return;
+                const QString error = ExternalLauncher::launch(exePath, workingDir);
+                if (!error.isEmpty()) UIHelper::showCenteredMessageBox(QMessageBox::Warning,
+                    "无法启动程序", QString("无法启动程序：%1\n%2").arg(fileName, error), this);
+            });
+        return;
     }
-
     // 受管启动可能刚失败，重新确认设备通道，避免绕过占用检查。
     if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
     const QString error = ExternalLauncher::launch(exePath, workingDir);

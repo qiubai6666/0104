@@ -1,5 +1,6 @@
 #include "processmanager.h"
 #include "deviceoperationlease.h"
+#include "asyncprocess.h"
 
 #include <QCoreApplication>
 #include <QDebug>
@@ -7,6 +8,7 @@
 #include <QPointer>
 #include <QVariant>
 #include <algorithm>
+#include <memory>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -109,6 +111,76 @@ void ProcessManager::stopAllProcesses()
         process->blockSignals(signalsWereBlocked.at(i));
     }
     // 不枚举或终止派生进程，也不向共享 ADB Server 发送 kill-server。
+}
+
+void ProcessManager::startProcessAsync(const QString &program, const QStringList &arguments,
+                                      const QString &workingDirectory, QObject *context,
+                                      std::function<void(QProcess *, const QString &)> completed,
+                                      bool newConsole, bool nonBlockingTool)
+{
+    if (DeviceOperationLease::owner()) {
+        completed(nullptr, QStringLiteral("设备通道正在使用中"));
+        return;
+    }
+    QProcess *process = createProcess(QCoreApplication::instance(), newConsole, nonBlockingTool);
+    process->setWorkingDirectory(workingDirectory);
+    auto *timeout = new QTimer(process);
+    timeout->setSingleShot(true);
+    auto done = std::make_shared<bool>(false);
+    const auto finish = [process, timeout, done, completed](bool started, const QString &error) {
+        if (*done) return;
+        *done = true;
+        timeout->stop();
+        if (!started) AsyncProcess::dispose(process);
+        completed(started ? process : nullptr, error);
+    };
+    QObject::connect(process, &QProcess::started, context, [finish] { finish(true, QString()); });
+    QObject::connect(process, &QProcess::errorOccurred, context, [process, finish](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) finish(false, process->errorString());
+    });
+    QObject::connect(timeout, &QTimer::timeout, context, [finish] {
+        finish(false, QStringLiteral("启动工具超时"));
+    });
+    QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                     process, &QObject::deleteLater);
+    // Even when the requesting window disappears, retain and reap the process.
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+        if (error == QProcess::FailedToStart) process->deleteLater();
+    });
+    timeout->start(3000);
+    process->start(program, arguments);
+}
+
+void ProcessManager::stopAllProcessesAsync(QObject *context, std::function<void()> completed)
+{
+    if (DeviceOperationLease::owner()) {
+        completed();
+        return;
+    }
+    discardDestroyedProcesses();
+    const auto processes = ownedProcesses();
+    for (const auto &process : processes) {
+        if (!process) continue;
+        // Prevent finished callbacks from advancing a multi-step operation.
+        QObject::disconnect(process, nullptr, nullptr, nullptr);
+        if (process->state() != QProcess::NotRunning) {
+            QObject::connect(process, &QProcess::started, process, [process] { process->kill(); });
+            process->kill();
+        }
+    }
+    QVector<QPointer<QProcess>> pending;
+    for (const auto &process : processes) pending.append(process);
+    AsyncProcess::waitForStopped(pending, context, -1, [completed](bool) { completed(); });
+}
+
+bool ProcessManager::hasPendingDeviceReleases()
+{
+    discardDestroyedProcesses();
+    for (const auto &process : ownedProcesses()) {
+        if (process && process->state() != QProcess::NotRunning
+            && process->property("orangeDeviceReleasePending").toBool()) return true;
+    }
+    return false;
 }
 bool ProcessManager::hasActiveDeviceProcesses()
 {

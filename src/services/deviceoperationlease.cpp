@@ -59,6 +59,14 @@ bool DeviceOperationLease::blocksApplicationExit() {
 void DeviceOperationLease::setIdleCheck(std::function<bool()> check) {
   instance()->m_idle = std::move(check);
 }
+void DeviceOperationLease::setReadyCheck(std::function<void(QObject *, ReadyCallback)> check) {
+  instance()->m_ready = std::move(check);
+}
+void DeviceOperationLease::whenReady(QObject *context, ReadyCallback completed) {
+  const auto check = instance()->m_ready;
+  if (check) check(context, std::move(completed));
+  else completed(true);
+}
 bool DeviceOperationLease::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::Close && blocksApplicationExit() &&
       !watched->property(RetainedWindowProperty).toBool()) {

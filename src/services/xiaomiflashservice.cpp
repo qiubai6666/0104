@@ -164,7 +164,12 @@ bool XiaomiFlashService::start(const Xiaomi::Package &package, QString *error) {
     emit log("正在检测 Fastboot 设备，尚未执行刷机脚本。\n");
     m_checking = true;
     emit checkingChanged(true);
-    beginProbe(false);
+    DeviceOperationLease::whenReady(this, [this](bool ready) {
+        if (!m_busy) return;
+        if (!ready) { finish(false, "后台设备查询未能安全结束，未执行刷机脚本。"); return; }
+        if (m_probeCancelled) { finish(false, "已取消设备检测，未执行刷机脚本。"); return; }
+        beginProbe(false);
+    });
     return true;
 }
 bool XiaomiFlashService::scriptUnchanged(QString *error) const {

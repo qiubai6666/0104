@@ -199,7 +199,12 @@ bool OpenListInstaller::transfer(const QString &file,const QString &serial) {
 }
 void OpenListInstaller::command(Stage stage,const QString &program,const QStringList &args,int timeout) {
     m_logPending.clear(); m_receivedOutput = false;
-    m_stage = stage; m_runner->run(program,args,timeout);
+    m_stage = stage;
+    DeviceOperationLease::whenReady(this, [this, stage, program, args, timeout](bool ready) {
+        if (m_stage != stage) return;
+        if (!ready) { finish(false, QStringLiteral("后台设备查询未能安全结束")); return; }
+        m_runner->run(program, args, timeout);
+    });
 }
 void OpenListInstaller::adb(Stage stage,const QStringList &args,int timeout) {
     command(stage,m_adb,QStringList{"-s",m_serial} + args,timeout);
