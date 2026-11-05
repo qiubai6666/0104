@@ -69,6 +69,8 @@ int fakeFastboot(const QStringList &args) {
     if (args.contains("getvar") && args.contains("product")) {
         if (behavior == "product-timeout") QThread::msleep(3000);
         if (behavior == "product-error") { out << "FAILED (remote: no product)\n"; out.flush(); return 1; }
+        if (behavior == "product-121") { out << "FAILED (AdbWriteEndpointSync failed: semaphore timeout (121))\n"; out.flush(); return 1; }
+        if (behavior == "product-transport-zero") { out << "product: fuxi\nUSB Error\n"; out.flush(); return 0; }
         out << "product: fuxi\nFinished. Total time: 0.001s\n"; out.flush(); return 0;
     }
     const int partitionTypeIndex = args.indexOf("getvar");
@@ -119,8 +121,61 @@ class XiaomiTests : public QObject {
 private slots:
     void init() {
         QVERIFY(!DeviceOperationLease::owner());
+        DeviceOperationLease::setCommandCheck({});
+        DeviceOperationLease::setReadyCheck({});
         qputenv("XIAOMI_TEST_BEHAVIOR", "success");
         qputenv("XIAOMI_TEST_AUDIT_BASE64", (artifactDir() + "/audit.txt").toUtf8().toBase64());
+    }
+    void cleanup() {
+        DeviceOperationLease::setCommandCheck({});
+        DeviceOperationLease::setReadyCheck({});
+        QVERIFY(!DeviceOperationLease::owner());
+    }
+    void commandGateBlocksEachPreflightAndScript_data() {
+        QTest::addColumn<int>("blockedCall");
+        QTest::newRow("devices") << 1;
+        QTest::newRow("product") << 2;
+        QTest::newRow("script") << 3;
+    }
+    void commandGateBlocksEachPreflightAndScript() {
+        QFETCH(int, blockedCall);
+        Xiaomi::Package package; QString error;
+        QVERIFY(Xiaomi::inspectPackage(makePackage(), Xiaomi::Mode::Wipe, &package, &error));
+        int checks = 0;
+        DeviceOperationLease::setCommandCheck([&checks, blockedCall](DeviceOperationLease::OperationKind kind) {
+            if (kind != DeviceOperationLease::OperationKind::Fastboot) return QString();
+            return ++checks == blockedCall ? QStringLiteral("test-external-fastboot") : QString();
+        });
+        XiaomiFlashService service; service.configure(toolPath);
+        QSignalSpy finished(&service, &XiaomiFlashService::finished);
+        QVERIFY(service.start(package, &error));
+        QTRY_COMPARE_WITH_TIMEOUT(finished.size(), 1, 5000);
+        QVERIFY(!finished.first()[0].toBool());
+        QVERIFY(finished.first()[1].toString().contains("test-external-fastboot"));
+        QVERIFY(!service.hasStartedScript());
+        QFile audit(testPathEnvironment("XIAOMI_TEST_AUDIT_BASE64"));
+        QByteArray calls;
+        if (audit.open(QIODevice::ReadOnly)) calls = audit.readAll();
+        QCOMPARE(calls.count('\n'), blockedCall - 1);
+        QVERIFY(!calls.contains("flash"));
+    }
+    void fastbootLeaseWaitsForSafeHandoff() {
+        Xiaomi::Package package; QString error;
+        QVERIFY(Xiaomi::inspectPackage(makePackage(), Xiaomi::Mode::Wipe, &package, &error));
+        DeviceOperationLease::ReadyCallback release;
+        DeviceOperationLease::setReadyCheck([&release](QObject *, DeviceOperationLease::ReadyCallback done) {
+            release = std::move(done);
+        });
+        XiaomiFlashService service; service.configure(toolPath);
+        QSignalSpy finished(&service, &XiaomiFlashService::finished);
+        QVERIFY(service.start(package, &error));
+        QCOMPARE(DeviceOperationLease::activeKind(), DeviceOperationLease::OperationKind::Fastboot);
+        QVERIFY(!service.hasStartedScript());
+        QVERIFY(!QFileInfo::exists(testPathEnvironment("XIAOMI_TEST_AUDIT_BASE64")));
+        QVERIFY(bool(release));
+        release(false);
+        QCOMPARE(finished.size(), 1);
+        QVERIFY(!finished.first()[0].toBool());
     }
     void modeMapping() {
         QCOMPARE(Xiaomi::scriptName(Xiaomi::Mode::Wipe), QString("flash_all.bat"));
@@ -405,6 +460,8 @@ private slots:
         QTest::newRow("devices-timeout") << QByteArray("detect-timeout");
         QTest::newRow("product-timeout") << QByteArray("product-timeout");
         QTest::newRow("product-error") << QByteArray("product-error");
+        QTest::newRow("product-121") << QByteArray("product-121");
+        QTest::newRow("product-transport-zero") << QByteArray("product-transport-zero");
     }
     void preflightRejects() {
         QFETCH(QByteArray, behavior);

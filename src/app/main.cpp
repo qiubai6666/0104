@@ -132,6 +132,12 @@ int main(int argc, char *argv[])
     DeviceOperationLease::setReadyCheck([](QObject *context, DeviceOperationLease::ReadyCallback done) {
         DeviceManager::instance()->whenChannelsReady(context, std::move(done));
     });
+    DeviceOperationLease::setCommandCheck([](DeviceOperationLease::OperationKind kind) {
+        return kind == DeviceOperationLease::OperationKind::Fastboot
+                && DeviceManager::instance()->externalFastbootRunning()
+            ? QStringLiteral("其他终端正在运行 Fastboot，未启动本次命令。请等待其结束后重试。")
+            : QString();
+    });
     QObject::connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, &application, [](bool held) {
         if (held) DeviceManager::instance()->pauseMonitoring();
         else DeviceManager::instance()->resumeMonitoring();

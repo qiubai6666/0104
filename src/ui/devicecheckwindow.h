@@ -55,6 +55,7 @@ private slots:
     bool eventFilter(QObject *watched, QEvent *event) override;
 
 protected:
+    void showEvent(QShowEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
     void hideEvent(QHideEvent *event) override;
     void resizeEvent(QResizeEvent *event) override;
@@ -77,6 +78,7 @@ private:
     QStringList deviceArguments(const QStringList &arguments) const;
     void startDeviceCommand(QProcess *process, DeviceManager::DeviceMode mode, const QStringList &arguments);
     void finishOperation();
+    void updateMonitoringReference();
     QProcess *createOperationProcess(bool handleStartFailure = true);
     bool releaseOperationProcess(QProcess *process);
     bool canAcceptFileTransfer() const;
@@ -247,6 +249,7 @@ private:
     QString operationLabelText;
     bool operationInProgress = false;
     bool monitoringPausedByOperation = false;
+    bool monitoringReferenceHeld = false;
     bool clickAwayFilterInstalled = false;
     
     QProcess *currentProcess = nullptr;
@@ -273,6 +276,9 @@ private:
     QElapsedTimer commandClock;
     QString commandDescription;
     QString commandTimeoutReason;
+    QStringList commandArguments;
+    qint64 commandProcessId = 0;
+    bool commandUsesAdb = false;
     QString firstCommandFailure;
     QString lastCommandReport;
     std::function<void(const FastbootCommandResult &)> commandDone;

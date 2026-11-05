@@ -1,6 +1,7 @@
 #ifndef OUGACOMMANDRUNNER_H
 #define OUGACOMMANDRUNNER_H
 #include <QByteArray>
+#include <QElapsedTimer>
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
@@ -50,6 +51,9 @@ private:
   bool m_done = true;
   bool m_acceptOkay = false, m_acknowledged = false, m_timedOut = false;
   bool m_controlled = false;
+  QElapsedTimer m_commandClock;
+  qint64 m_commandPid = 0;
+  bool m_startFailed = false;
   void start(const QString &program, const QStringList &arguments, int timeoutMs,
              bool controlled, bool acceptOkay);
   void finish(int code, bool normal);

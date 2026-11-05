@@ -11,6 +11,7 @@
 #include <QPointer>
 #include <QPixmap>
 #include <QTemporaryDir>
+#include <QScopeGuard>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QHostAddress>
@@ -40,6 +41,7 @@
 #include "xiaomiflashwindow.h"
 #include "visualflashwindow.h"
 #include "visualflashservice.h"
+#include "visualflashtable.h"
 #include "partitiontablemodel.h"
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
@@ -360,6 +362,12 @@ private slots:
     void visualFlashAdbWriteFailsOnStderr();
     void visualFlashAdbEraseFrpSucceeds();
     void visualFlashFastbootEraseFrpSucceeds();
+    void visualFlashFastbootTableRejectsTransportErrors_data();
+    void visualFlashFastbootTableRejectsTransportErrors();
+    void visualFlashFastbootBlocksLaterCommands_data();
+    void visualFlashFastbootBlocksLaterCommands();
+    void visualFlashFastbootTransportFailureStopsBatch_data();
+    void visualFlashFastbootTransportFailureStopsBatch();
     void visualFlashRejectsUnsafeAdbWrite_data();
     void visualFlashRejectsUnsafeAdbWrite();
     void visualFlashFrpEraseRequiresDoubleConfirm();
@@ -385,6 +393,9 @@ private slots:
     void repairMenuCanHideAndResume_data();
     void repairMenuCanHideAndResume();
     void destructionRestoresMonitoring();
+    void hiddenDeviceCheckDoesNotKeepFastbootMonitoring();
+    void hiddenDeviceCheckRetainsMonitoringUntilOperationEnds();
+    void hiddenVisualFlashDefersAutomaticRead();
     void successfulFlashAndRebootRestoreMonitoring();
     void openCmdWithoutDeviceOrLease();
     void cmdWindowKeepsDetectionAndAllowsOperations();
@@ -565,6 +576,7 @@ void DeviceOperationTests::multipleDevicesUseSelectedTarget()
     QVERIFY(putFile(fixturePath + "/multiple.txt", "yes"));
     QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
     DeviceCheckWindow window;
+    window.show();
     QTRY_COMPARE(DeviceManager::instance()->deviceSerials().size(), 2);
     QCOMPARE(DeviceManager::instance()->deviceSerial(), QString("mock-serial"));
     QVERIFY(!DeviceManager::instance()->hasUniqueOperableDevice());
@@ -1650,6 +1662,157 @@ void DeviceOperationTests::visualFlashFastbootEraseFrpSucceeds()
         QStringLiteral("[\"fastboot\",\"-s\",\"mock-serial\",\"erase\",\"frp\"]")));
 }
 
+void DeviceOperationTests::visualFlashFastbootTableRejectsTransportErrors_data()
+{
+    QTest::addColumn<bool>("completeTable");
+    QTest::addColumn<QByteArray>("transportError");
+    const QByteArray timeout = "AdbWriteEndpointSync failed: semaphore timeout (121)\n";
+    const QByteArray usbError = "USB Error\n";
+    QTest::newRow("partial-121") << false << timeout;
+    QTest::newRow("complete-121") << true << timeout;
+    QTest::newRow("partial-usb-error") << false << usbError;
+    QTest::newRow("complete-usb-error") << true << usbError;
+}
+
+void DeviceOperationTests::visualFlashFastbootTableRejectsTransportErrors()
+{
+    QFETCH(bool, completeTable);
+    QFETCH(QByteArray, transportError);
+    DeviceCheckWindow detector;
+    awaitFastboot(detector);
+    QByteArray output = "(bootloader) product: mock\n"
+                        "(bootloader) partition-size:boot_a: 0x1000\n";
+    if (completeTable) {
+        output += "(bootloader) current-slot: a\n(bootloader) unlocked: yes\n"
+                  "(bootloader) partition-size:boot_b: 0x1000\n"
+                  "Finished. Total time: 0.1s\n";
+    }
+    output += transportError;
+    // Both fixtures are parseable tables; rejection must come from the USB error.
+    QVERIFY(!VisualFlash::parseFastbootTable("mock-serial", QString::fromUtf8(output))
+                 .partitions.isEmpty());
+    QVERIFY(putFile(fixturePath + "/getvar-all-output.txt", output));
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy tables(&service, &VisualFlashService::tableReady);
+    QString error;
+    QVERIFY2(service.readTable(&error), qPrintable(error));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QVERIFY(!finished.first().value(0).toBool());
+    QCOMPARE(tables.count(), 0);
+    QVERIFY(!service.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
+    QCOMPARE(audit().count(QStringLiteral(
+        "[\"fastboot\",\"-s\",\"mock-serial\",\"getvar\",\"all\"]")), 1);
+}
+
+void DeviceOperationTests::visualFlashFastbootBlocksLaterCommands_data()
+{
+    QTest::addColumn<bool>("flash");
+    QTest::newRow("flash") << true;
+    QTest::newRow("erase") << false;
+}
+
+void DeviceOperationTests::visualFlashFastbootBlocksLaterCommands()
+{
+    QFETCH(bool, flash);
+    DeviceCheckWindow detector;
+    awaitFastboot(detector);
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "success"));
+    const QString imagePath = fixturePath + "/batch.img";
+    QVERIFY(putFile(imagePath, "batch-image"));
+    VisualFlash::Request request;
+    request.kind = flash ? VisualFlash::JobKind::Flash : VisualFlash::JobKind::Erase;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("Fastboot");
+    for (const QString &name : {QStringLiteral("test_a"), QStringLiteral("test_b")}) {
+        VisualFlash::PartitionEntry entry;
+        entry.name = name;
+        entry.bytes = 4096;
+        entry.imagePath = imagePath;
+        request.items.append(entry);
+    }
+    const QString blocked = QStringLiteral("test: another Fastboot command started between items");
+    const auto resetCommandCheck = qScopeGuard([] {
+        DeviceOperationLease::setCommandCheck({});
+    });
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+    QSignalSpy started(&service, &VisualFlashService::itemStarted);
+    connect(&service, &VisualFlashService::itemFinished, &service,
+            [blocked](const QString &, bool success, const QString &) {
+        if (!success) return;
+        DeviceOperationLease::setCommandCheck([blocked](DeviceOperationLease::OperationKind kind) {
+            return kind == DeviceOperationLease::OperationKind::Fastboot ? blocked : QString();
+        });
+    });
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QCOMPARE(DeviceOperationLease::activeKind(), DeviceOperationLease::OperationKind::Fastboot);
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QVERIFY(!finished.first().value(0).toBool());
+    QCOMPARE(finished.first().value(1).toString(), blocked);
+    QCOMPARE(items.count(), 1);
+    QVERIFY(items.first().value(1).toBool());
+    QCOMPARE(started.count(), 2);
+    const QString verb = flash ? QStringLiteral("flash") : QStringLiteral("erase");
+    const QString prefix = QStringLiteral("[\"fastboot\",\"-s\",\"mock-serial\",\"%1\",").arg(verb);
+    QCOMPARE(audit().count(prefix + QStringLiteral("\"test_a\"")), 1);
+    QVERIFY(!audit().contains(prefix + QStringLiteral("\"test_b\"")));
+    QVERIFY(!service.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::visualFlashFastbootTransportFailureStopsBatch_data()
+{
+    QTest::addColumn<bool>("flash");
+    QTest::newRow("flash") << true;
+    QTest::newRow("erase") << false;
+}
+
+void DeviceOperationTests::visualFlashFastbootTransportFailureStopsBatch()
+{
+    QFETCH(bool, flash);
+    DeviceCheckWindow detector;
+    awaitFastboot(detector);
+    QVERIFY(putFile(fixturePath + (flash ? "/flash-behavior.txt" : "/erase-behavior.txt"), "fail-121"));
+    const QString imagePath = fixturePath + "/batch.img";
+    QVERIFY(putFile(imagePath, "batch-image"));
+    VisualFlash::Request request;
+    request.kind = flash ? VisualFlash::JobKind::Flash : VisualFlash::JobKind::Erase;
+    request.serial = QStringLiteral("mock-serial");
+    request.mode = QStringLiteral("Fastboot");
+    for (const QString &name : {QStringLiteral("test_a"), QStringLiteral("test_b")}) {
+        VisualFlash::PartitionEntry entry;
+        entry.name = name;
+        entry.bytes = 4096;
+        entry.imagePath = imagePath;
+        request.items.append(entry);
+    }
+    VisualFlashService service;
+    QSignalSpy finished(&service, &VisualFlashService::finished);
+    QSignalSpy items(&service, &VisualFlashService::itemFinished);
+    QSignalSpy started(&service, &VisualFlashService::itemStarted);
+    QString error;
+    QVERIFY2(service.start(request, &error), qPrintable(error));
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QVERIFY(!finished.first().value(0).toBool());
+    QCOMPARE(started.count(), 1);
+    QCOMPARE(items.count(), 2);
+    QCOMPARE(items.at(0).value(0).toString(), QStringLiteral("test_a"));
+    QVERIFY(!items.at(0).value(1).toBool());
+    QCOMPARE(items.at(1).value(0).toString(), QStringLiteral("test_b"));
+    QVERIFY(!items.at(1).value(1).toBool());
+    QCOMPARE(items.at(1).value(2).toString(), QStringLiteral("已跳过"));
+    const QString verb = flash ? QStringLiteral("flash") : QStringLiteral("erase");
+    const QString prefix = QStringLiteral("[\"fastboot\",\"-s\",\"mock-serial\",\"%1\",").arg(verb);
+    QCOMPARE(audit().count(prefix + QStringLiteral("\"test_a\"")), 1);
+    QVERIFY(!audit().contains(prefix + QStringLiteral("\"test_b\"")));
+    QVERIFY(!service.isBusy());
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
 void DeviceOperationTests::visualFlashFrpEraseRequiresDoubleConfirm()
 {
     VisualFlashWindow window;
@@ -2140,6 +2303,7 @@ void DeviceOperationTests::cleanup()
 
 void DeviceOperationTests::awaitFastboot(DeviceCheckWindow &window)
 {
+    window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::Fastboot, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
@@ -2151,6 +2315,7 @@ void DeviceOperationTests::awaitFastboot(DeviceCheckWindow &window)
 void DeviceOperationTests::awaitAdb(DeviceCheckWindow &window)
 {
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
@@ -2667,6 +2832,7 @@ void DeviceOperationTests::openCmdWithoutDeviceOrLease()
 void DeviceOperationTests::cmdWindowKeepsDetectionAndAllowsOperations()
 {
     DeviceCheckWindow window;
+    window.show();
     // 本用例验证轮询仍在运行，不能使用会停掉 checkTimer 的 awaitFastboot。
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(),
                               DeviceManager::Fastboot, 5000);
@@ -2996,6 +3162,65 @@ void DeviceOperationTests::repairMenuCanHideAndResume()
     }
 }
 
+void DeviceOperationTests::hiddenDeviceCheckDoesNotKeepFastbootMonitoring()
+{
+    auto *manager = DeviceManager::instance();
+    DeviceCheckWindow window;
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+    QVERIFY(!manager->m_checkTimer->isActive());
+    awaitFastboot(window);
+    QCOMPARE(manager->m_fullModeRefCount, 1);
+    window.show();
+    QCOMPARE(manager->m_fullModeRefCount, 1);
+    window.hide();
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+    QVERIFY(!manager->m_checkTimer->isActive());
+    const QString before = audit();
+    QTest::qWait(1100);
+    QCOMPARE(audit(), before);
+    window.show();
+    QCOMPARE(manager->m_fullModeRefCount, 1);
+    QVERIFY(manager->m_checkTimer->isActive());
+    window.hide();
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+}
+
+void DeviceOperationTests::hiddenDeviceCheckRetainsMonitoringUntilOperationEnds()
+{
+    auto *manager = DeviceManager::instance();
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    QVERIFY(window.beginOperation(DeviceOperationLease::OperationKind::Fastboot));
+    window.hide();
+    QCOMPARE(manager->m_fullModeRefCount, 1);
+    QVERIFY(window.isOperationInProgress());
+    window.finishOperation();
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+    QVERIFY(!manager->m_checkTimer->isActive());
+    QVERIFY(!DeviceOperationLease::owner());
+}
+
+void DeviceOperationTests::hiddenVisualFlashDefersAutomaticRead()
+{
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    auto *manager = DeviceManager::instance();
+    VisualFlashWindow window;
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+    window.show();
+    QCOMPARE(manager->m_fullModeRefCount, 1);
+    window.hide();
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+    QTest::qWait(250);
+    QVERIFY(!window.isBusy());
+    QVERIFY(!window.m_autoReadDone);
+    QCOMPARE(window.m_model->rowCount(), 0);
+    window.show();
+    QTRY_COMPARE_WITH_TIMEOUT(window.m_model->rowCount(), 3, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isBusy(), 5000);
+    window.hide();
+    QCOMPARE(manager->m_fullModeRefCount, 0);
+}
+
 void DeviceOperationTests::destructionRestoresMonitoring()
 {
     ScopedFlashTimeouts timeouts;
@@ -3009,6 +3234,7 @@ void DeviceOperationTests::destructionRestoresMonitoring()
     QVERIFY(!DeviceManager::instance()->m_isPaused);
     DeviceManager::instance()->m_currentMode = DeviceManager::None;
     DeviceCheckWindow reopened;
+    reopened.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::Fastboot, 5000);
 }
 
@@ -3089,6 +3315,7 @@ void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
     ScopedFlashTimeouts timeouts;
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     DeviceCheckWindow window;
+    window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QVERIFY(window.beginOperation());
     QVERIFY(DeviceManager::instance()->m_isPaused);
@@ -3112,6 +3339,7 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
     ScopedFlashTimeouts timeouts;
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     DeviceCheckWindow window;
+    window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
@@ -3758,6 +3986,12 @@ int helperMain(QCoreApplication &application)
         });
         return application.exec();
     }
+    if (base == "fastboot" && args.value(0) == "erase"
+        && readFile(directory + "/erase-behavior.txt") == "fail-121") {
+        std::fputs("Erasing FAILED (AdbWriteEndpointSync failed: semaphore timeout (121))\n"
+                   "fastboot: error: Command failed\n", stderr);
+        return 1;
+    }
     if (base == "adb" && args.value(0) == "push" && QFile::exists(directory + "/push-behavior.txt")) {
         const QByteArray behavior = readFile(directory + "/push-behavior.txt");
         if (behavior == "hang") return application.exec();
@@ -3841,6 +4075,11 @@ int helperMain(QCoreApplication &application)
         return 0;
     }
     if (args.value(0) == "getvar") {
+        if (args.value(1) == "all" && QFile::exists(directory + "/getvar-all-output.txt")) {
+            const QByteArray output = readFile(directory + "/getvar-all-output.txt");
+            std::fwrite(output.constData(), 1, size_t(output.size()), stderr);
+            return 0;
+        }
         const QByteArray behavior = readFile(directory + "/getvar-behavior.txt");
         if (behavior == "hang") return application.exec();
         if (behavior == "hang-once") {

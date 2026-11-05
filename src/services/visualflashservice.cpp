@@ -1,6 +1,7 @@
 #include "visualflashservice.h"
 
 #include "deviceoperationlease.h"
+#include "fastbootdiagnostics.h"
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "resourceextractor.h"
@@ -49,6 +50,18 @@ VisualFlashService::VisualFlashService(QObject *parent)
     connect(m_process, &QProcess::errorOccurred, this, &VisualFlashService::onProcessError);
     // 写入类作业要等进程真正启动后才有管道可写；started 是唯一的可靠起点。
     connect(m_process, &QProcess::started, this, &VisualFlashService::pumpWrite);
+    connect(m_process, &QProcess::started, this, [this] {
+        if (m_traceActive) {
+            m_commandPid = m_process->processId();
+            FastbootDiagnostics::CommandTrace trace;
+            trace.source = QStringLiteral("visual-flash");
+            trace.serial = m_serial;
+            trace.arguments = m_commandArguments;
+            trace.pid = m_commandPid;
+            trace.reason = QStringLiteral("started");
+            FastbootDiagnostics::record(trace);
+        }
+    });
 
     m_watchdog = new QTimer(this);
     m_watchdog->setSingleShot(true);
@@ -112,11 +125,14 @@ bool VisualFlashService::begin(Task task, const QString &serial,
         return false;
     }
     QString leaseError;
-    if (!DeviceOperationLease::acquire(this, &leaseError)) {
+    const auto kind = mode == DeviceManager::Fastboot
+        ? DeviceOperationLease::OperationKind::Fastboot : DeviceOperationLease::OperationKind::Generic;
+    if (!DeviceOperationLease::acquire(this, &leaseError, kind)) {
         if (error) *error = leaseError;
         return false;
     }
     resetState();
+    ++m_generation;
     m_task = task;
     m_taskName = actionName(task == Task::ReadTable ? VisualFlash::JobKind::ReadTable
                            : task == Task::Flash     ? VisualFlash::JobKind::Flash
@@ -334,9 +350,10 @@ void VisualFlashService::stop()
 void VisualFlashService::verifyTarget()
 {
     const DeviceManager::DeviceMode mode = m_mode;
+    const quint64 generation = m_generation;
     DeviceManager::instance()->verifyOperationTarget(mode, m_serial, this,
-        [this, mode](const QString &error) {
-        if (m_task == Task::Idle) return;
+        [this, mode, generation](const QString &error) {
+        if (m_task == Task::Idle || generation != m_generation) return;
         if (!error.isEmpty()) {
             failStart(error);
             return;
@@ -529,19 +546,50 @@ void VisualFlashService::runAdb(const QStringList &arguments, int timeoutMs)
 
 void VisualFlashService::runFastboot(const QStringList &arguments, int timeoutMs)
 {
-    if (!m_process) return;
-    m_writeClosed = false;
-    m_stdout.clear();
-    m_stderr.clear();
-    m_lineBuffer.clear();
-    m_decoder.resetState();
-    m_process->setWorkingDirectory(QFileInfo(m_fastbootPath).absolutePath());
-    m_process->setProgram(m_fastbootPath);
-    QStringList args{QStringLiteral("-s"), m_serial};
-    args += arguments;
-    m_process->setArguments(args);
-    m_process->start();
-    armWatchdog(timeoutMs);
+    const quint64 generation = m_generation;
+    DeviceOperationLease::whenReady(this, [this, generation, arguments, timeoutMs](bool ready) {
+        if (!m_process || m_task == Task::Idle || generation != m_generation) return;
+        const QString blocked = DeviceOperationLease::commandError(DeviceOperationLease::OperationKind::Fastboot);
+        if (!ready || !blocked.isEmpty() || m_stopRequested) {
+            const QString reason = !ready ? QStringLiteral("后台设备查询未能安全结束，未发送命令。")
+                : !blocked.isEmpty() ? blocked : QStringLiteral("已请求停止，未发送下一条命令。");
+            FastbootDiagnostics::recordEvent(QStringLiteral("visual-flash"), m_serial, reason);
+            failStart(reason);
+            return;
+        }
+        m_writeClosed = false;
+        m_stdout.clear();
+        m_stderr.clear();
+        m_lineBuffer.clear();
+        m_decoder.resetState();
+        m_process->setWorkingDirectory(QFileInfo(m_fastbootPath).absolutePath());
+        m_process->setProgram(m_fastbootPath);
+        QStringList args{QStringLiteral("-s"), m_serial};
+        args += arguments;
+        m_process->setArguments(args);
+        m_commandArguments = args;
+        m_commandPid = 0;
+        m_commandClock.start();
+        m_traceActive = true;
+        m_process->start();
+        armWatchdog(timeoutMs);
+    });
+}
+
+void VisualFlashService::recordFastbootResult(int code, const QString &reason)
+{
+    if (!m_traceActive) return;
+    m_traceActive = false;
+    FastbootDiagnostics::CommandTrace trace;
+    trace.source = QStringLiteral("visual-flash");
+    trace.serial = m_serial;
+    trace.arguments = m_commandArguments;
+    trace.pid = m_commandPid;
+    trace.elapsedMs = m_commandClock.isValid() ? m_commandClock.elapsed() : 0;
+    trace.exitCode = code;
+    trace.reason = reason;
+    trace.output = QString::fromUtf8(m_stdout + m_stderr);
+    FastbootDiagnostics::record(trace);
 }
 
 void VisualFlashService::armWatchdog(int timeoutMs)
@@ -710,6 +758,18 @@ void VisualFlashService::onProcessFinished(int code, QProcess::ExitStatus status
         m_stdout.append(m_process->readAllStandardOutput());
     }
     m_stderr.append(m_process->readAllStandardError());
+    recordFastbootResult(code, FastbootDiagnostics::failureName(FastbootDiagnostics::classify(
+        QString::fromUtf8(m_stdout + m_stderr), false, false, code, status == QProcess::NormalExit)));
+    if (m_fastbootMode && FastbootDiagnostics::isTransportFailure(QString::fromUtf8(m_stdout + m_stderr))) {
+        m_stopRequested = true;
+        m_failSeen = true;
+        if (m_resultDetail.isEmpty())
+            m_resultDetail = QStringLiteral("Fastboot 通信失败，已停止后续查询与刷写，请检查连接后重试。");
+        if (m_role == Role::Preflight) {
+            failStart(m_resultDetail);
+            return;
+        }
+    }
 
     const bool normal = status == QProcess::NormalExit && code == 0;
     if (m_role == Role::Preflight) {
@@ -738,6 +798,8 @@ void VisualFlashService::onProcessError(QProcess::ProcessError error)
 {
     if (m_stoppingProcess) return;
     if (error != QProcess::FailedToStart) return;
+    recordFastbootResult(-1, QStringLiteral("start-failure"));
+    if (m_fastbootMode) m_stopRequested = true;
     const QString message = QStringLiteral("无法启动 %1：%2")
                                 .arg(m_fastbootMode ? QStringLiteral("fastboot")
                                                     : QStringLiteral("adb"),
@@ -751,6 +813,8 @@ void VisualFlashService::onProcessError(QProcess::ProcessError error)
 void VisualFlashService::onWatchdog()
 {
     if (m_task == Task::Idle || m_stoppingProcess) return;
+    recordFastbootResult(-1, QStringLiteral("application-timeout"));
+    if (m_fastbootMode) m_stopRequested = true;
     const bool item = m_role == Role::Item;
     const QString message = QStringLiteral("命令超时（%1 秒无响应），已终止。"
                                            "请检查设备连接、Root 授权与镜像大小。")
@@ -781,10 +845,12 @@ void VisualFlashService::onRateTick()
 
 void VisualFlashService::handleTableResult(int code, bool normal)
 {
-    Q_UNUSED(code)
-    Q_UNUSED(normal)
     const QString output = QString::fromUtf8(m_stdout + m_stderr);
     if (m_fastbootMode) {
+        if (!normal || FastbootDiagnostics::classify(output, false, false, code) != FastbootDiagnostics::FailureKind::None) {
+            finish(false, QStringLiteral("Fastboot 分区表读取失败，未采用不完整的返回结果。"));
+            return;
+        }
         const VisualFlash::TableSnapshot table =
             VisualFlash::parseFastbootTable(m_serial, output);
         if (table.partitions.isEmpty()) {
@@ -929,6 +995,7 @@ void VisualFlashService::skipRemaining()
 
 void VisualFlashService::finish(bool success, const QString &summary)
 {
+    ++m_generation;
     stopProcessThen([this, success, summary] {
         closeStreams();
         m_task = Task::Idle;

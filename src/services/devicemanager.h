@@ -9,6 +9,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QSet>
 #include <functional>
 
 // 共享设备监控：轮询 ADB/Fastboot，缓存信息，并以信号通知窗口。
@@ -164,6 +165,7 @@ private:
     bool isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const;
     // 探测结果是否属于当前轮次；暂停/模式切换后丢弃旧结果。
     bool isCurrentProbe(QProcess *process) const;
+    void markFastbootInfoFault(const QString &serial, const QString &reason);
     explicit DeviceManager(QObject *parent = nullptr);
     ~DeviceManager();
 
@@ -188,6 +190,8 @@ private:
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
     bool m_isPaused;          // 监控是否被暂停
     bool m_pauseInterruptedFastboot = false;
+    // Preserve a failed channel's snapshot without repeatedly sending getvar.
+    QSet<QString> m_faultedFastbootSerials;
     bool m_drainPending = false;
     quint64 m_drainGeneration = 0;
     bool m_manualPaused = false;

@@ -1,5 +1,6 @@
 #include "xiaomiflashservice.h"
 #include "deviceoperationlease.h"
+#include "fastbootdiagnostics.h"
 #include <QCryptographicHash>
 #include <QDir>
 #include <QFile>
@@ -103,13 +104,23 @@ XiaomiFlashService::XiaomiFlashService(QObject *parent) : QObject(parent) {
         m_probe.kill(); // Read-only devices/getvar probe, never the flashing process.
     });
     connect(&m_probe, &QProcess::started, this, [this] {
+        m_probePid = m_probe.processId();
+        FastbootDiagnostics::CommandTrace trace;
+        trace.source = QStringLiteral("xiaomi-preflight");
+        trace.serial = m_detectedSerial;
+        trace.arguments = m_probe.arguments();
+        trace.pid = m_probePid;
+        trace.reason = QStringLiteral("started");
+        FastbootDiagnostics::record(trace);
         if (m_probeCancelled || m_probeTimedOut) m_probe.kill();
     });
     connect(&m_probe, qOverload<int, QProcess::ExitStatus>(&QProcess::finished),
             this, &XiaomiFlashService::completeProbe);
     connect(&m_probe, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && m_checking)
+        if (error == QProcess::FailedToStart && m_checking) {
+            recordProbeResult(-1, QStringLiteral("start-failure"), m_probe.errorString());
             finish(false, "Fastboot 检测工具无法启动，未执行刷机：" + m_probe.errorString());
+        }
     });
     m_mismatchTimer.setSingleShot(true);
     m_mismatchTimer.setInterval(10000);
@@ -118,10 +129,22 @@ XiaomiFlashService::XiaomiFlashService(QObject *parent) : QObject(parent) {
         if (m_busy && !m_checking) emit progressInfo(QString("%1  |  Time:%2s").arg(m_transferRate).arg(m_elapsed.elapsed() / 1000));
     });
     connect(&m_process, &QProcess::readyReadStandardOutput, this, &XiaomiFlashService::readOutput);
+    connect(&m_process, &QProcess::started, this, [this] {
+        m_scriptPid = m_process.processId();
+        FastbootDiagnostics::CommandTrace trace;
+        trace.source = QStringLiteral("xiaomi-script");
+        trace.serial = m_detectedSerial;
+        trace.arguments = QStringList{QStringLiteral("script"), QFileInfo(m_package.script).fileName()};
+        trace.pid = m_scriptPid;
+        trace.reason = QStringLiteral("started");
+        FastbootDiagnostics::record(trace);
+    });
     connect(&m_process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this, &XiaomiFlashService::completeProcess);
     connect(&m_process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && m_busy)
+        if (error == QProcess::FailedToStart && m_busy) {
+            recordScriptResult(-1, QStringLiteral("start-failure"));
             finish(false, "无法启动线刷脚本：" + m_process.errorString());
+        }
     });
     connect(&m_mismatchTimer, &QTimer::timeout, this, [this] {
         if (!m_busy || !m_mismatchPending) return;
@@ -139,10 +162,11 @@ bool XiaomiFlashService::start(const Xiaomi::Package &package, QString *error) {
     if (!QFileInfo(package.script).isFile()) return fail("刷机脚本不存在，请重新选择刷机包。");
     m_package = package;
     if (!scriptUnchanged(error)) return false;
-    if (!DeviceOperationLease::acquire(this, error)) return false;
+    if (!DeviceOperationLease::acquire(this, error, DeviceOperationLease::OperationKind::Fastboot)) return false;
 
     m_package = package;
     m_busy = true;
+    ++m_generation;
     m_failed = false;
     m_scriptStarted = false;
     m_probeCancelled = m_probeTimedOut = false;
@@ -164,12 +188,7 @@ bool XiaomiFlashService::start(const Xiaomi::Package &package, QString *error) {
     emit log("正在检测 Fastboot 设备，尚未执行刷机脚本。\n");
     m_checking = true;
     emit checkingChanged(true);
-    DeviceOperationLease::whenReady(this, [this](bool ready) {
-        if (!m_busy) return;
-        if (!ready) { finish(false, "后台设备查询未能安全结束，未执行刷机脚本。"); return; }
-        if (m_probeCancelled) { finish(false, "已取消设备检测，未执行刷机脚本。"); return; }
-        beginProbe(false);
-    });
+    beginProbe(false);
     return true;
 }
 bool XiaomiFlashService::scriptUnchanged(QString *error) const {
@@ -192,14 +211,29 @@ bool XiaomiFlashService::scriptUnchanged(QString *error) const {
 }
 void XiaomiFlashService::beginProbe(bool product) {
     m_checkProduct = product;
-    emit progressInfo(product ? "正在检查设备响应（未开始刷机，可取消）" : "正在检测 Fastboot（未开始刷机，可取消）");
-    m_probe.setProgram(m_fastboot);
-    m_probe.setWorkingDirectory(QFileInfo(m_fastboot).absolutePath());
-    // Select only the read-only probe. The original BAT still receives no -s.
-    m_probe.setArguments(product ? QStringList{"-s", m_detectedSerial, "getvar", "product"} : QStringList{"devices"});
-    m_probeTimer.start();
-    m_probe.start();
-    m_probe.closeWriteChannel();
+    const quint64 generation = m_generation;
+    DeviceOperationLease::whenReady(this, [this, product, generation](bool ready) {
+        if (!m_busy || !m_checking || generation != m_generation) return;
+        if (m_probeCancelled) { finish(false, "已取消设备检测，未执行刷机脚本。"); return; }
+        const QString blocked = DeviceOperationLease::commandError(DeviceOperationLease::OperationKind::Fastboot);
+        if (!ready || !blocked.isEmpty()) {
+            const QString reason = !ready ? QStringLiteral("后台设备查询未能安全结束，未执行刷机脚本。") : blocked;
+            FastbootDiagnostics::recordEvent(QStringLiteral("xiaomi-preflight"), m_detectedSerial, reason);
+            finish(false, reason);
+            return;
+        }
+        emit progressInfo(product ? "正在检查设备响应（未开始刷机，可取消）" : "正在检测 Fastboot（未开始刷机，可取消）");
+        m_probe.setProgram(m_fastboot);
+        m_probe.setWorkingDirectory(QFileInfo(m_fastboot).absolutePath());
+        // Select only the read-only probe. The original BAT still receives no -s.
+        m_probe.setArguments(product ? QStringList{"-s", m_detectedSerial, "getvar", "product"} : QStringList{"devices"});
+        m_probeClock.start();
+        m_probePid = 0;
+        m_probeTraceActive = true;
+        m_probeTimer.start();
+        m_probe.start();
+        m_probe.closeWriteChannel();
+    });
 }
 void XiaomiFlashService::cancelCheck() {
     if (!m_checking) return;
@@ -211,9 +245,12 @@ void XiaomiFlashService::completeProbe(int code, QProcess::ExitStatus status) {
     if (!m_checking) return;
     m_probeTimer.stop();
     const QString output = QString::fromLocal8Bit(m_probe.readAllStandardOutput());
+    recordProbeResult(code, m_probeCancelled ? QStringLiteral("cancelled") :
+        FastbootDiagnostics::failureName(FastbootDiagnostics::classify(output, m_probeTimedOut,
+            false, code, status == QProcess::NormalExit)), output);
     if (m_probeCancelled) { finish(false, "已取消设备检测，未执行刷机脚本。"); return; }
     if (m_probeTimedOut) { finish(false, "Fastboot 设备检测超时，未执行刷机脚本。请检查驱动、连接和 Fastboot 模式后重试。"); return; }
-    if (status != QProcess::NormalExit || code != 0) {
+    if (status != QProcess::NormalExit || code != 0 || FastbootDiagnostics::isTransportFailure(output)) {
         emit log(output);
         finish(false, "Fastboot 设备检测失败，未执行刷机脚本。请检查驱动及设备连接。"); return;
     }
@@ -253,6 +290,20 @@ void XiaomiFlashService::completeProbe(int code, QProcess::ExitStatus status) {
     launchScript();
 }
 void XiaomiFlashService::launchScript() {
+    const quint64 generation = m_generation;
+    DeviceOperationLease::whenReady(this, [this, generation](bool ready) {
+        if (!m_busy || generation != m_generation) return;
+        const QString blocked = DeviceOperationLease::commandError(DeviceOperationLease::OperationKind::Fastboot);
+        if (!ready || !blocked.isEmpty()) {
+            const QString reason = !ready ? QStringLiteral("后台设备查询未能安全结束，未执行刷机脚本。") : blocked;
+            FastbootDiagnostics::recordEvent(QStringLiteral("xiaomi-script"), m_detectedSerial, reason);
+            finish(false, reason);
+            return;
+        }
+        launchScriptReady();
+    });
+}
+void XiaomiFlashService::launchScriptReady() {
     QString error;
     if (!scriptUnchanged(&error)) { finish(false, error); return; }
     if (!prepareRuntimeScript(&error)) { finish(false, error); return; }
@@ -270,6 +321,10 @@ void XiaomiFlashService::launchScript() {
     // No -s is appended: the selected official BAT receives exactly the same
     // command line as in the reference implementation.
     m_process.setNativeArguments("/d /v:off /s /c \"@echo off & \"%ORANGE_XIAOMI_SCRIPT%\"\"");
+    m_scriptClock.start();
+    m_scriptPid = 0;
+    m_scriptTraceActive = true;
+    m_diagnosticOutput.clear();
     m_process.start();
     // Avoid an accidental PAUSE keeping the operation and lease alive forever.
     m_process.closeWriteChannel();
@@ -386,10 +441,40 @@ void XiaomiFlashService::cleanupRuntimeScript() {
     QFile::remove(m_runtimeScript);
     m_runtimeScript.clear();
 }
+void XiaomiFlashService::recordProbeResult(int code, const QString &reason, const QString &output) {
+    if (!m_probeTraceActive) return;
+    m_probeTraceActive = false;
+    FastbootDiagnostics::CommandTrace trace;
+    trace.source = QStringLiteral("xiaomi-preflight");
+    trace.serial = m_detectedSerial;
+    trace.arguments = m_probe.arguments();
+    trace.pid = m_probePid;
+    trace.elapsedMs = m_probeClock.isValid() ? m_probeClock.elapsed() : 0;
+    trace.exitCode = code;
+    trace.reason = reason;
+    trace.output = output;
+    FastbootDiagnostics::record(trace);
+}
+void XiaomiFlashService::recordScriptResult(int code, const QString &reason) {
+    if (!m_scriptTraceActive) return;
+    m_scriptTraceActive = false;
+    FastbootDiagnostics::CommandTrace trace;
+    trace.source = QStringLiteral("xiaomi-script");
+    trace.serial = m_detectedSerial;
+    trace.arguments = QStringList{QStringLiteral("script"), QFileInfo(m_package.script).fileName()};
+    trace.pid = m_scriptPid;
+    trace.elapsedMs = m_scriptClock.isValid() ? m_scriptClock.elapsed() : 0;
+    trace.exitCode = code;
+    trace.reason = reason;
+    trace.output = QString::fromLocal8Bit(m_diagnosticOutput);
+    FastbootDiagnostics::record(trace);
+}
 void XiaomiFlashService::readOutput() {
     // Decode complete lines, not arbitrary pipe chunks (Chinese/multibyte log
     // characters can straddle readyRead signals).
-    m_pendingOutput += m_process.readAllStandardOutput();
+    const QByteArray data = m_process.readAllStandardOutput();
+    m_diagnosticOutput = (m_diagnosticOutput + data).right(16384);
+    m_pendingOutput += data;
     m_pendingOutput.replace('\r', '\n');
     qsizetype end = -1;
     while ((end = m_pendingOutput.indexOf('\n')) >= 0) {
@@ -408,6 +493,17 @@ bool XiaomiFlashService::isCommandEcho(const QString &line) {
     return prompt.match(line).hasMatch() || command.match(line).hasMatch();
 }
 void XiaomiFlashService::handleLine(const QString &line) {
+    if (FastbootDiagnostics::isTransportFailure(line)) {
+        FastbootDiagnostics::CommandTrace trace;
+        trace.source = QStringLiteral("xiaomi-script");
+        trace.serial = m_detectedSerial;
+        trace.arguments = QStringList{QStringLiteral("script"), QFileInfo(m_package.script).fileName()};
+        trace.pid = m_scriptPid;
+        trace.elapsedMs = m_scriptClock.isValid() ? m_scriptClock.elapsed() : 0;
+        trace.reason = FastbootDiagnostics::failureName(FastbootDiagnostics::classify(line));
+        trace.output = line;
+        FastbootDiagnostics::record(trace);
+    }
     if (line.trimmed().isEmpty()) return;
     emit log(line + "\n");
     const bool commandEcho = isCommandEcho(line);
@@ -505,10 +601,13 @@ void XiaomiFlashService::completeProcess(int code, QProcess::ExitStatus status) 
         handleLine(QString::fromLocal8Bit(tail));
     }
     const bool success = status == QProcess::NormalExit && code == 0 && !m_failed;
+    recordScriptResult(code, FastbootDiagnostics::failureName(FastbootDiagnostics::classify(
+        QString::fromLocal8Bit(m_diagnosticOutput), false, false, code, status == QProcess::NormalExit)));
     finish(success, success ? "小米线刷脚本执行完成（退出代码 0）。请结合日志确认设备状态。" : QString("小米线刷未成功（退出代码 %1），请检查日志。").arg(code));
 }
 void XiaomiFlashService::finish(bool success, const QString &message) {
     if (!m_busy) return;
+    ++m_generation;
     m_mismatchTimer.stop();
     m_statusTimer.stop();
     m_probeTimer.stop();

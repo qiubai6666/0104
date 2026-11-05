@@ -17,6 +17,7 @@
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QMessageBox>
@@ -109,8 +110,6 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
     m_proxy->setSourceModel(m_model);
 
     setupUi();
-    // RepairWindow 只监控 ADB；本窗口需要看到 Fastboot 与 FastbootD。
-    DeviceManager::instance()->ensureMonitoring();
     updateDeviceCard();
     updateSummary();
     updateActions();
@@ -166,7 +165,19 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
 
 VisualFlashWindow::~VisualFlashWindow()
 {
-    DeviceManager::instance()->releaseFullModeMonitoring();
+    if (m_monitoringReferenceHeld) {
+        m_monitoringReferenceHeld = false;
+        DeviceManager::instance()->releaseFullModeMonitoring();
+    }
+}
+
+void VisualFlashWindow::updateMonitoringReference()
+{
+    const bool needed = isVisible() || isBusy();
+    if (needed == m_monitoringReferenceHeld) return;
+    m_monitoringReferenceHeld = needed;
+    if (needed) DeviceManager::instance()->ensureMonitoring();
+    else DeviceManager::instance()->releaseFullModeMonitoring();
 }
 
 bool VisualFlashWindow::isBusy() const
@@ -511,6 +522,7 @@ void VisualFlashWindow::updateSummary()
 
 void VisualFlashWindow::updateActions()
 {
+    updateMonitoringReference();
     const bool busy = m_service->isBusy();
     const bool adb = DeviceManager::instance()->currentMode() == DeviceManager::ADB;
     const auto items = selectedItems();
@@ -584,6 +596,10 @@ void VisualFlashWindow::readTable()
 
 void VisualFlashWindow::autoReadTable()
 {
+    if (!isVisible()) {
+        m_autoReadDone = false;
+        return;
+    }
     if (m_service->isBusy()) return;
     // 刚打开时全模式监控可能还在首次探测，多等两次再判断是否真的没有设备。
     if (DeviceManager::instance()->currentMode() != DeviceManager::None) {
@@ -1166,6 +1182,7 @@ void VisualFlashWindow::endStep(const QString &partition, bool success,
 void VisualFlashWindow::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
+    updateMonitoringReference();
     if (event->spontaneous()) return;
     QTimer::singleShot(0, this, [this] {
         if (!isVisible() || isMinimized() || isMaximized()) return;
@@ -1179,6 +1196,12 @@ void VisualFlashWindow::showEvent(QShowEvent *event)
         m_autoReadDone = true;
         QTimer::singleShot(120, this, &VisualFlashWindow::autoReadTable);
     }
+}
+
+void VisualFlashWindow::hideEvent(QHideEvent *event)
+{
+    QWidget::hideEvent(event);
+    updateMonitoringReference();
 }
 
 void VisualFlashWindow::closeEvent(QCloseEvent *event)

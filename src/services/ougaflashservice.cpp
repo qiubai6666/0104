@@ -1,5 +1,6 @@
 #include "ougaflashservice.h"
 #include "deviceoperationlease.h"
+#include "fastbootdiagnostics.h"
 #include "ougaflashplanner.h"
 #include "ougapackage.h"
 #include <QDateTime>
@@ -147,7 +148,7 @@ bool OugaFlashService::acquire() {
     return false;
   clearPausedWait();
   QString error;
-  if (!DeviceOperationLease::acquire(this, &error)) {
+  if (!DeviceOperationLease::acquire(this, &error, DeviceOperationLease::OperationKind::Fastboot)) {
     emit finished(false, error);
     return false;
   }
@@ -356,7 +357,24 @@ void OugaFlashService::command(
   m_streamedOutput.clear();
   m_channelOutputRecorded = false;
   m_recordCommand = recordNative;
-  m_callback = std::move(cb);
+  m_callback = [this, args, cb = std::move(cb)](int code, bool normal, const QString &output) {
+    // A native USB error invalidates parsed values and cached state alike.
+    // FastbootD reboot delivery is the one existing acknowledged exception.
+    const bool deliveredModeSwitch = args == QStringList{"reboot", "fastboot"} &&
+        normal && code == 0 && output.contains("OKAY", Qt::CaseInsensitive);
+    if (FastbootDiagnostics::isTransportFailure(output) && !deliveredModeSwitch) {
+      endStep(false);
+      appendNative(output, true);
+      m_phaseFailed = true;
+      if (m_executing && !m_commandFlashTarget.isEmpty()) {
+        ++m_completed;
+        m_failedTargets << m_commandFlashTarget;
+      }
+      finish(false, "Fastboot 通信失败，已停止后续查询与刷写；请检查连接后重试。");
+      return;
+    }
+    if (cb) cb(code, normal, output);
+  };
   m_commandFlashTarget = args.value(0) == "flash" ? args.value(1) : QString();
   if ((m_executing || m_logSession) && m_recordCommand) {
     const QString timestamp = QDateTime::currentDateTime().toString("[HH:mm:ss] ");
@@ -376,6 +394,12 @@ void OugaFlashService::command(
     if (!m_busy || generation != m_generation) return;
     if (!ready || m_stop) {
       finish(false, m_stop ? "已请求停止；不会启动下一条命令" : "后台设备查询未能安全结束，未发送命令");
+      return;
+    }
+    const QString blocked = DeviceOperationLease::commandError(DeviceOperationLease::OperationKind::Fastboot);
+    if (!blocked.isEmpty()) {
+      FastbootDiagnostics::recordEvent(QStringLiteral("ouga-flash"), m_serial, blocked);
+      finish(false, blocked);
       return;
     }
     if (args.value(0) == "reboot") {

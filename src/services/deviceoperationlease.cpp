@@ -67,6 +67,13 @@ void DeviceOperationLease::whenReady(QObject *context, ReadyCallback completed) 
   if (check) check(context, std::move(completed));
   else completed(true);
 }
+void DeviceOperationLease::setCommandCheck(std::function<QString(OperationKind)> check) {
+  instance()->m_commandCheck = std::move(check);
+}
+QString DeviceOperationLease::commandError(OperationKind kind) {
+  const auto check = instance()->m_commandCheck;
+  return check ? check(kind) : QString();
+}
 bool DeviceOperationLease::eventFilter(QObject *watched, QEvent *event) {
   if (event->type() == QEvent::Close && blocksApplicationExit() &&
       !watched->property(RetainedWindowProperty).toBool()) {

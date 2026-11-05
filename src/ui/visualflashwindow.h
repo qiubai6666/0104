@@ -33,11 +33,13 @@ public:
 
 protected:
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private:
     friend class DeviceOperationTests;
     void setupUi();
+    void updateMonitoringReference();
     void updateDeviceCard();
     void updateSummary();
     void updateActions();
@@ -96,6 +98,7 @@ private:
     QString m_readbackDirectory;
     QString m_backupDirectory;
     bool m_autoReadDone = false;
+    bool m_monitoringReferenceHeld = false;
     bool m_tableRead = false;
     int m_autoReadAttempts = 0;
 };

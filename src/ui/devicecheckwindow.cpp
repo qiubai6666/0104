@@ -6,6 +6,7 @@
 #include "resourceextractor.h"
 #include "uihelper.h"
 #include "devicemanager.h"
+#include "fastbootdiagnostics.h"
 
 #include <QAbstractScrollArea>
 #include <QApplication>
@@ -50,6 +51,7 @@
 #include <QtMath>
 #include <cmath>
 #include <functional>
+#include <memory>
 
 namespace {
 
@@ -1143,29 +1145,12 @@ QString decodeProcessOutput(QProcess *process)
 
 bool isUsbWriteTimeout(const QString &output)
 {
-    return output.contains(QStringLiteral("(121)"))
-        || output.contains(QStringLiteral("信号灯超时时间已到"));
+    return FastbootDiagnostics::classify(output) == FastbootDiagnostics::FailureKind::UsbTimeout121;
 }
 
 bool isUsbTransportFailure(const QString &output)
 {
-    static const QStringList patterns = {
-        QStringLiteral("AdbWriteEndpointSync"),
-        QStringLiteral("(121)"),
-        QStringLiteral("信号灯超时时间已到"),
-        QStringLiteral("Write to device failed"),
-        QStringLiteral("no link"),
-        QStringLiteral("Too many links"),
-        QStringLiteral("USB Error"),
-        QStringLiteral("status read failed"),
-        QStringLiteral("device disconnected"),
-        QStringLiteral("failed to write"),
-        QStringLiteral("failed to read")
-    };
-    for (const QString &pattern : patterns) {
-        if (output.contains(pattern, Qt::CaseInsensitive)) return true;
-    }
-    return false;
+    return FastbootDiagnostics::isTransportFailure(output);
 }
 
 int flashTimeoutMs(const char *name, int fallback)
@@ -1263,8 +1248,6 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
         updateUIForMode(DeviceManager::instance()->currentMode());
     });
 
-    manager->ensureMonitoring();
-
     updateUIForMode(manager->currentMode());
 
     const QString deviceInfo = manager->getDeviceDetails();
@@ -1290,7 +1273,25 @@ DeviceCheckWindow::~DeviceCheckWindow()
     }
     DeviceManager::instance()->endConsoleSession(this);
     finishOperation();
-    DeviceManager::instance()->releaseFullModeMonitoring();
+    if (monitoringReferenceHeld) {
+        monitoringReferenceHeld = false;
+        DeviceManager::instance()->releaseFullModeMonitoring();
+    }
+}
+
+void DeviceCheckWindow::updateMonitoringReference()
+{
+    const bool needed = isVisible() || operationInProgress;
+    if (needed == monitoringReferenceHeld) return;
+    monitoringReferenceHeld = needed;
+    if (needed) DeviceManager::instance()->ensureMonitoring();
+    else DeviceManager::instance()->releaseFullModeMonitoring();
+}
+
+void DeviceCheckWindow::showEvent(QShowEvent *event)
+{
+    QWidget::showEvent(event);
+    updateMonitoringReference();
 }
 
 void DeviceCheckWindow::closeEvent(QCloseEvent *event)
@@ -1307,6 +1308,7 @@ void DeviceCheckWindow::hideEvent(QHideEvent *event)
     closeDeviceDetails(false);
     setDropHighlight(false);
     QWidget::hideEvent(event);
+    updateMonitoringReference();
 }
 
 void DeviceCheckWindow::resizeEvent(QResizeEvent *event)
@@ -1342,6 +1344,7 @@ bool DeviceCheckWindow::beginOperation(DeviceOperationLease::OperationKind kind)
     closeRebootPopup(false);
     operationSerial = serial;
     operationInProgress = true;
+    updateMonitoringReference();
     ++operationGeneration;
     flashStep = FlashStep::Idle;
     autoRecoveryUsed = false;
@@ -1399,12 +1402,13 @@ void DeviceCheckWindow::finishOperation()
     systemRecoveryUsed = false;
     recoveryProbeFailures = 0;
     recoverySawAbsent = false;
+    operationInProgress = false;
+    updateMonitoringReference();
     DeviceOperationLease::release(this);
     if (monitoringPausedByOperation) {
         monitoringPausedByOperation = false;
         DeviceManager::instance()->resumeMonitoring();
     }
-    operationInProgress = false;
     operationLabelText.clear();
     closeRebootPopup(false);
     updateUIForMode(DeviceManager::instance()->currentMode());
@@ -1440,6 +1444,10 @@ void DeviceCheckWindow::startDeviceCommand(QProcess *process, DeviceManager::Dev
         if (!target || target != currentProcess || !operationInProgress || operationSerial != serial) return;
         QString error = verificationError;
         if (error.isEmpty()) validateOperation(mode, &error);
+        if (error.isEmpty() && mode == DeviceManager::Fastboot
+            && DeviceManager::instance()->externalFastbootRunning()) {
+            error = QStringLiteral("其他终端或工具正在运行 Fastboot，本条命令未执行。");
+        }
         if (!error.isEmpty()) {
             releaseOperationProcess(target);
             if (!fileTransfer.files.isEmpty()) {
@@ -1449,6 +1457,36 @@ void DeviceCheckWindow::startDeviceCommand(QProcess *process, DeviceManager::Dev
                 UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备已变化", error, this);
             }
             return;
+        }
+        if (mode == DeviceManager::Fastboot) {
+            auto trace = std::make_shared<FastbootDiagnostics::CommandTrace>();
+            auto clock = std::make_shared<QElapsedTimer>();
+            trace->source = QStringLiteral("device-check-reboot");
+            trace->serial = serial;
+            trace->arguments = deviceArguments(arguments);
+            connect(target, &QProcess::started, target, [target, trace, clock] {
+                clock->start();
+                trace->pid = target->processId();
+                trace->reason = QStringLiteral("command-start");
+                FastbootDiagnostics::record(*trace);
+            });
+            connect(target, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                    target, [target, trace, clock](int code, QProcess::ExitStatus status) {
+                trace->elapsedMs = clock->isValid() ? clock->elapsed() : 0;
+                trace->exitCode = code;
+                trace->output = target->property("orangeFastbootTraceOutput").toString();
+                trace->reason = FastbootDiagnostics::failureName(
+                    FastbootDiagnostics::classify(trace->output, false, false, code,
+                                                 status == QProcess::NormalExit));
+                FastbootDiagnostics::record(*trace);
+            });
+            connect(target, &QProcess::errorOccurred, target,
+                    [target, trace](QProcess::ProcessError error) {
+                if (error != QProcess::FailedToStart) return;
+                trace->reason = QStringLiteral("start-failure");
+                trace->output = target->errorString();
+                FastbootDiagnostics::record(*trace);
+            });
         }
         target->start(mode == DeviceManager::ADB ? ResourceExtractor::getAdbPath()
                                                  : ResourceExtractor::getFastbootPath(),
@@ -2973,6 +3011,8 @@ void DeviceCheckWindow::onRebootButtonClicked()
     connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process, mode](int exitCode, QProcess::ExitStatus status) {
         const QString error = decodeProcessOutput(process);
+        if (mode == DeviceManager::Fastboot)
+            process->setProperty("orangeFastbootTraceOutput", error);
         releaseOperationProcess(process);
         if (exitCode == 0 && status == QProcess::NormalExit) {
             finishOperation();
@@ -3355,9 +3395,24 @@ void DeviceCheckWindow::runFastbootCommand(
     commandDescription = (useAdb ? QStringLiteral("adb ") : QStringLiteral("fastboot "))
         + arguments.mid(0, arguments.value(0) == QStringLiteral("flash") ? 2 : arguments.size()).join(' ');
     commandTimeoutReason.clear();
+    commandArguments = deviceArguments(arguments);
+    commandProcessId = 0;
+    commandUsesAdb = useAdb;
     if (!label.isEmpty()) setOperationLabel(label);
 
     QProcess *process = createOperationProcess(false);
+    connect(process, &QProcess::started, this, [this, process, generation] {
+        if (generation != commandGeneration || process != currentProcess) return;
+        commandProcessId = process->processId();
+        if (commandUsesAdb) return;
+        FastbootDiagnostics::CommandTrace trace;
+        trace.source = QStringLiteral("device-check-flash/") + flashStageText();
+        trace.serial = operationSerial;
+        trace.arguments = commandArguments;
+        trace.pid = commandProcessId;
+        trace.reason = QStringLiteral("command-start");
+        FastbootDiagnostics::record(trace);
+    });
     auto consume = [this, process, generation](bool standardChannel) {
         if (generation != commandGeneration || process != currentProcess) return;
         const QByteArray chunk = standardChannel ? process->readAllStandardOutput()
@@ -3434,6 +3489,20 @@ void DeviceCheckWindow::completeFastbootCommand(quint64 generation, bool timedOu
     result.output = decodeCommandOutput(commandStdout, commandStderr);
     if (result.startFailed && result.output.isEmpty()) {
         result.output = QStringLiteral("无法启动 fastboot");
+    }
+    if (!commandUsesAdb) {
+        FastbootDiagnostics::CommandTrace trace;
+        trace.source = QStringLiteral("device-check-flash/") + flashStageText();
+        trace.serial = operationSerial;
+        trace.arguments = commandArguments;
+        trace.pid = commandProcessId;
+        trace.elapsedMs = commandClock.elapsed();
+        trace.exitCode = result.exitCode;
+        trace.reason = FastbootDiagnostics::failureName(FastbootDiagnostics::classify(
+            result.output, timedOut, result.startFailed, result.exitCode, result.normalExit));
+        if (timedOut) trace.reason += QStringLiteral(": ") + commandTimeoutReason;
+        trace.output = result.output;
+        FastbootDiagnostics::record(trace);
     }
     result.released = releaseOperationProcess(process);
     lastCommandReport = QStringLiteral("%1 | %2 | %3 ms | exit=%4 | %5\n%6")

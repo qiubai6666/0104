@@ -345,7 +345,7 @@ void OugaFlashWindow::rescueDialog() {
     return;
   }
   QString error;
-  if (!DeviceOperationLease::acquire(m_service, &error)) {
+  if (!DeviceOperationLease::acquire(m_service, &error, DeviceOperationLease::OperationKind::Fastboot)) {
     log(error);
     return;
   }

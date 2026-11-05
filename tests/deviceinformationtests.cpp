@@ -157,6 +157,7 @@ private slots:
         QCOMPARE(queryCount("current-slot"), 0);
         manager->resumeMonitoring();
         setting("product.delay", 0);
+        manager->setDetectedDevice(DeviceManager::None, QString());
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
         {
@@ -175,6 +176,206 @@ private slots:
         QCOMPARE(queryCount("current-slot"), 0);
         QCOMPARE(queryCount("unlocked"), 0);
         QVERIFY(manager->getDeviceDetails().contains(QStringLiteral("未知")));
+    }
+    void fastbootNativeTransportFailureStopsQueryChain_data() {
+        QTest::addColumn<QString>("output");
+        QTest::newRow("windows-121") << QStringLiteral("FAILED (AdbWriteEndpointSync failed: 信号灯超时时间已到 (121))");
+        QTest::newRow("english-121") << QStringLiteral("FAILED (AdbWriteEndpointSync failed: The semaphore timeout period has expired. (121))");
+        QTest::newRow("read-failure") << QStringLiteral("FAILED (status read failed (Too many links))");
+    }
+    void fastbootNativeTransportFailureStopsQueryChain() {
+        QFETCH(QString, output);
+        setting("product.value", output);
+        setting("product.code", 1);
+        select(DeviceManager::Fastboot);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        QCOMPARE(queryCount("product"), 1);
+        QCOMPARE(queryCount("current-slot"), 0);
+        QCOMPARE(queryCount("unlocked"), 0);
+        manager->m_infoRefreshTimer.invalidate();
+        manager->updatePolledDeviceInfo();
+        QTest::qWait(100);
+        QCOMPARE(queryCount("product"), 1);
+    }
+    void unsupportedFastbootVariableDoesNotStopQueryChain() {
+        setting("product.value", "FAILED (remote: 'GetVar Variable Not found')");
+        setting("product.code", 1);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot(QStringLiteral("未知")));
+        QCOMPARE(queryCount("product"), 1);
+        QCOMPARE(queryCount("current-slot"), 1);
+        QCOMPARE(queryCount("unlocked"), 1);
+    }
+    void fastbootFaultKeepsSnapshotAndWaitsForExplicitRefresh() {
+        setting("mode", "fastboot");
+        manager->ensureMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        setting("product.value", "FAILED (AdbWriteEndpointSync failed: timeout (121))");
+        setting("product.code", 1);
+        manager->updateDeviceInfo();
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        QCOMPARE(manager->getDeviceInfo(), snapshot());
+        const int failedCount = queryCount("product");
+        const int probes = commandCount("fastboot", "devices");
+        setting("product.value", "product: recovered");
+        setting("product.code", 0);
+        manager->m_infoRefreshTimer.invalidate();
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("fastboot", "devices") > probes, 3000);
+        QCOMPARE(queryCount("product"), failedCount);
+        manager->refreshDevices();
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot("recovered"));
+        QCOMPARE(queryCount("product"), failedCount + 1);
+    }
+    void fastbootFaultCanRecoverAfterReconnect() {
+        setting("product.value", "FAILED (AdbWriteEndpointSync failed: timeout (121))");
+        setting("product.code", 1);
+        select(DeviceManager::Fastboot);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        manager->setDetectedDevice(DeviceManager::None, QString());
+        setting("product.value", "product: reconnected");
+        setting("product.code", 0);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot("reconnected"));
+    }
+    void failedFastbootEnumerationsKeepFaultAndSuppressFurtherQueries_data() {
+        QTest::addColumn<int>("exitCode");
+        QTest::newRow("exit-zero") << 0;
+        QTest::newRow("exit-one") << 1;
+    }
+    void failedFastbootEnumerationsKeepFaultAndSuppressFurtherQueries() {
+        QFETCH(int, exitCode);
+        setting("mode", "fastboot");
+        manager->ensureMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        manager->m_checkTimer->stop();
+        QTRY_VERIFY(!manager->m_isChecking);
+        const int initialQueries = commandCount("fastboot", "getvar");
+        const QString originalDetails = manager->getDeviceDetails();
+        setting("fastboot.devices", "first\tfastboot\nFAILED (AdbWriteEndpointSync failed: semaphore timeout (121))\n");
+        setting("fastboot.devices.code", exitCode);
+        for (int i = 0; i < 4; ++i) {
+            manager->checkDeviceStatus();
+            QTRY_VERIFY(!manager->m_isChecking);
+            QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+            QCOMPARE(manager->getDeviceDetails(), originalDetails);
+            QVERIFY(manager->m_faultedFastbootSerials.contains("first"));
+        }
+        setting("fastboot.devices", "first\tfastboot\n");
+        setting("fastboot.devices.code", 0);
+        manager->m_infoRefreshTimer.invalidate();
+        manager->checkDeviceStatus();
+        QTRY_VERIFY(!manager->m_isChecking);
+        QVERIFY(manager->m_faultedFastbootSerials.contains("first"));
+        QCOMPARE(commandCount("fastboot", "getvar"), initialQueries);
+        QCOMPARE(manager->getDeviceInfo(), snapshot());
+    }
+    void targetVerificationRejectsTransportFailureDespiteMatchingSerial() {
+        select(DeviceManager::Fastboot);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        const int initialQueries = commandCount("fastboot", "getvar");
+        setting("fastboot.devices", "first\tfastboot\nFAILED (status read failed (Too many links))\n");
+        bool completed = false;
+        DeviceManager::TargetPresence presence = DeviceManager::TargetPresence::Present;
+        manager->probeTargetPresence(DeviceManager::Fastboot, "first", this,
+            [&](DeviceManager::TargetPresence value, const QString &reason) {
+                presence = value; completed = true; QVERIFY(!reason.isEmpty());
+            });
+        QTRY_VERIFY(completed);
+        QCOMPARE(presence, DeviceManager::TargetPresence::Unknown);
+        QVERIFY(manager->m_faultedFastbootSerials.contains("first"));
+        manager->updateDeviceInfo();
+        QCOMPARE(commandCount("fastboot", "getvar"), initialQueries);
+    }
+    void stoppedFastbootTraceSurvivesDisconnectedProcessSignals() {
+        const QByteArray previousLog = qgetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+        const auto restoreLog = qScopeGuard([previousLog] {
+            if (previousLog.isNull()) qunsetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+            else qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", previousLog);
+        });
+        const QString logPath = fixturePath + "/device-channel.log";
+        qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", logPath.toUtf8());
+        setting("mode", "fastboot");
+        setting("fastboot.devices.delay", 10000);
+        manager->ensureMonitoring();
+        const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
+        QTRY_COMPARE(commandCount("fastboot", "devices"), 1);
+        QProcess *process = manager->m_fastbootCheckProcess;
+        const qint64 pid = process->processId();
+        QVERIFY(pid > 0);
+        manager->stopMonitoring();
+        QObject::disconnect(process, nullptr, nullptr, nullptr);
+        QTRY_COMPARE(process->state(), QProcess::NotRunning);
+        QTRY_VERIFY(!process->property("orangeFastbootTraceOpen").toBool());
+        int started = 0, finished = 0;
+        for (const QByteArray &line : load(logPath).split('\n')) {
+            const QJsonObject entry = QJsonDocument::fromJson(line).object();
+            if (entry.value("source").toString() != "device-enumeration") continue;
+            QCOMPARE(qint64(entry.value("pid").toDouble()), pid);
+            if (entry.value("reason").toString() == "started") ++started;
+            else {
+                ++finished;
+                QCOMPARE(entry.value("reason").toString(), QStringLiteral("monitor-stopped"));
+                QCOMPARE(entry.value("exitCode").toInt(), process->exitCode());
+            }
+        }
+        QCOMPARE(started, 1);
+        QCOMPARE(finished, 1);
+    }
+    void completedInterruptedDrainStillRejectsTargetVerification() {
+        setting("product.delay", 10000);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("product"), 1);
+        manager->pauseMonitoring();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_drainPending, 4000);
+        const int probes = commandCount("fastboot", "devices");
+        bool completed = false;
+        DeviceManager::TargetPresence presence = DeviceManager::TargetPresence::Present;
+        manager->probeTargetPresence(DeviceManager::Fastboot, "first", this,
+            [&](DeviceManager::TargetPresence value, const QString &reason) {
+                presence = value; completed = true; QVERIFY(!reason.isEmpty());
+            });
+        QVERIFY(completed);
+        QCOMPARE(presence, DeviceManager::TargetPresence::Unknown);
+        QCOMPARE(commandCount("fastboot", "devices"), probes);
+    }
+    void naturalTransportFailureDuringDrainRejectsHandoff() {
+        setting("product.delay", 300);
+        setting("product.value", "FAILED (AdbWriteEndpointSync failed: timeout (121))");
+        setting("product.code", 1);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("product"), 1);
+        bool completed = false, ready = true;
+        manager->quiesceDeviceChannels(this, [&](bool value) { ready = value; completed = true; });
+        QTRY_VERIFY(completed);
+        QVERIFY(!ready);
+        QCOMPARE(queryCount("current-slot"), 0);
+    }
+    void releasingFullMonitoringFinishesCurrentQueryAndKeepsCache() {
+        setting("mode", "fastboot");
+        manager->ensureAdbOnlyMonitoring();
+        const auto adbMonitoring = qScopeGuard([this] { manager->releaseAdbOnlyMonitoring(); });
+        manager->ensureMonitoring();
+        QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        setting("product.delay", 300);
+        manager->updateDeviceInfo();
+        QTRY_COMPARE(queryCount("product"), 2);
+        QProcess *query = manager->m_infoProcess;
+        const int slotsBefore = queryCount("current-slot");
+        manager->releaseFullModeMonitoring();
+        QTRY_COMPARE(query->state(), QProcess::NotRunning);
+        QCOMPARE(query->exitStatus(), QProcess::NormalExit);
+        QCOMPARE(query->exitCode(), 0);
+        QCOMPARE(queryCount("current-slot"), slotsBefore);
+        QTRY_VERIFY(!manager->m_infoQueryActive);
+        const int probes = commandCount("adb", "devices");
+        QTRY_VERIFY_WITH_TIMEOUT(commandCount("adb", "devices") > probes, 3000);
+        QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
+        QCOMPARE(manager->getDeviceInfo(), snapshot());
     }
     void pollingReusesRecentInfoButExplicitRefreshStillWorks() {
         manager->ensureAdbOnlyMonitoring();
@@ -215,6 +416,7 @@ private slots:
         setting("ro.boot.slot_suffix.delay", 1300);
         DeviceCheckWindow window;
         QSignalSpy spy(manager, &DeviceManager::deviceInfoUpdated);
+        window.show();
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
         QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
         QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
@@ -231,6 +433,7 @@ private slots:
     void slowFastbootSlotIsNotRestartedByPolling() {
         setting("mode", "fastboot"); setting("current-slot.delay", 1300);
         DeviceCheckWindow window;
+        window.show();
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
         QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
         QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
@@ -428,7 +631,8 @@ private slots:
         QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::NotRunning);
 
         setting("product.delay", 0);
-        manager->updateDeviceInfo();
+        manager->setDetectedDevice(DeviceManager::None, QString());
+        select(DeviceManager::Fastboot, "first");
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceDetails(),
             QStringLiteral("设备代号：alpha\n活动分区：a\n解锁状态：已解锁"), 5000);
         QTRY_VERIFY(!manager->m_infoQueryActive);
@@ -524,6 +728,7 @@ private slots:
     }
     void manualPauseStopsPollingAndKeepsSnapshot() {
         DeviceCheckWindow window;
+        window.show();
         QTRY_COMPARE_WITH_TIMEOUT(manager->getDeviceInfo(), snapshot(), 6000);
         QTRY_COMPARE_WITH_TIMEOUT(window.codenameValueLabel->text(), QStringLiteral("alpha"), 3000);
         QTRY_VERIFY(!manager->m_infoQueryActive);
@@ -831,6 +1036,7 @@ private slots:
     }
     void detectionCardContainsOnlyRequestedFields() {
         DeviceCheckWindow window;
+        window.show();
         QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
         QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
@@ -985,6 +1191,7 @@ private slots:
         QFETCH(bool, longKernel);
         if (longKernel) setting("uname.value", "6.1.0-android14-" + QString("orange-g1234567890-").repeated(4));
         DeviceCheckWindow window;
+        window.show();
         QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
         QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
         window.show();
@@ -1048,6 +1255,7 @@ private slots:
     }
     void detectionReplacementShowsFetchingNotOldDevice() {
         DeviceCheckWindow window;
+        window.show();
         QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
         freezePolling();
         setting("ro.product.device.delay", 500); select(DeviceManager::ADB, "second");
@@ -1164,15 +1372,16 @@ int helperMain(QCoreApplication &app) {
         // Slow probes let tests prove that late results are discarded after a
         // pause or a mode switch instead of overwriting the newer state.
         const int delay = object.value(base + ".devices.delay").toInt();
+        const int code = object.value(base + ".devices.code").toInt();
         if (delay > 0) {
-            QTimer::singleShot(delay, &app, [&app, output]() {
+            QTimer::singleShot(delay, &app, [&app, output, code]() {
                 std::printf("%s", output.toLocal8Bit().constData());
-                app.exit(0);
+                app.exit(code);
             });
             return app.exec();
         }
         std::printf("%s", output.toLocal8Bit().constData());
-        return 0;
+        return code;
     }
     const bool second = serial != "first";
     QString key = base == "adb" ? args.value(2) : args.value(1);

@@ -2112,9 +2112,107 @@ private slots:
     QVERIFY(QDir().mkpath(dir));
     testResourceDirectory = dir + "/nonexistent-tools";
     DeviceOperationLease::setIdleCheck({});
+    DeviceOperationLease::setCommandCheck({});
+    DeviceOperationLease::setReadyCheck({});
   }
   void cleanup() {
+    DeviceOperationLease::setCommandCheck({});
+    DeviceOperationLease::setReadyCheck({});
     QVERIFY2(!DeviceOperationLease::owner(), "Leaked device lease");
+  }
+  void fastbootLeaseRejectsUnsafeHandoff() {
+    FakeRunner runner;
+    OugaFlashService service(&runner); configure(service);
+    DeviceOperationLease::ReadyCallback release;
+    DeviceOperationLease::setReadyCheck([&release](QObject *, DeviceOperationLease::ReadyCallback done) {
+      release = std::move(done);
+    });
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    service.readPartitionTable(runner.device);
+    QCOMPARE(DeviceOperationLease::activeKind(), DeviceOperationLease::OperationKind::Fastboot);
+    QVERIFY(runner.trace.isEmpty());
+    QVERIFY(bool(release));
+    release(false);
+    QCOMPARE(done.size(), 1);
+    QVERIFY(!done.first()[0].toBool());
+    QVERIFY(runner.trace.isEmpty());
+  }
+  void lateExternalCommandStopsNextFastboot() {
+    FakeRunner runner;
+    OugaFlashService service(&runner); configure(service);
+    int checks = 0;
+    DeviceOperationLease::setCommandCheck([&checks](DeviceOperationLease::OperationKind kind) {
+      if (kind != DeviceOperationLease::OperationKind::Fastboot) return QString();
+      return ++checks > 1 ? QStringLiteral("test-external-fastboot") : QString();
+    });
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    service.probe(runner.device.serial);
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 3000);
+    QVERIFY(!done.first()[0].toBool());
+    QVERIFY(done.first()[1].toString().contains("test-external-fastboot"));
+    QCOMPARE(runner.trace.size(), 1);
+  }
+  void nativeTransportStopsQueryChain_data() {
+    QTest::addColumn<QString>("query");
+    for (const QString query : {"mode", "mode-fallback", "unlock", "slot-probe", "slot-resolve", "slot-cached"})
+      QTest::newRow(qPrintable(query)) << query;
+  }
+  void nativeTransportStopsQueryChain() {
+    QFETCH(QString, query);
+    FakeRunner runner;
+    const QString fault = "AdbWriteEndpointSync failed: semaphore timeout (121)";
+    QString failedCommand;
+    if (query == "mode" || query == "mode-fallback") {
+      failedCommand = query == "mode" ? "getvar is-userspace" : "getvar all";
+      if (query == "mode-fallback") runner.userspaceOutput = [] { return QString("FAILED (remote: unsupported variable)"); };
+      runner.failOutput = "is-userspace: yes\n" + fault;
+    } else if (query == "unlock") {
+      failedCommand = "getvar unlocked";
+      runner.failOutput = "unlocked: yes\n" + fault;
+    } else {
+      failedCommand = "getvar current-slot";
+      runner.failOutput = "current-slot: a\n" + fault;
+    }
+    runner.failCode = 0;
+    if (query == "slot-cached") {
+      runner.slotOutput = [fault](int count) { return count == 1 ? QString("current-slot: a") : "current-slot: a\n" + fault; };
+    } else {
+      runner.failAt = failedCommand;
+    }
+    OugaFlashService service(&runner); configure(service);
+    QSignalSpy ready(&service, &OugaFlashService::deviceReady);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    if (query == "slot-resolve" || query == "slot-cached")
+      service.resolveFullSlot(runner.device, true);
+    else
+      service.probe(runner.device.serial, query != "mode" && query != "mode-fallback");
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 3000);
+    QVERIFY(!done.first()[0].toBool());
+    QVERIFY(ready.isEmpty());
+    QCOMPARE(runner.trace.last(), failedCommand);
+    if (query == "slot-cached") QCOMPARE(runner.trace, QStringList({failedCommand, failedCommand}));
+    QVERIFY(!runner.trace.contains("getvar has-slot:boot"));
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+  void nativeTransportStopsContinueOnFailure() {
+    FakeRunner runner;
+    OugaFlashService service(&runner); configure(service);
+    Plan plan; QString error;
+    QVERIFY2(OugaFlashPlanner::build(images(), runner.device, options(FlashMode::OnlyFastbootd), &plan, &error), qPrintable(error));
+    auto step = std::find_if(plan.steps.cbegin(), plan.steps.cend(), [](const Step &item) {
+      return item.arguments.value(0) == "flash" && item.continueOnFailure;
+    });
+    QVERIFY(step != plan.steps.cend());
+    runner.failAt = step->arguments.mid(0, 2).join(' ');
+    runner.failOutput = "AdbWriteEndpointSync failed: semaphore timeout (121)";
+    runner.failCode = 0;
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    service.execute(plan);
+    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 3000);
+    QVERIFY(!done.first()[0].toBool());
+    QVERIFY(runner.trace.last().startsWith(runner.failAt + ' '));
+    QVERIFY(!runner.trace.contains("reboot"));
+    QVERIFY(!DeviceOperationLease::owner());
   }
   void payloadDeviceModel_data() {
     QTest::addColumn<QByteArray>("properties");
@@ -4138,7 +4236,8 @@ private slots:
         : scenario == "repair" ? std::optional<bool>(false) : std::nullopt;
     service.probe(runner.device.serial, !independent, required, scenario == "sale-fbd", scenario == "repair");
     QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 2000);
-    QVERIFY(done[0][0].toBool());
+    QCOMPARE(done[0][0].toBool(), scenario != "unknown-unlock");
+    QCOMPARE(ready.count(), int(scenario != "unknown-unlock"));
     QStringList expected = {"devices", "devices", "devices"};
     if (required.has_value()) expected << "getvar is-userspace";
     if (!independent) {
@@ -6520,7 +6619,8 @@ private slots:
         << QString("unrecognized response") << false << false << true;
     for (const QString error : {"", "Write to device failed", "no link", "Too many links", "USB Error",
                                "device disconnected", "device not found", "status read failed",
-                               "failed to read", "failed to write", "< waiting for any device >"})
+                               "failed to read", "failed to write", "< waiting for any device >",
+                               "FAILED (AdbWriteEndpointSync failed: semaphore timeout (121))"})
       QTest::newRow(qPrintable("transport-" + error)) << error
           << QString("Device unlocked: true") << false << false << false;
   }
@@ -6538,11 +6638,14 @@ private slots:
     QSignalSpy done(&service, &OugaFlashService::finished);
     service.probe(runner.device.serial);
     QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 3000);
-    QVERIFY(done.first()[0].toBool());
-    QCOMPARE(ready.size(), 1);
-    const Device state = qvariant_cast<Device>(ready.first()[0]);
-    QCOMPARE(state.unlockKnown, known);
-    if (known) QCOMPARE(state.unlocked, unlocked);
+    const bool nativeTransport = !direct.trimmed().isEmpty() && transportFailure(direct);
+    QCOMPARE(done.first()[0].toBool(), !nativeTransport);
+    QCOMPARE(ready.size(), int(!nativeTransport));
+    if (!nativeTransport) {
+      const Device state = qvariant_cast<Device>(ready.first()[0]);
+      QCOMPARE(state.unlockKnown, known);
+      if (known) QCOMPARE(state.unlocked, unlocked);
+    }
     QCOMPARE(runner.trace.contains("oem device-info"), fallback);
     QVERIFY(!runner.trace.contains("getvar product"));
     for (const QString &command : runner.trace)
@@ -8293,10 +8396,12 @@ private slots:
     window.findChild<QCheckBox *>("FlashABCheckBox")->setChecked(scenario == "ab-cancel");
     auto log = window.findChild<QPlainTextEdit *>("OugaFlashLogTextBox");
     int saved = 0, rejected = 0;
-    bool continuousLease = true, stopIssued = false;
+    bool continuousLease = true, continuousFastbootLease = true, stopIssued = false;
     bool overlayClosedBeforeSummary = true;
     connect(service, &OugaFlashService::finished, &window, [&] {
       if (window.isBusy() && DeviceOperationLease::owner() != service) continuousLease = false;
+      if (window.isBusy() && DeviceOperationLease::activeKind() != DeviceOperationLease::OperationKind::Fastboot)
+        continuousFastbootLease = false;
     });
     connect(service, &OugaFlashService::log, &window, [&](const QString &line) {
       if (line.startsWith("刷机日志已自动保存在:")) ++saved;
@@ -8306,6 +8411,7 @@ private slots:
     QTimer answer;
     connect(&answer, &QTimer::timeout, &window, [&] {
       if (auto dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget())) {
+        continuousFastbootLease &= DeviceOperationLease::activeKind() == DeviceOperationLease::OperationKind::Fastboot;
         if (scenario == "ab-cancel") {
           QCOMPARE(dialog->objectName(), QString("OugaTargetSlotDialog"));
           QVERIFY(runner.trace.isEmpty());
@@ -8330,6 +8436,7 @@ private slots:
     QTRY_VERIFY_WITH_TIMEOUT(!window.isBusy(), 6000);
     answer.stop();
     QVERIFY(continuousLease);
+    QVERIFY(continuousFastbootLease);
     QVERIFY(overlayClosedBeforeSummary);
     QCOMPARE(saved, scenario == "save-failure" ? 0 : 1);
     const QString text = log->toPlainText();
@@ -8494,7 +8601,8 @@ private slots:
       dialog->setProperty("handled", true);
       ++prompts;
       busyDuringPrompt &= window.isBusy();
-      leaseDuringPrompt &= DeviceOperationLease::owner() == service;
+      leaseDuringPrompt &= DeviceOperationLease::owner() == service &&
+          DeviceOperationLease::activeKind() == DeviceOperationLease::OperationKind::Fastboot;
       if (prompts == 1) {
         screenshotSaved = dialog->grab().save(dir + "/wait-timeout-dialog.png");
         dialog->reject();

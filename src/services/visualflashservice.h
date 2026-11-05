@@ -64,6 +64,7 @@ private:
     void startEraseFill(const Job &job);
     void runAdb(const QStringList &arguments, int timeoutMs);
     void runFastboot(const QStringList &arguments, int timeoutMs);
+    void recordFastbootResult(int code, const QString &reason);
     void armWatchdog(int timeoutMs);
     void pumpWrite();
     void onStdout();
@@ -103,6 +104,11 @@ private:
     bool m_fastbootMode = false;
     bool m_stopRequested = false;
     bool m_stoppingProcess = false;
+    quint64 m_generation = 0;
+    bool m_traceActive = false;
+    qint64 m_commandPid = 0;
+    QStringList m_commandArguments;
+    QElapsedTimer m_commandClock;
     bool m_retryWithRoot = false;
     bool m_failSeen = false;
     bool m_writeClosed = false;

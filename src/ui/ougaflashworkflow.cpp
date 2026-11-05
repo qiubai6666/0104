@@ -849,7 +849,7 @@ void OugaFlashWindow::prepareFlash() {
   m_flashTask = true;
   QString error;
   if (m_fullSession) flashLogStart("委托主页停止异步设备检测");
-  if (!DeviceOperationLease::acquire(m_service, &error)) {
+  if (!DeviceOperationLease::acquire(m_service, &error, DeviceOperationLease::OperationKind::Fastboot)) {
     if (m_fullSession) flashLogFinish(false);
     endTask(false, error);
     return;
@@ -929,7 +929,7 @@ void OugaFlashWindow::serviceFinished(bool success, const QString &message) {
     return;
   }
   QString error;
-  if (!DeviceOperationLease::acquire(m_service, &error)) {
+  if (!DeviceOperationLease::acquire(m_service, &error, DeviceOperationLease::OperationKind::Fastboot)) {
     endTask(false, error);
     return;
   }

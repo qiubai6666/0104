@@ -1,4 +1,5 @@
 #include "ougaflashtypes.h"
+#include "fastbootdiagnostics.h"
 #include <QRegularExpression>
 #include <climits>
 namespace Ouga {
@@ -190,12 +191,7 @@ Device parseDevice(const QString &serial, const QString &out) {
   return d;
 }
 bool transportFailure(const QString &out) {
-  if (out.trimmed().isEmpty()) return true;
-  for (const QString text : {"Write to device failed", "no link", "Too many links", "USB Error",
-                             "device disconnected", "device not found", "status read failed",
-                             "failed to read", "failed to write", "< waiting for"})
-    if (out.contains(text, Qt::CaseInsensitive)) return true;
-  return false;
+  return out.trimmed().isEmpty() || FastbootDiagnostics::isTransportFailure(out);
 }
 bool commandSucceeded(int code, bool normal, const QString &out) {
   static const QRegularExpression failure(

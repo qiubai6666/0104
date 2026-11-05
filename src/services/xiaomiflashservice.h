@@ -64,6 +64,11 @@ private:
     QString m_runtimeScript;
     qint64 m_pendingSendingBytes = 0;
     QElapsedTimer m_elapsed;
+    quint64 m_generation = 0;
+    QElapsedTimer m_probeClock, m_scriptClock;
+    qint64 m_probePid = 0, m_scriptPid = 0;
+    bool m_probeTraceActive = false, m_scriptTraceActive = false;
+    QByteArray m_diagnosticOutput;
 
     void readOutput();
     void handleLine(const QString &line);
@@ -72,6 +77,9 @@ private:
     void beginProbe(bool product);
     void completeProbe(int code, QProcess::ExitStatus status);
     void launchScript();
+    void launchScriptReady();
+    void recordProbeResult(int code, const QString &reason, const QString &output = {});
+    void recordScriptResult(int code, const QString &reason);
     bool prepareRuntimeScript(QString *error);
     void cleanupRuntimeScript();
     static bool isCommandEcho(const QString &line);

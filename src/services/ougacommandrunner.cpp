@@ -1,4 +1,5 @@
 #include "ougacommandrunner.h"
+#include "fastbootdiagnostics.h"
 #include <QDir>
 #include <QFileInfo>
 #include <QRegularExpression>
@@ -22,6 +23,16 @@ OugaProcessRunner::OugaProcessRunner(QObject *p) : OugaCommandRunner(p) {
   // Not registered with stopAllProcesses: an in-flight flash must never be
   // killed by cleanup.
   m_process.setProcessChannelMode(QProcess::SeparateChannels);
+  connect(&m_process, &QProcess::started, this, [this] {
+    m_commandPid = m_process.processId();
+    FastbootDiagnostics::CommandTrace trace;
+    trace.source = QStringLiteral("ouga-runner");
+    trace.arguments = m_process.arguments();
+    trace.serial = trace.arguments.value(0) == "-s" ? trace.arguments.value(1) : QString();
+    trace.pid = m_commandPid;
+    trace.reason = QStringLiteral("started");
+    FastbootDiagnostics::record(trace);
+  });
   m_readDeadline.setSingleShot(true);
   connect(&m_readDeadline, &QTimer::timeout, this, [this] {
     m_timedOut = true;
@@ -43,6 +54,7 @@ OugaProcessRunner::OugaProcessRunner(QObject *p) : OugaCommandRunner(p) {
   connect(&m_process, &QProcess::errorOccurred, this,
           [this](QProcess::ProcessError e) {
             if (e == QProcess::FailedToStart) {
+              m_startFailed = true;
               m_output += m_process.errorString();
               finish(-1, false);
             }
@@ -64,6 +76,9 @@ void OugaProcessRunner::start(const QString &p, const QStringList &a, int timeou
     return;
   }
   m_output.clear();
+  m_commandClock.start();
+  m_commandPid = 0;
+  m_startFailed = false;
   m_stdoutPending.clear();
   m_stderrPending.clear();
   m_done = false;
@@ -127,6 +142,18 @@ void OugaProcessRunner::finish(int c, bool normal) {
     c = 0;
     normal = true;
   }
+  FastbootDiagnostics::CommandTrace trace;
+  trace.source = QStringLiteral("ouga-runner");
+  trace.arguments = m_process.arguments();
+  trace.serial = trace.arguments.value(0) == "-s" ? trace.arguments.value(1) : QString();
+  trace.pid = m_commandPid;
+  trace.elapsedMs = m_commandClock.isValid() ? m_commandClock.elapsed() : 0;
+  trace.exitCode = c;
+  trace.reason = FastbootDiagnostics::failureName(
+      FastbootDiagnostics::classify(m_output, m_timedOut, m_startFailed, c, normal));
+  if (m_acknowledged && !m_timedOut) trace.reason = QStringLiteral("mode-change-acknowledged");
+  trace.output = m_output;
+  FastbootDiagnostics::record(trace);
   emit completed(c, normal, m_output);
 }
 QString OugaProcessRunner::formatToolsError(const QString &fastbootPath) {

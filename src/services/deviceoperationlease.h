@@ -2,6 +2,7 @@
 #define DEVICEOPERATIONLEASE_H
 #include <QObject>
 #include <QPointer>
+#include <QString>
 #include <functional>
 // One application-wide command chain owns the device channel, including waits.
 class DeviceOperationLease : public QObject {
@@ -26,6 +27,9 @@ public:
   using ReadyCallback = std::function<void(bool)>;
   static void setReadyCheck(std::function<void(QObject *, ReadyCallback)> check);
   static void whenReady(QObject *context, ReadyCallback completed);
+  // Check immediately before launch; external terminals can start between commands.
+  static void setCommandCheck(std::function<QString(OperationKind)> check);
+  static QString commandError(OperationKind kind = OperationKind::Fastboot);
 signals:
   void changed(bool held);
 
@@ -38,5 +42,6 @@ private:
   QMetaObject::Connection m_ownerDestroyed;
   std::function<bool()> m_idle;
   std::function<void(QObject *, ReadyCallback)> m_ready;
+  std::function<QString(OperationKind)> m_commandCheck;
 };
 #endif
