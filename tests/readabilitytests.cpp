@@ -33,6 +33,9 @@ private slots:
     void menuButtonsHandleEmptyList();
     void passwordDialogKeepsPresentation();
     void passwordAcceptsConfiguredDefault();
+    void passwordPreparationKeepsDialog_data();
+    void passwordPreparationKeepsDialog();
+    void preparationCompletionRequiresPassword();
     void emptyPasswordDoesNotConsumeAttempt();
     void incorrectPasswordCanBeRetried();
     void threeIncorrectPasswordsRejectDialog();
@@ -166,11 +169,106 @@ void ReadabilityTests::passwordDialogKeepsPresentation()
 void ReadabilityTests::passwordAcceptsConfiguredDefault()
 {
     PasswordDialog dialog;
+    QSignalSpy verified(&dialog, &PasswordDialog::passwordVerified);
     QSignalSpy accepted(&dialog, &QDialog::accepted);
     dialog.findChild<QLineEdit *>()->setText(DEFAULT_PASSWORD);
     QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    QCOMPARE(verified.count(), 1);
+    QCOMPARE(accepted.count(), 0);
+    dialog.finishPreparation(true);
     QCOMPARE(accepted.count(), 1);
     QCOMPARE(dialog.result(), int(QDialog::Accepted));
+}
+
+void ReadabilityTests::passwordPreparationKeepsDialog_data()
+{
+    QTest::addColumn<bool>("success");
+    QTest::newRow("ready") << true;
+    QTest::newRow("failed") << false;
+}
+
+void ReadabilityTests::passwordPreparationKeepsDialog()
+{
+    QFETCH(bool, success);
+    PasswordDialog dialog;
+    QSignalSpy verified(&dialog, &PasswordDialog::passwordVerified);
+    QSignalSpy accepted(&dialog, &QDialog::accepted);
+    QSignalSpy rejected(&dialog, &QDialog::rejected);
+    bool completed = false;
+    bool stayedVisible = false;
+    int preparations = 0;
+    int heartbeats = 0;
+    QTimer heartbeat;
+    heartbeat.setInterval(10);
+    connect(&heartbeat, &QTimer::timeout, this, [&] { ++heartbeats; });
+    connect(&dialog, &PasswordDialog::passwordVerified, &dialog, [&] {
+        ++preparations;
+        StartupPreparation::start(true, &dialog, [success] {
+            QThread::msleep(180);
+            StartupPreparation::Result result;
+            result.success = success;
+            return result;
+        }, [&](const StartupPreparation::Result &result) {
+            stayedVisible = dialog.isVisible();
+            dialog.finishPreparation(result.success);
+            completed = true;
+        });
+    });
+    dialog.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&dialog));
+    QLineEdit *input = dialog.findChild<QLineEdit *>();
+    input->setText("wrong");
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(preparations, 0);
+    input->setText(DEFAULT_PASSWORD);
+    const QRect geometry = dialog.geometry();
+    heartbeat.start();
+    QTest::keyClick(input, Qt::Key_Return);
+    QCOMPARE(verified.count(), 1);
+    QCOMPARE(accepted.count(), 0);
+    QCOMPARE(rejected.count(), 0);
+    QVERIFY(dialog.isVisible());
+    QCOMPARE(dialog.geometry(), geometry);
+    QVERIFY(input->isReadOnly());
+    for (QPushButton *button : dialog.findChildren<QPushButton *>()) {
+        QVERIFY(!button->isEnabled());
+        button->click();
+    }
+    QTest::keyClick(&dialog, Qt::Key_Return);
+    QTest::keyClick(&dialog, Qt::Key_Enter);
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    QTest::keyClick(&dialog, Qt::Key_Escape);
+    dialog.close();
+    QCOMPARE(preparations, 1);
+    QCOMPARE(rejected.count(), 0);
+    QVERIFY(dialog.isVisible());
+    for (QWidget *window : QApplication::topLevelWidgets()) {
+        if (window != &dialog)
+            QVERIFY(!window->isVisible());
+    }
+    QTRY_VERIFY(completed);
+    QVERIFY(stayedVisible);
+    QVERIFY2(heartbeats >= 5, "Password dialog must keep processing events during preparation");
+    QVERIFY(!dialog.isVisible());
+    QCOMPARE(accepted.count(), success ? 1 : 0);
+    QCOMPARE(rejected.count(), success ? 0 : 1);
+    dialog.finishPreparation(success);
+    dialog.reject();
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    QCOMPARE(verified.count(), 1);
+    QCOMPARE(accepted.count(), success ? 1 : 0);
+    QCOMPARE(rejected.count(), success ? 0 : 1);
+}
+
+void ReadabilityTests::preparationCompletionRequiresPassword()
+{
+    PasswordDialog dialog;
+    QSignalSpy accepted(&dialog, &QDialog::accepted);
+    QSignalSpy rejected(&dialog, &QDialog::rejected);
+    dialog.finishPreparation(true);
+    dialog.finishPreparation(false);
+    QCOMPARE(accepted.count(), 0);
+    QCOMPARE(rejected.count(), 0);
 }
 
 void ReadabilityTests::emptyPasswordDoesNotConsumeAttempt()
@@ -191,6 +289,7 @@ void ReadabilityTests::emptyPasswordDoesNotConsumeAttempt()
     QVERIFY(foundRetryMessage);
     input->setText(DEFAULT_PASSWORD);
     QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    dialog.finishPreparation(true);
     QCOMPARE(accepted.count(), 1);
     QCOMPARE(rejected.count(), 0);
 }
@@ -206,18 +305,23 @@ void ReadabilityTests::incorrectPasswordCanBeRetried()
     QCOMPARE(accepted.count(), 0);
     input->setText(DEFAULT_PASSWORD);
     QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    dialog.finishPreparation(true);
     QCOMPARE(accepted.count(), 1);
 }
 
 void ReadabilityTests::threeIncorrectPasswordsRejectDialog()
 {
     PasswordDialog dialog;
+    QSignalSpy verified(&dialog, &PasswordDialog::passwordVerified);
     QSignalSpy rejected(&dialog, &QDialog::rejected);
     QLineEdit *input = dialog.findChild<QLineEdit *>();
     for (int attempt = 0; attempt < 3; ++attempt) {
         input->setText("wrong");
         QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
     }
+    input->setText(DEFAULT_PASSWORD);
+    QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+    QCOMPARE(verified.count(), 0);
     QTRY_COMPARE_WITH_TIMEOUT(rejected.count(), 1, 2500);
     QCOMPARE(dialog.result(), int(QDialog::Rejected));
 }
@@ -280,6 +384,7 @@ void ReadabilityTests::keyboardPasswordSubmission()
     } else {
         input->setText(DEFAULT_PASSWORD);
         QTest::keyClick(input, Qt::Key(key));
+        dialog.finishPreparation(true);
         QCOMPARE(accepted.count(), 1);
         QCOMPARE(rejected.count(), 0);
         QCOMPARE(dialog.result(), int(QDialog::Accepted));

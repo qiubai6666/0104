@@ -93,7 +93,7 @@ void PasswordDialog::setupUI()
     QHBoxLayout *buttonLayout = new QHBoxLayout();
     buttonLayout->setSpacing(8);
 
-    QPushButton *cancelButton = new QPushButton("取消", container);
+    cancelButton = new QPushButton("取消", container);
     cancelButton->setAutoDefault(false);
     cancelButton->setFixedHeight(32);
     cancelButton->setCursor(Qt::PointingHandCursor);
@@ -115,7 +115,7 @@ void PasswordDialog::setupUI()
         }
     )");
 
-    QPushButton *okButton = new QPushButton("确定", container);
+    okButton = new QPushButton("确定", container);
     // 统一由默认确定按钮处理回车，避免校验后继续触发取消或重复校验。
     okButton->setDefault(true);
     okButton->setFixedHeight(32);
@@ -161,7 +161,7 @@ void PasswordDialog::setupUI()
 
     // 连接信号
     connect(okButton, &QPushButton::clicked, this, &PasswordDialog::onOkClicked);
-    connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
+    connect(cancelButton, &QPushButton::clicked, this, &PasswordDialog::reject);
 
     // 设置焦点
     passwordEdit->setFocus();
@@ -170,6 +170,9 @@ void PasswordDialog::setupUI()
 
 void PasswordDialog::onOkClicked()
 {
+    if (state != State::AwaitingPassword || attemptCount >= MaxPasswordAttempts)
+        return;
+
     QString inputPassword = passwordEdit->text();
 
     if (inputPassword.isEmpty()) {
@@ -179,13 +182,20 @@ void PasswordDialog::onOkClicked()
     }
 
     if (inputPassword == correctPassword) {
-        accept();  // 密码正确，关闭对话框并返回 Accepted
+        // 继续使用原密码框，等后台准备完成后再关闭。
+        state = State::Preparing;
+        errorLabel->hide();
+        passwordEdit->setReadOnly(true);
+        cancelButton->setEnabled(false);
+        okButton->setEnabled(false);
+        okButton->setText(QStringLiteral("验证中…"));
+        emit passwordVerified();
     } else {
         attemptCount++;
 
         if (attemptCount >= MaxPasswordAttempts) {
             showError("密码错误次数过多，程序将退出！");
-            QTimer::singleShot(1500, this, &QDialog::reject);
+            QTimer::singleShot(1500, this, &PasswordDialog::reject);
         } else {
             showError(QString("密码错误！还有 %1 次机会").arg(MaxPasswordAttempts - attemptCount));
             passwordEdit->clear();
@@ -195,6 +205,23 @@ void PasswordDialog::onOkClicked()
             shakeAnimation();
         }
     }
+}
+
+void PasswordDialog::finishPreparation(bool success)
+{
+    if (state != State::Preparing)
+        return;
+    state = State::Finished;
+    QDialog::done(success ? QDialog::Accepted : QDialog::Rejected);
+}
+
+void PasswordDialog::reject()
+{
+    // 解包不能中途留下半套资源，Escape / Alt+F4 与取消按钮保持一致。
+    if (state == State::Preparing || state == State::Finished)
+        return;
+    state = State::Finished;
+    QDialog::reject();
 }
 
 void PasswordDialog::showError(const QString &message)

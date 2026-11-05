@@ -5,9 +5,7 @@
 #include <QLockFile>
 #include <QStandardPaths>
 #include <QStringList>
-#include <QProgressDialog>
 #include <QEvent>
-#include <memory>
 #include "startuppreparation.h"
 #include "menuwidget.h"
 #include "deviceoperationlease.h"
@@ -88,65 +86,60 @@ int main(int argc, char *argv[])
     }
 
     // 授权通过前不向磁盘释放工具资源。
-    PasswordDialog passwordDialog;
-    if (passwordDialog.exec() != QDialog::Accepted) {
-        qDebug() << OrangeSecrets::passwordRejected();
-        return 0;
-    }
-    qDebug() << OrangeSecrets::passwordAccepted();
-
-    // 密码框关闭与主界面显示之间保持事件循环；解包在工作线程执行。
     application.setQuitOnLastWindowClosed(false);
-    QProgressDialog preparation(QStringLiteral("正在准备工具，请稍候…"), QString(), 0, 0);
-    preparation.setWindowTitle(QStringLiteral("Orange Tools"));
-    preparation.setCancelButton(nullptr);
-    preparation.setWindowFlags(preparation.windowFlags() & ~Qt::WindowCloseButtonHint);
-    preparation.setWindowModality(Qt::ApplicationModal);
-    preparation.setMinimumDuration(0);
-    preparation.show();
-    const QString targetPath = ResourceExtractor::getResourcePath();
-    const QString imagePath = ResourceExtractor::getNeilImagePath();
-    std::unique_ptr<MenuWidget> menu;
-    StartupPreparation::start(passwordDialog.result() == QDialog::Accepted, &application,
-        [targetPath, imagePath] {
-            StartupPreparation::Result result;
-            result.success = ResourceExtractor::extractResources(targetPath, imagePath, &result.failedFiles);
-            return result;
-        }, [&application, &preparation, &menu](const StartupPreparation::Result &result) {
-        preparation.hide();
-        if (!result.success) {
-            const QStringList failedResources = result.failedFiles;
-            QString message = QStringLiteral("资源提取失败，已停止启动，避免使用不完整的工具。");
-            if (!failedResources.isEmpty()) {
-                message += QStringLiteral("\n\n未能写入: ") + failedResources.join(QStringLiteral(", "));
-                message += QStringLiteral("\n\n请结束占用上述文件的后台进程后重试（通常无需重启电脑）。"
-                                          "\n若为上次运行留下的 ADB 服务，可执行：\n\"%1\" kill-server")
-                               .arg(QDir::toNativeSeparators(ResourceExtractor::getAdbPath()));
-            } else {
-                message += QStringLiteral("\n\n请检查磁盘空间、目录权限或安全软件拦截后重试。");
-            }
-            QMessageBox::critical(nullptr, "启动失败", message);
-            application.exit(-1);
-            return;
-        }
-
-        new ShutdownGuard(&application);
-
-        DeviceOperationLease::setIdleCheck([] {
-            return !ProcessManager::hasActiveDeviceProcesses();
-        });
-        DeviceOperationLease::setReadyCheck([](QObject *context, DeviceOperationLease::ReadyCallback done) {
-            DeviceManager::instance()->whenChannelsReady(context, std::move(done));
-        });
-        QObject::connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, &application, [](bool held) {
-            if (held) DeviceManager::instance()->pauseMonitoring();
-            else DeviceManager::instance()->resumeMonitoring();
-        });
-
-        // 密码验证通过后，仅显示悬浮球；控制中心面板由悬浮球唤起。
-        menu.reset(new MenuWidget);
-        menu->showBall();
+    PasswordDialog passwordDialog;
+    bool authorized = false;
+    StartupPreparation::Result preparationResult;
+    QObject::connect(&passwordDialog, &PasswordDialog::passwordVerified, &passwordDialog, [&] {
+        authorized = true;
+        qDebug() << OrangeSecrets::passwordAccepted();
+        const QString targetPath = ResourceExtractor::getResourcePath();
+        const QString imagePath = ResourceExtractor::getNeilImagePath();
+        StartupPreparation::start(authorized, &passwordDialog,
+            [targetPath, imagePath] {
+                StartupPreparation::Result result;
+                result.success = ResourceExtractor::extractResources(targetPath, imagePath, &result.failedFiles);
+                return result;
+            }, [&](const StartupPreparation::Result &result) {
+                preparationResult = result;
+                passwordDialog.finishPreparation(result.success);
+            });
     });
+    if (passwordDialog.exec() != QDialog::Accepted) {
+        if (!authorized) {
+            qDebug() << OrangeSecrets::passwordRejected();
+            return 0;
+        }
+        const QStringList failedResources = preparationResult.failedFiles;
+        QString message = QStringLiteral("资源提取失败，已停止启动，避免使用不完整的工具。");
+        if (!failedResources.isEmpty()) {
+            message += QStringLiteral("\n\n未能写入: ") + failedResources.join(QStringLiteral(", "));
+            message += QStringLiteral("\n\n请结束占用上述文件的后台进程后重试（通常无需重启电脑）。"
+                                      "\n若为上次运行留下的 ADB 服务，可执行：\n\"%1\" kill-server")
+                           .arg(QDir::toNativeSeparators(ResourceExtractor::getAdbPath()));
+        } else {
+            message += QStringLiteral("\n\n请检查磁盘空间、目录权限或安全软件拦截后重试。");
+        }
+        QMessageBox::critical(nullptr, "启动失败", message);
+        return -1;
+    }
+
+    new ShutdownGuard(&application);
+
+    DeviceOperationLease::setIdleCheck([] {
+        return !ProcessManager::hasActiveDeviceProcesses();
+    });
+    DeviceOperationLease::setReadyCheck([](QObject *context, DeviceOperationLease::ReadyCallback done) {
+        DeviceManager::instance()->whenChannelsReady(context, std::move(done));
+    });
+    QObject::connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, &application, [](bool held) {
+        if (held) DeviceManager::instance()->pauseMonitoring();
+        else DeviceManager::instance()->resumeMonitoring();
+    });
+
+    // 密码框准备完成后直接显示悬浮球；控制中心面板由悬浮球唤起。
+    MenuWidget menu;
+    menu.showBall();
 
     return application.exec();
 }
