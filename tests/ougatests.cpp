@@ -8032,6 +8032,39 @@ private slots:
     }
     QVERIFY(!DeviceOperationLease::owner());
   }
+  void referenceFlashProgressUsesTransferBytes() {
+    FakeRunner runner;
+    OugaFlashWindow window(nullptr, &runner, dir + "/logs");
+    auto service = window.findChild<OugaFlashService *>();
+    auto progress = window.findChild<QProgressBar *>("FlashProgressBar");
+    QVERIFY(service && progress);
+
+    emit service->transferProgress(800, 1000);
+    QCOMPARE(progress->value(), 80);
+    progress->setProperty("rate", "12.5MB/s");
+    emit service->progress(1, 4, "写入下一个分区");
+    QCOMPARE(progress->value(), 80);
+    QCOMPARE(progress->property("rate").toString(), QString("12.5MB/s"));
+    QCOMPARE(progress->toolTip(), QString("写入下一个分区"));
+    emit service->transferProgress(850, 1000);
+    QCOMPARE(progress->value(), 85);
+    emit service->transferProgress(840, 1000);
+    QCOMPARE(progress->value(), 85);
+    emit service->transferProgress(1000, 1000);
+    QCOMPARE(progress->value(), 99);
+    emit service->progress(4, 4, "清除数据");
+    QCOMPARE(progress->value(), 99);
+    emit service->progress(4, 4, "所有任务执行成功！");
+    QCOMPARE(progress->value(), 100);
+    QCOMPARE(progress->property("rate").toString(), QString("已完成"));
+
+    emit service->resetProgress();
+    QCOMPARE(progress->value(), 0);
+    QCOMPARE(progress->property("rate").toString(), QString("0MB/s"));
+    QVERIFY(progress->toolTip().isEmpty());
+    emit service->transferProgress(100, 1000);
+    QCOMPARE(progress->value(), 10);
+  }
   void referenceRepairWidgetLogs_data() {
     QTest::addColumn<int>("platform"); QTest::addColumn<QString>("scenario");
     for (int platform : {1, 2})

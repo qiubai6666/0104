@@ -258,6 +258,10 @@ void OugaFlashWindow::resetFlashProgress() {
   m_progress->setRange(0, 100);
   m_progress->setValue(0);
   m_progress->setProperty("rate", "0MB/s");
+  m_progress->setToolTip({});
+  m_progressStage = "准备刷写";
+  m_transferClock.invalidate();
+  m_lastBytes = 0;
   m_progress->update();
 }
 bool OugaFlashWindow::continueTask(quint64 generation) {

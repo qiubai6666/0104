@@ -107,6 +107,7 @@ private:
   QString m_payloadSource, m_payloadOutput, m_archiveRoot, m_downloaded;
   bool m_unpackPayload = false;
   QString m_currentArb, m_currentArbSerial, m_logDirectory, m_adbTool;
+  QString m_progressStage;
   QElapsedTimer m_transferClock;
   qint64 m_lastBytes = 0;
   static QIcon referenceIcon(const QString &name);

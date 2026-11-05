@@ -228,7 +228,7 @@ protected:
                      property("rate").toString());
     painter.drawText(rect().adjusted(8, 0, -8, 0),
                      Qt::AlignVCenter | Qt::AlignRight,
-                     QString::number(int(ratio * 100)) + "%");
+                     QString::number(qRound(ratio * 100)) + "%");
   }
 };
 } // namespace
@@ -1064,19 +1064,19 @@ void OugaFlashWindow::setExecutionOverlay(bool active) {
   else
     m_overlay->hide();
 }
-void OugaFlashWindow::executionProgress(int writes, int total,
-                                        const QString &stage) {
-  const int percent =
-      stage == "所有任务执行成功！"
-          ? 100
-          : (total > 0 ? int(qMin<qint64>(99, qint64(writes) * 100 /
-                                                  (qint64(total) + 1)))
-                       : 0);
-  m_progress->setValue(percent);
-  m_progress->setProperty("rate",
-                          stage == "全部步骤成功" ? "已完成" : "刷写中...");
+void OugaFlashWindow::executionProgress(int, int, const QString &stage) {
+  m_progressStage = stage;
+  const bool completed = stage == "所有任务执行成功！";
+  // Step counts describe the stage; only transferred bytes set the percentage.
+  if (completed) {
+    m_progress->setValue(100);
+    m_progress->setProperty("rate", "已完成");
+  } else if (!m_transferClock.isValid()) {
+    m_progress->setProperty("rate", "刷写中...");
+  }
+  m_progress->setToolTip(stage);
   m_progress->update();
-  m_overlay->advance(percent, stage);
+  m_overlay->advance(m_progress->value(), stage);
 }
 void OugaFlashWindow::transferProgress(qint64 bytes, qint64 total) {
   if (!m_transferClock.isValid()) {
@@ -1093,8 +1093,11 @@ void OugaFlashWindow::transferProgress(qint64 bytes, qint64 total) {
     m_transferClock.restart();
     m_lastBytes = bytes;
   }
-  m_progress->setValue(
+  const int percent =
       total > 0 ? int(qBound(0.0, double(bytes) * 100 / double(total), 99.0))
-                : 0);
+                : 0;
+  m_progress->setValue(qMax(m_progress->value(), percent));
   m_progress->update();
+  m_overlay->advance(m_progress->value(),
+                     m_progressStage.isEmpty() ? "正在写入镜像" : m_progressStage);
 }
