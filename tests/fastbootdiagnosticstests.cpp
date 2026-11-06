@@ -16,6 +16,17 @@ private slots:
         QTest::newRow("other-usb") << "FAILED (AdbWriteEndpointSync failed: unknown error (31))" << int(FailureKind::TransportFailure);
         QTest::newRow("read-error") << "FAILED (status read failed)" << int(FailureKind::TransportFailure);
         QTest::newRow("waiting") << "< waiting for any device >" << int(FailureKind::TransportFailure);
+        const QString recovered = "< waiting for TEST-SERIAL >\r\n"
+            "Sending 'modem_a' (358400 KB)                      OKAY [  8.834s]\r\n"
+            "Writing 'modem_a'                                  OKAY [  0.270s]\r\n"
+            "Finished. Total time: 9.548s\r\n";
+        QTest::newRow("waiting-then-success") << recovered << int(FailureKind::None);
+        QTest::newRow("repeated-waiting-then-success") << "< waiting for any device >\n" + recovered << int(FailureKind::None);
+        QTest::newRow("waiting-then-okay-only") << "< waiting for any device >\nSending 'modem_a' OKAY\n" << int(FailureKind::TransportFailure);
+        QTest::newRow("success-then-waiting") << recovered + "< waiting for any device >\n" << int(FailureKind::TransportFailure);
+        QTest::newRow("waiting-then-remote-failure") << "< waiting for any device >\nFAILED (remote: 'denied')\nFinished. Total time: 0.1s\n" << int(FailureKind::CommandFailure);
+        QTest::newRow("waiting-with-usb-error") << "AdbWriteEndpointSync failed (121)\n" + recovered << int(FailureKind::UsbTimeout121);
+        QTest::newRow("waiting-success-then-usb-error") << recovered + "FAILED (status read failed)\n" << int(FailureKind::TransportFailure);
         QTest::newRow("missing-var") << "FAILED (remote: 'GetVar Variable Not found')" << int(FailureKind::CommandFailure);
         QTest::newRow("remote-storage-error") << "FAILED (remote: 'failed to write partition')" << int(FailureKind::CommandFailure);
         QTest::newRow("remote-timeout-message") << "FAILED (remote: 'semaphore timeout (121)')" << int(FailureKind::CommandFailure);
@@ -35,6 +46,14 @@ private slots:
         QCOMPARE(classify(QString(), false, false, 1), FailureKind::CommandFailure);
         QCOMPARE(classify(QString(), false, false, 0, false), FailureKind::CommandFailure);
         QCOMPARE(classify(QString()), FailureKind::None);
+    }
+    void recoveredWaitStillRequiresSuccessfulExit() {
+        const QString output = "< waiting for any device >\nSending 'modem_a' OKAY\n"
+            "Writing 'modem_a' OKAY\nFinished. Total time: 0.1s\n";
+        QCOMPARE(classify(output, false, false, 1), FailureKind::CommandFailure);
+        QCOMPARE(classify(output, false, false, 0, false), FailureKind::CommandFailure);
+        QCOMPARE(classify(output, true), FailureKind::AppTimeout);
+        QCOMPARE(classify(output, false, true), FailureKind::StartFailure);
     }
     void recordsFirstFailureAndRedactsImagePath() {
         QTemporaryDir directory(QDir::tempPath() + "/fastboot-diagnostics-XXXXXX");

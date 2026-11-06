@@ -42,11 +42,17 @@ inline FailureKind classify(const QString &output, bool applicationTimeout = fal
         QStringLiteral("Too many links"), QStringLiteral("USB Error"),
         QStringLiteral("status read failed"), QStringLiteral("device disconnected"),
         QStringLiteral("failed to write"), QStringLiteral("failed to read"),
-        QStringLiteral("device not found"), QStringLiteral("no devices/emulators found"),
-        QStringLiteral("< waiting for")
+        QStringLiteral("device not found"), QStringLiteral("no devices/emulators found")
     };
     for (const QString &pattern : transportPatterns)
         if (transportOutput.contains(pattern, Qt::CaseInsensitive)) return FailureKind::TransportFailure;
+    // Waiting can precede a recovered connection. Only a later completed command
+    // clears it; an OKAY for an intermediate transfer alone is not sufficient.
+    const auto waiting = transportOutput.lastIndexOf(QStringLiteral("< waiting for"), -1, Qt::CaseInsensitive);
+    static const QRegularExpression finished(QStringLiteral(R"((?:^|[\r\n])\s*Finished\.[^\r\n]*\s*$)"),
+                                            QRegularExpression::CaseInsensitiveOption);
+    if (waiting >= 0 && !finished.match(transportOutput, waiting).hasMatch())
+        return FailureKind::TransportFailure;
     static const QRegularExpression failureText(QStringLiteral(R"(\bFAILED\b|\berror:)"),
                                                QRegularExpression::CaseInsensitiveOption);
     if (!normalExit || exitCode != 0 || failureText.match(output).hasMatch())

@@ -2194,7 +2194,14 @@ private slots:
     QVERIFY(!runner.trace.contains("getvar has-slot:boot"));
     QVERIFY(!DeviceOperationLease::owner());
   }
+  void nativeTransportStopsContinueOnFailure_data() {
+    QTest::addColumn<QString>("output");
+    QTest::newRow("usb-timeout") << QString("AdbWriteEndpointSync failed: semaphore timeout (121)");
+    QTest::newRow("usb-after-finished") << QString("< waiting for any device >\nOKAY\nFinished.\nFAILED (status read failed)");
+    QTest::newRow("incomplete-wait") << QString("< waiting for any device >\nSending 'boot_a' OKAY\n");
+  }
   void nativeTransportStopsContinueOnFailure() {
+    QFETCH(QString, output);
     FakeRunner runner;
     OugaFlashService service(&runner); configure(service);
     Plan plan; QString error;
@@ -2204,7 +2211,7 @@ private slots:
     });
     QVERIFY(step != plan.steps.cend());
     runner.failAt = step->arguments.mid(0, 2).join(' ');
-    runner.failOutput = "AdbWriteEndpointSync failed: semaphore timeout (121)";
+    runner.failOutput = output;
     runner.failCode = 0;
     QSignalSpy done(&service, &OugaFlashService::finished);
     service.execute(plan);
@@ -4631,8 +4638,26 @@ private slots:
     QCOMPARE(runner.device.slot, slot);
     QVERIFY(!DeviceOperationLease::owner());
   }
+  void manualWaitResumeMidFlash_data() {
+    QTest::addColumn<bool>("recoveredOutput");
+    QTest::addColumn<int>("outputStyle");
+    QTest::newRow("normal") << false << 0;
+    QTest::newRow("waiting-then-success") << true << 0;
+    QTest::newRow("streamed-waiting-then-success") << true << 1;
+  }
   void manualWaitResumeMidFlash() {
+    QFETCH(bool, recoveredOutput);
+    QFETCH(int, outputStyle);
     FakeRunner runner;
+    if (recoveredOutput) {
+      runner.failAt = "flash modem_a ";
+      runner.failCode = 0;
+      runner.failOnce = true;
+      runner.failOutput = "< waiting for any device >\r\n"
+          "Sending 'modem_a' (358400 KB) OKAY [ 8.834s]\r\n"
+          "Writing 'modem_a' OKAY [ 0.270s]\r\nFinished. Total time: 9.548s\r\n";
+      runner.outputStyle = outputStyle;
+    }
     runner.device = standardFbdDevice(Platform::Qualcomm, "a", 1);
     runner.multipleDevices = false;
     bool hidden = false;
@@ -4665,6 +4690,7 @@ private slots:
     QSignalSpy done(&service, &OugaFlashService::finished);
     QSignalSpy paused(&service, &OugaFlashService::deviceWaitTimedOut);
     QSignalSpy progress(&service, &OugaFlashService::progress);
+    QSignalSpy logs(&service, &OugaFlashService::log);
     service.execute(plan);
     QTRY_COMPARE_WITH_TIMEOUT(paused.count(), 1, 3000);
     QVERIFY(service.busy());
@@ -4694,6 +4720,11 @@ private slots:
     QCOMPARE(count("flash boot_a "), 1);
     QCOMPARE(count("reboot bootloader"), 1);
     QCOMPARE(progress.last()[0].toInt(), plan.flashCount);
+    QStringList messages;
+    for (const auto &entry : logs) messages << entry[0].toString();
+    const QString log = messages.join('\n');
+    QVERIFY(log.contains(QString("刷写任务总结：成功 %1 个，失败 0 个.").arg(plan.flashCount)));
+    QVERIFY(!log.contains("Fastboot 通信失败"));
     QVERIFY(!service.waitPaused());
     QVERIFY(!DeviceOperationLease::owner());
   }
