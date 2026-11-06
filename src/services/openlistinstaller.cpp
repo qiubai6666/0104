@@ -161,6 +161,7 @@ bool OpenListInstaller::install(const QString &file,const QString &serial) {
         emit completed(false,QStringLiteral("目标设备无效或设备操作被占用，文件已保留：%1").arg(file)); return false;
     }
     m_transferOnly = false;
+    m_transferDirectory = false; m_transferPath.clear();
     m_apkRootMode = ShellRoot;
     m_file = file; m_serial = serial; m_module = false; m_script = false; m_scriptSuccessMarker.clear(); m_remoteTouched = false; m_canTransferFailure = false; m_fallbackRemote.clear(); m_managers.clear();
     const QFileInfo info(file);
@@ -183,18 +184,28 @@ bool OpenListInstaller::install(const QString &file,const QString &serial) {
     if (m_script) m_scriptSuccessMarker = "OL_SCRIPT_SUCCESS_" + taskId;
     command(Verify,m_adb,{"devices"},5000); return true;
 }
-bool OpenListInstaller::transfer(const QString &file,const QString &serial) {
+bool OpenListInstaller::transfer(const QString &file,const QString &serial,const QString &relativePath) {
+    return beginTransfer(file, serial, relativePath, false);
+}
+bool OpenListInstaller::transferDirectory(const QString &relativePath,const QString &serial) {
+    return beginTransfer({}, serial, relativePath, true);
+}
+bool OpenListInstaller::beginTransfer(const QString &file,const QString &serial,const QString &relativePath,bool directory) {
     if (busy()) return false;
     if (serial.isEmpty() || serial.contains(QRegularExpression("\\s")) || !DeviceOperationLease::acquire(this)) {
         emit completed(false,QStringLiteral("目标设备无效或设备操作被占用，文件已保留：%1").arg(file)); return false;
     }
     m_transferOnly = true; m_script = false; m_scriptSuccessMarker.clear(); m_file = file; m_serial = serial;
+    m_transferDirectory = directory; m_transferPath = relativePath;
     m_remoteTouched = false; m_canTransferFailure = false; m_fallbackRemote.clear(); m_result.clear();
+    if ((directory || !relativePath.isEmpty()) && !OpenList::safeRelativePath(relativePath)) {
+        finish(false,QStringLiteral("目标相对路径不安全，无法传输。")); return false;
+    }
     const QFileInfo info(file);
-    if (!info.isFile() || info.isSymLink() || !OpenList::safeDirectory(info.absolutePath(),false)) {
+    if (!directory && (!info.isFile() || info.isSymLink() || !OpenList::safeDirectory(info.absolutePath(),false))) {
         finish(false,QStringLiteral("文件不可用或路径不安全，无法传输。")); return false;
     }
-    emit log(QStringLiteral("正在传输到手机内部存储：%1").arg(info.fileName()));
+    emit log(QStringLiteral("正在传输到手机内部存储：%1").arg(relativePath.isEmpty() ? info.fileName() : relativePath));
     command(TransferVerify,m_adb,{"devices"},5000); return true;
 }
 void OpenListInstaller::command(Stage stage,const QString &program,const QStringList &args,int timeout) {
@@ -368,8 +379,23 @@ bool OpenListInstaller::handleTransfer(int code,bool normal,const QString &out) 
         QString name = info.fileName();
         name.replace(QRegularExpression("[\\x00-\\x1f\\x7f]"),QStringLiteral("_"));
         // 传输使用下载后的原始文件名，不追加 UUID 或额外后缀。
-        m_fallbackRemote = QStringLiteral("/sdcard/") + name;
-        adb(TransferPush,{"push",m_file,m_fallbackRemote});
+        m_fallbackRemote = QStringLiteral("/sdcard/") + (m_transferPath.isEmpty() ? name : m_transferPath);
+        if (m_transferDirectory || m_transferPath.contains('/')) {
+            const QString directory = m_transferDirectory ? m_fallbackRemote : m_fallbackRemote.left(m_fallbackRemote.lastIndexOf('/'));
+            adb(TransferMkdir,{"shell","mkdir -p " + ShellCommand::quote(directory)},10000);
+        } else {
+            adb(TransferPush,{"push",m_file,m_fallbackRemote});
+        }
+        return true;
+    }
+    if (m_stage == TransferMkdir) {
+        if (!success(code,normal,out,false)) {
+            finish(false,QStringLiteral("手机目标目录创建失败：%1").arg(m_fallbackRemote));
+        } else if (m_transferDirectory) {
+            finish(true,QStringLiteral("文件夹传输完成：%1").arg(m_fallbackRemote));
+        } else {
+            adb(TransferPush,{"push",m_file,m_fallbackRemote});
+        }
         return true;
     }
     if (m_stage == TransferPush) {
@@ -425,6 +451,6 @@ void OpenListInstaller::finish(bool ok,const QString &message) {
                                         : m_script ? QStringLiteral(" 脚本保留在：%1")
                                                    : QStringLiteral(" 安装包保留在：%1")).arg(m_file);
     }
-    m_stage = Idle; DeviceOperationLease::release(this); m_file.clear(); m_remoteTouched = false; m_canTransferFailure = false; m_fallbackRemote.clear(); m_transferOnly = false; m_script = false; m_scriptSuccessMarker.clear();
+    m_stage = Idle; DeviceOperationLease::release(this); m_file.clear(); m_remoteTouched = false; m_canTransferFailure = false; m_fallbackRemote.clear(); m_transferOnly = false; m_transferDirectory = false; m_transferPath.clear(); m_script = false; m_scriptSuccessMarker.clear();
     emit completed(ok,result);
 }

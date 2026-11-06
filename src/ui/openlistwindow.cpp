@@ -34,7 +34,9 @@
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QTimer>
+#include <algorithm>
 #include <functional>
+#include <memory>
 
 namespace {
 QString relativeParent(const QString &path) {
@@ -64,19 +66,20 @@ void stylePill(QLabel *pill, const QString &text, const QString &fg, const QStri
     pill->setStyleSheet(QStringLiteral("color:%1;background:%2;border:1px solid %3;border-radius:11px;padding:0 9px;")
                             .arg(fg, bg, border));
 }
-// 点击语义：普通单击只保留当前文件；只有按住 Ctrl 才切换多选。
+// 点击语义：普通单击只保留当前资源；只有按住 Ctrl 才切换多选。
 // Shift 不参与范围选择，避免出现未按 Ctrl 的多选。
 class OpenListFilesTable final : public QTableWidget {
 public:
     explicit OpenListFilesTable(QWidget *parent = nullptr) : QTableWidget(parent) {}
     std::function<void()> selectionWillBeReplaced;
+    std::function<void()> folderPressed, folderDoubleClicked;
 protected:
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() != Qt::LeftButton) { QTableWidget::mousePressEvent(event); return; }
         const bool extend = event->modifiers().testFlag(Qt::ControlModifier);
         const QModelIndex index = indexAt(event->position().toPoint());
         auto *nameItem = index.isValid() ? item(index.row(), 0) : nullptr;
-        // 文件夹行不参与选择：双击进入目录时不要清空已选资源。
+        if (nameItem && nameItem->data(Qt::UserRole + 1).toBool() && folderPressed) folderPressed();
         if (!extend && nameItem && nameItem->flags().testFlag(Qt::ItemIsSelectable)) {
             if (selectionWillBeReplaced) selectionWillBeReplaced();
             clearSelection();
@@ -89,6 +92,17 @@ protected:
             return;
         }
         QTableWidget::mousePressEvent(event);
+    }
+    void mouseDoubleClickEvent(QMouseEvent *event) override {
+        const auto index = indexAt(event->position().toPoint());
+        const auto *name = index.isValid() ? item(index.row(), 0) : nullptr;
+        if (event->button() == Qt::LeftButton && name && name->data(Qt::UserRole + 1).toBool()) {
+            if (folderDoubleClicked) folderDoubleClicked();
+            emit cellDoubleClicked(index.row(), index.column());
+            event->accept();
+            return;
+        }
+        QTableWidget::mouseDoubleClickEvent(event);
     }
     void keyPressEvent(QKeyEvent *event) override {
         const bool control = event->modifiers().testFlag(Qt::ControlModifier);
@@ -370,6 +384,13 @@ void OpenListWindow::setupUi() {
         m_selectedPaths.clear();
         m_selectionOrder.clear();
     };
+    // 双击进入目录时恢复第一次按下前的选择，避免导航替换跨目录已选资源。
+    auto navigationSelection = std::make_shared<QList<QString>>();
+    table->folderPressed = [this, navigationSelection] { *navigationSelection = m_selectionOrder; };
+    table->folderDoubleClicked = [this, navigationSelection] {
+        m_selectionOrder = *navigationSelection;
+        m_selectedPaths = QSet<QString>(m_selectionOrder.begin(), m_selectionOrder.end());
+    };
     table->setObjectName("openListFiles");
     // 与旧版一致的 4 列：名称（类型图标 + 原生复选框）/ 目录 / 大小 / 更新。
     table->setColumnCount(4);
@@ -399,7 +420,6 @@ void OpenListWindow::setupUi() {
             if (!item) continue;
             const int index = item->data(Qt::UserRole).toInt();
             if (index < 0 || index >= m_entries.size()) continue;
-            if (m_entries[index].directory) continue; // 文件夹不参与选中，避免双击进入被当作选择文件。
             const QString &path = m_entries[index].remotePath;
             if (item->isSelected()) markSelected(path);
             else markDeselected(path);
@@ -411,7 +431,6 @@ void OpenListWindow::setupUi() {
         if (!item || item->column() != 0) return;
         const int index = item->data(Qt::UserRole).toInt();
         if (index < 0 || index >= m_entries.size()) return;
-        if (m_entries[index].directory) return;
         const bool checked = item->checkState() == Qt::Checked;
         if (checked != item->isSelected()) {
             m_table->blockSignals(true);
@@ -483,7 +502,7 @@ void OpenListWindow::setupUi() {
     auto *emptyCopy = new QVBoxLayout; emptyCopy->setContentsMargins(0,0,0,0); emptyCopy->setSpacing(2);
     auto *emptyTitle = new QLabel(QStringLiteral("尚未选择文件"), m_selectionEmpty);
     emptyTitle->setStyleSheet("font-size:10px;font-weight:600;color:#71869B;");
-    auto *emptyHint = new QLabel(QStringLiteral("单击文件行勾选，按住 Ctrl 点击可多选"), m_selectionEmpty);
+    auto *emptyHint = new QLabel(QStringLiteral("单击文件或文件夹勾选，Ctrl 点击可多选"), m_selectionEmpty);
     emptyHint->setStyleSheet("font-size:9px;color:#A0AFBE;"); emptyHint->setWordWrap(true);
     emptyCopy->addWidget(emptyTitle); emptyCopy->addWidget(emptyHint);
     selectionEmptyLayout->addWidget(emptyOrb); selectionEmptyLayout->addLayout(emptyCopy,1);
@@ -511,10 +530,10 @@ void OpenListWindow::setupUi() {
     m_installSelected->setToolTip(QStringLiteral("按勾选顺序安装 APK、模块 ZIP；SH 以 Root 执行，请仅运行信任的脚本。"));
     m_transferSelected = new QPushButton(QStringLiteral("传输到手机"), m_idleView);
     m_transferSelected->setObjectName("openListTransferSelected"); m_transferSelected->setCursor(Qt::PointingHandCursor);
-    m_transferSelected->setToolTip(QStringLiteral("下载选中文件并传输到手机内部存储。"));
+    m_transferSelected->setToolTip(QStringLiteral("传输选中文件或整个文件夹到手机内部存储；文件夹保留目录结构。"));
     m_transferDesktop = new QPushButton(QStringLiteral("传输到桌面"), m_idleView);
     m_transferDesktop->setObjectName("openListTransferDesktop"); m_transferDesktop->setCursor(Qt::PointingHandCursor);
-    m_transferDesktop->setToolTip(QStringLiteral("按勾选顺序下载选中文件到电脑桌面，不需要连接手机。"));
+    m_transferDesktop->setToolTip(QStringLiteral("传输选中文件或整个文件夹到桌面 Tools Folder，保留文件夹结构，无需连接手机。"));
     idleLayout->addSpacing(8); idleLayout->addWidget(m_installSelected);
     auto *transferRow = new QHBoxLayout; transferRow->setContentsMargins(0,0,0,0); transferRow->setSpacing(6);
     transferRow->addWidget(m_transferSelected); transferRow->addWidget(m_transferDesktop);
@@ -887,7 +906,7 @@ void OpenListWindow::pruneSelection() {
     QSet<QString> kept;
     for (const auto &path : m_selectedPaths) {
         const int index = m_entryIndex.value(path, -1);
-        if (index >= 0 && !m_entries[index].directory) kept.insert(path);
+        if (index >= 0) kept.insert(path);
     }
     m_selectedPaths = kept;
     QList<QString> order;
@@ -929,11 +948,9 @@ void OpenListWindow::render(bool preserveScroll) {
             name->setIcon(glyphPixmap(QStringLiteral("file"), QColor(tone), 20));
         }
         name->setData(Qt::UserRole,index); name->setToolTip(entry.relativePath);
-        if (!entry.directory) {
-            // 原生复选框（与欧加线刷一致），仅文件行可勾选。
-            name->setFlags(name->flags() | Qt::ItemIsUserCheckable);
-            name->setCheckState(m_selectedPaths.contains(entry.remotePath) ? Qt::Checked : Qt::Unchecked);
-        }
+        name->setData(Qt::UserRole + 1, entry.directory);
+        name->setFlags(name->flags() | Qt::ItemIsUserCheckable);
+        name->setCheckState(m_selectedPaths.contains(entry.remotePath) ? Qt::Checked : Qt::Unchecked);
         table->setItem(row,0,name);
         QString dir = relativeParent(entry.relativePath); if (dir.isEmpty()) dir = QStringLiteral("根目录");
         auto *dirItem = new QTableWidgetItem(dir);
@@ -958,10 +975,7 @@ void OpenListWindow::render(bool preserveScroll) {
         dateItem->setForeground(QColor("#9BABBB"));
         if (date.isValid()) dateItem->setToolTip(date.toLocalTime().toString("yyyy-MM-dd HH:mm"));
         table->setItem(row,3,dateItem);
-        if (entry.directory) {
-            // 文件夹仅支持双击进入，不可选中、不显示复选框。
-            for (int col=0;col<4;++col) table->item(row,col)->setFlags(table->item(row,col)->flags() & ~(Qt::ItemIsSelectable | Qt::ItemIsUserCheckable));
-        } else if (m_selectedPaths.contains(entry.remotePath)) {
+        if (m_selectedPaths.contains(entry.remotePath)) {
             for (int col=0;col<4;++col) table->item(row,col)->setSelected(true);
         }
     }
@@ -1001,8 +1015,17 @@ void OpenListWindow::activate(int row) {
     }
     startBatch({entry});
 }
-void OpenListWindow::appendSelection(const OpenList::Entry &selection, QList<OpenList::Entry> &expanded, QSet<QString> &paths) const {
-    if (!paths.contains(selection.remotePath)) { paths.insert(selection.remotePath); expanded.append(selection); }
+void OpenListWindow::appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths) {
+    if (paths.contains(selection.remotePath)) return;
+    paths.insert(selection.remotePath);
+    m_queue.append(selection);
+    if (!targetPath.isEmpty()) m_transferPaths.insert(selection.remotePath, targetPath);
+    if (selection.directory) {
+        for (int index : m_childrenByParent.value(selection.relativePath)) {
+            const auto &child = m_entries[index];
+            appendSelection(child, targetPath + '/' + child.name, paths);
+        }
+    }
 }
 void OpenListWindow::markSelected(const QString &path) {
     if (m_selectedPaths.contains(path)) return;
@@ -1027,13 +1050,61 @@ void OpenListWindow::startSelection(BatchMode mode) {
         const int index = m_entryIndex.value(path, -1);
         if (index >= 0 && m_selectedPaths.contains(path)) selected.append(m_entries[index]);
     }
-    if (selected.isEmpty()) log(QStringLiteral("请先选择文件；单击单选，按住 Ctrl 点击可多选。"));
+    if (selected.isEmpty()) log(QStringLiteral("请先选择文件或文件夹；单击单选，按住 Ctrl 点击可多选。"));
     else startBatch(selected, mode);
-}void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode mode) {
-    if (m_busy || entries.isEmpty()) return;
-    m_queue.clear();
+}
+bool OpenListWindow::prepareQueue(const QList<OpenList::Entry> &entries, BatchMode mode) {
+    m_queue.clear(); m_transferPaths.clear();
     QSet<QString> paths;
-    for (const auto &entry : entries) appendSelection(entry, m_queue, paths);
+    const bool folders = std::any_of(entries.cbegin(), entries.cend(), [](const OpenList::Entry &entry) { return entry.directory; });
+    if (mode != BatchMode::Install && folders && (!m_listingComplete || m_service->listingInProgress())) {
+        const QString message = QStringLiteral("目录列表尚未完整加载，请等待加载完成；读取失败时请刷新后再传输文件夹。");
+        log(message); m_status->setText(message); return false;
+    }
+    QSet<QString> selectedFolders;
+    for (const auto &entry : entries) if (entry.directory) selectedFolders.insert(entry.remotePath);
+    const auto coveredByFolder = [&selectedFolders](const OpenList::Entry &entry) {
+        QString parent = relativeParent(entry.remotePath);
+        while (!parent.isEmpty()) {
+            if (selectedFolders.contains(parent)) return true;
+            parent = relativeParent(parent);
+        }
+        return false;
+    };
+    QSet<QString> rootNames;
+    for (const auto &entry : entries)
+        if (!entry.directory && !coveredByFolder(entry)) rootNames.insert(entry.name.toCaseFolded());
+    for (const auto &entry : entries) {
+        if (mode == BatchMode::Install) {
+            if (entry.directory) {
+                log(QStringLiteral("文件夹仅支持传输；安装请进入文件夹后选择文件：%1").arg(entry.name));
+            } else if (!paths.contains(entry.remotePath)) {
+                paths.insert(entry.remotePath); m_queue.append(entry);
+            }
+            continue;
+        }
+        // 先展开最外层所选目录，独立勾选的子文件沿用所属目录中的目标路径。
+        if (!coveredByFolder(entry)) {
+            QString rootName = entry.name;
+            if (entry.directory) {
+                for (int suffix = 2; rootNames.contains(rootName.toCaseFolded()); ++suffix)
+                    rootName = entry.name.left(180) + QStringLiteral(" (%1)").arg(suffix);
+                rootNames.insert(rootName.toCaseFolded());
+            }
+            appendSelection(entry, entry.directory ? rootName : QString(), paths);
+        }
+    }
+    QSet<QString> targets;
+    for (const auto &entry : m_queue) {
+        const QString target = m_transferPaths.value(entry.remotePath);
+        if (target.isEmpty()) continue;
+        const QString key = target.toCaseFolded();
+        if (!OpenList::safeRelativePath(target) || targets.contains(key)) {
+            const QString message = QStringLiteral("所选目录包含不安全或大小写冲突的路径，未开始传输：%1").arg(target);
+            log(message); m_status->setText(message); m_queue.clear(); return false;
+        }
+        targets.insert(key);
+    }
     if (mode == BatchMode::Install) {
         QList<OpenList::Entry> supported;
         for (const auto &entry : m_queue) {
@@ -1043,7 +1114,10 @@ void OpenListWindow::startSelection(BatchMode mode) {
         }
         m_queue = supported;
     }
-    if (m_queue.isEmpty()) return;
+    return !m_queue.isEmpty();
+}
+void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode mode) {
+    if (m_busy || entries.isEmpty() || !prepareQueue(entries, mode)) return;
     if (mode == BatchMode::DesktopTransfer && !OpenList::safeDirectory(m_desktopDirectory, true)) {
         const QString message = QStringLiteral("电脑桌面目录不可用，未开始传输。");
         log(message); m_status->setText(message); return;
@@ -1053,16 +1127,17 @@ void OpenListWindow::startSelection(BatchMode mode) {
     m_usedLocalFiles.clear();
     m_succeeded = 0; m_failed = 0; m_installingBatch = false; m_cancelled = false;
     setBusy(true);
+    m_cancel->setEnabled(true);
     m_runTile->setPixmap(typeTilePixmap(m_queue.first(),35));
     m_runFileName->setText(QStringLiteral("准备中"));
     if (mode == BatchMode::DesktopTransfer) {
         m_runFileSub->setText(QStringLiteral("正在下载到电脑桌面…"));
-        m_status->setText(QStringLiteral("正在准备下载到电脑桌面…（共 %1 个文件）").arg(m_queue.size()));
+        m_status->setText(QStringLiteral("正在准备下载到电脑桌面…（共 %1 项）").arg(m_queue.size()));
         m_cancelNote->setText(QStringLiteral("取消后，已下载完成的文件会保留在电脑桌面"));
         QTimer::singleShot(0, this, &OpenListWindow::advanceBatch);
     } else {
         m_runFileSub->setText(QStringLiteral("正在检测已授权手机…"));
-        m_status->setText(QStringLiteral("正在检测已授权手机…（共 %1 个文件）").arg(m_queue.size()));
+        m_status->setText(QStringLiteral("正在检测已授权手机…（共 %1 项）").arg(m_queue.size()));
         m_cancelNote->setText(QStringLiteral("取消后，已下载完成的文件会保留在本地「软件」目录"));
         m_installer->inspectDevices();
     }
@@ -1078,8 +1153,23 @@ void OpenListWindow::advanceBatch() {
     }
     if (!m_installingBatch && m_queueIndex < m_queue.size()) {
         m_selected = m_queue[m_queueIndex++];
+        const QString transferPath = m_transferPaths.value(m_selected.remotePath);
+        const QString targetDirectory = desktop && !transferPath.isEmpty()
+            ? QDir(m_desktopDirectory).filePath(relativeParent(transferPath)) : desktop ? m_desktopDirectory : QString();
+        if (!transferPath.isEmpty() && !OpenList::safeRelativePath(transferPath)) {
+            ++m_failed; log(QStringLiteral("目标相对路径不安全，已跳过：%1").arg(transferPath));
+            QTimer::singleShot(0, this, &OpenListWindow::advanceBatch); return;
+        }
+        if (m_selected.directory) {
+            if (desktop && !OpenList::safeDirectory(QDir(m_desktopDirectory).filePath(transferPath), true)) {
+                ++m_failed; log(QStringLiteral("桌面文件夹创建失败：%1").arg(transferPath));
+            } else {
+                m_downloaded.append({m_selected, QString()});
+            }
+            QTimer::singleShot(0, this, &OpenListWindow::advanceBatch); return;
+        }
         const QString existing = m_service->existingLocalFile(
-            m_selected, desktop ? m_desktopDirectory : QString());
+            m_selected, targetDirectory);
         if (!existing.isEmpty() && !m_usedLocalFiles.contains(localPathKey(existing))) {
             m_usedLocalFiles.insert(localPathKey(existing));
             m_downloaded.append({m_selected, existing});
@@ -1111,7 +1201,7 @@ void OpenListWindow::advanceBatch() {
             ? QStringLiteral("正在下载到电脑桌面（%1/%2）：%3").arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name)
             : QStringLiteral("正在准备下载（%1/%2）：%3").arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name));
         rebuildQueue();
-        if (desktop) m_service->download(m_selected, m_desktopDirectory);
+        if (desktop) m_service->download(m_selected, targetDirectory);
         else m_service->download(m_selected);
         return;
     }
@@ -1119,8 +1209,8 @@ void OpenListWindow::advanceBatch() {
         m_installingBatch = true; m_cancel->setEnabled(false);
         m_succeeded = m_downloaded.size();
         const QString summary = m_failed == 0
-            ? QStringLiteral("已传输 %1 个文件到电脑桌面。").arg(m_downloaded.size())
-            : QStringLiteral("已传输 %1 个文件到电脑桌面，失败 %2 个。").arg(m_downloaded.size()).arg(m_failed);
+            ? QStringLiteral("已传输 %1 项到电脑桌面。").arg(m_downloaded.size())
+            : QStringLiteral("已传输 %1 项到电脑桌面，失败 %2 项。").arg(m_downloaded.size()).arg(m_failed);
         finish(summary, m_failed == 0);
         return;
     }
@@ -1138,11 +1228,12 @@ void OpenListWindow::advanceBatch() {
         m_status->setText((phone ? QStringLiteral("正在传输（%1/%2）：%3；目标手机：%4") : (script ? QStringLiteral("正在执行脚本（%1/%2）：%3；目标手机：%4") : QStringLiteral("正在安装（%1/%2）：%3；目标手机：%4")))
             .arg(m_installIndex).arg(m_downloaded.size()).arg(download.entry.name,m_serial));
         rebuildQueue();
-        if (phone) m_installer->transfer(download.file,m_serial);
+        if (phone && download.entry.directory) m_installer->transferDirectory(m_transferPaths.value(download.entry.remotePath),m_serial);
+        else if (phone) m_installer->transfer(download.file,m_serial,m_transferPaths.value(download.entry.remotePath));
         else m_installer->install(download.file,m_serial);
         return;
     }
-    QString summary = QStringLiteral("批量任务完成：成功 %1，失败 %2，共 %3 个文件。")
+    QString summary = QStringLiteral("批量任务完成：成功 %1，失败 %2，共 %3 项。")
         .arg(m_succeeded).arg(m_failed).arg(m_queue.size());
     finish(summary,m_failed == 0);
 }
@@ -1165,7 +1256,7 @@ void OpenListWindow::setBusy(bool busy) {
 }
 void OpenListWindow::finish(const QString &message,bool ok) {
     const bool batch = m_installingBatch;
-    const QString stats = batch ? QStringLiteral("成功 %1 · 失败 %2 · 共 %3 个文件").arg(m_succeeded).arg(m_failed).arg(m_queue.size()) : QString();
+    const QString stats = batch ? QStringLiteral("成功 %1 · 失败 %2 · 共 %3 项").arg(m_succeeded).arg(m_failed).arg(m_queue.size()) : QString();
     clearSelectionState();
     m_downloading = false; m_queue.clear(); m_downloaded.clear(); setBusy(false); m_progress->setRange(0,100); m_progress->setValue(ok ? 100 : 0);
     m_batchMode = BatchMode::Install;
@@ -1301,7 +1392,7 @@ void OpenListWindow::syncChecks() {
     for (int row = 0; row < m_table->rowCount(); ++row) {
         auto *nameItem = m_table->item(row, 0);
         if (!nameItem) continue;
-        if (!nameItem->flags().testFlag(Qt::ItemIsUserCheckable)) continue; // 文件夹行没有复选框。
+        if (!nameItem->flags().testFlag(Qt::ItemIsUserCheckable)) continue;
         nameItem->setCheckState(nameItem->isSelected() ? Qt::Checked : Qt::Unchecked);
     }
     m_table->blockSignals(false);
@@ -1316,12 +1407,11 @@ void OpenListWindow::updateSelectionPanel() {
         const int index = m_entryIndex.value(path, -1);
         if (index < 0) continue;
         const auto &entry = m_entries[index];
-        if (entry.directory) continue; // 文件夹不可勾选，已选列表只显示文件。
         picked.append(&entry);
         if (entry.size >= 0) total += entry.size; else unknown = true;
     }
     m_selectionMeta->setText(picked.isEmpty() ? QString()
-        : QStringLiteral("%1 个文件 · %2").arg(picked.size())
+        : QStringLiteral("%1 项 · %2").arg(picked.size())
               .arg(unknown ? QStringLiteral("大小未知") : QLocale().formattedDataSize(total)));
     m_clearSelection->setVisible(!picked.isEmpty());
     m_selectionEmpty->setVisible(picked.isEmpty());
@@ -1343,7 +1433,7 @@ void OpenListWindow::updateSelectionPanel() {
         nameLabel->setText(metrics.elidedText(entry->name, Qt::ElideMiddle, 132));
         nameLabel->setStyleSheet("font-size:10px;font-weight:500;color:#52677D;");
         auto *sizeLabel = new QLabel(row);
-        sizeLabel->setText(entry->size >= 0 ? QLocale().formattedDataSize(entry->size) : QStringLiteral("—"));
+        sizeLabel->setText(entry->directory ? QStringLiteral("文件夹") : entry->size >= 0 ? QLocale().formattedDataSize(entry->size) : QStringLiteral("—"));
         sizeLabel->setStyleSheet("font-size:9px;color:#9BAABA;");
         rowLayout->addWidget(tile); rowLayout->addWidget(nameLabel,1);
         rowLayout->addWidget(sizeLabel);
@@ -1361,7 +1451,7 @@ void OpenListWindow::updateSelectionPanel() {
     } else {
         m_selectionScroll->setMaximumHeight(0);
     }
-    // 全选本页 chip 高亮：当前目录内所有文件行都被选中时置亮。
+    // 全选本页包含当前目录内的文件和文件夹。
     int fileRows = 0, selectedRows = 0;
     for (int row = 0; row < m_table->rowCount(); ++row) {
         const auto *item = m_table->item(row, 0);

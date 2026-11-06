@@ -56,6 +56,13 @@ bool writeFile(const QString &path,const QByteArray &bytes) {
     QFile f(path); return f.open(QIODevice::WriteOnly) && f.write(bytes)==bytes.size();
 }
 QString testRemoteRoot() { return QStringLiteral("/A秋白工作室"); }
+OpenList::Entry resourceEntry(const QString &relative, bool directory = false) {
+    OpenList::Entry result;
+    result.name = relative.section('/', -1); result.relativePath = relative;
+    result.remotePath = testRemoteRoot() + '/' + relative;
+    result.directory = directory; result.size = directory ? -1 : 3;
+    return result;
+}
 QJsonObject cacheEntry(const QString &name,const QString &relative,bool directory=false,qint64 size=3) {
     return {{"name",name},{"relativePath",relative},{"remotePath",testRemoteRoot()+"/"+relative},
             {"modified","2026-10-07T08:00:00Z"},{"size",double(size)},{"directory",directory}};
@@ -1423,6 +1430,8 @@ private slots:
         auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
         QCOMPARE(table->selectionMode(),QAbstractItemView::ExtendedSelection);
         table->selectAll();
+        // 本用例只验证两个文件；目录递归由 folderTransfers 单独覆盖。
+        table->selectionModel()->select(table->model()->index(mode==6 ? 1 : 2,0),QItemSelectionModel::Deselect|QItemSelectionModel::Rows);
         auto *button=window.findChild<QPushButton*>(mode==7 ? "openListTransferSelected" : "openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy()); QCOMPARE(runner.calls.size(),1);
         button->click(); emit table->cellDoubleClicked(0,0); QCOMPARE(runner.calls.size(),1);
@@ -1721,6 +1730,235 @@ private slots:
         QTRY_VERIFY(!window.isBusy());
         QCOMPARE(installed,QStringList({QStringLiteral("third.apk"),QStringLiteral("first.apk")}));
     }
+    void folderTransfers_data() {
+        QTest::addColumn<bool>("desktop");
+        QTest::newRow("desktop") << true;
+        QTest::newRow("phone") << false;
+    }
+    void folderTransfers() {
+        QFETCH(bool, desktop);
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QStringList requested;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list") return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get") {
+                requested.append(body.value("path").toString());
+                return new Reply(r, api({{"raw_url", "https://files.example.com/file"}, {"size", 3}}), 200);
+            }
+            return new Reply(r, QByteArray("abc"), 200);
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads")); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        const QList<OpenList::Entry> entries = {resourceEntry("folder", true), resourceEntry("folder/nested", true),
+            resourceEntry(QStringLiteral("folder/nested/空目录"), true), resourceEntry("folder/same.txt"),
+            resourceEntry("folder/nested/same.txt"), resourceEntry("folder-note.txt")};
+        emit service.listingReady(entries, {});
+        auto *table = window.findChild<QTableWidget*>("openListFiles");
+        auto *search = window.findChild<QLineEdit*>(); QVERIFY(table); QVERIFY(search);
+        search->setText("folder"); QCOMPARE(table->rowCount(), 6);
+        // 子文件和子目录先选，再选父目录；最终每个云端条目只传输一次。
+        for (int row : {4, 1, 0, 2, 3, 5})
+            table->selectionModel()->select(table->model()->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
+        auto *button = window.findChild<QPushButton*>(desktop ? "openListTransferDesktop" : "openListTransferSelected");
+        QVERIFY(button); button->click(); QVERIFY(window.isBusy());
+        if (desktop) QVERIFY(runner.calls.isEmpty());
+        else { QCOMPARE(runner.calls.size(), 1); runner.respond("phone\tdevice"); }
+        QTRY_COMPARE(requested.size(), 3);
+        const QStringList expectedPaths = {"folder", "folder/nested", QStringLiteral("folder/nested/空目录"),
+                                           "folder/nested/same.txt", "folder/same.txt", "folder-note.txt"};
+        if (!desktop) {
+            for (const auto &path : expectedPaths) {
+                QTRY_VERIFY(runner.active);
+                QCOMPARE(runner.calls.last().args, QStringList({"devices"}));
+                runner.respond("phone\tdevice");
+                if (path != "folder-note.txt") {
+                    const bool directory = path == "folder" || path == "folder/nested" || path.endsWith(QStringLiteral("空目录"));
+                    const QString parent = directory ? path : path.left(path.lastIndexOf('/'));
+                    QCOMPARE(runner.calls.last().args, QStringList({"-s", "phone", "shell", "mkdir -p " + ShellCommand::quote("/sdcard/" + parent)}));
+                    runner.respond("");
+                    if (directory) continue;
+                }
+                QCOMPARE(runner.calls.last().args.mid(0, 3), QStringList({"-s", "phone", "push"}));
+                QCOMPARE(runner.calls.last().args.last(), "/sdcard/" + path);
+                runner.respond("1 file pushed");
+            }
+        }
+        QTRY_VERIFY(!window.isBusy());
+        const QString destination = desktop ? dir.filePath("desktop/Tools Folder") : dir.filePath(QStringLiteral("downloads/软件"));
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("folder/same.txt")));
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("folder/nested/same.txt")));
+        QVERIFY(QFileInfo::exists(QDir(destination).filePath("folder-note.txt")));
+        if (desktop) {
+            QVERIFY(QFileInfo(QDir(destination).filePath(QStringLiteral("folder/nested/空目录"))).isDir());
+            QVERIFY(runner.calls.isEmpty());
+            // 保留目录结构后，再次传输准确复用每个子目录中的本地文件。
+            search->clear(); table->selectAll(); button->click();
+            QTRY_VERIFY(!window.isBusy()); QCOMPARE(requested.size(), 3);
+        }
+        QVERIFY(table->selectedItems().isEmpty());
+    }
+    void folderTransferSameNameRoots() {
+        QTemporaryDir dir; Network network; QStringList requested;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list") return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get") {
+                requested.append(body.value("path").toString());
+                return new Reply(r, api({{"raw_url", "https://files.example.com/file"}, {"size", 3}}), 200);
+            }
+            return new Reply(r, QByteArray("abc"), 200);
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads")); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("A/bundle", true), resourceEntry("A/bundle/same.txt"),
+                                  resourceEntry("B/bundle", true), resourceEntry("B/bundle/same.txt")}, {});
+        const QString existing = dir.filePath("desktop/Tools Folder/bundle/same.txt");
+        QVERIFY(writeFile(existing, "old"));
+        window.findChild<QLineEdit*>()->setText("bundle");
+        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        window.findChild<QPushButton*>("openListTransferDesktop")->click();
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(requested, QStringList({testRemoteRoot() + "/B/bundle/same.txt"}));
+        QFile oldFile(existing); QVERIFY(oldFile.open(QIODevice::ReadOnly)); QCOMPARE(oldFile.readAll(), QByteArray("old"));
+        QFile newFile(dir.filePath("desktop/Tools Folder/bundle (2)/same.txt"));
+        QVERIFY(newFile.open(QIODevice::ReadOnly)); QCOMPARE(newFile.readAll(), QByteArray("abc"));
+        QVERIFY(runner.calls.isEmpty());
+    }
+    void folderDownloadFailureAndCancel_data() {
+        QTest::addColumn<bool>("cancel");
+        QTest::newRow("failure") << false;
+        QTest::newRow("cancel") << true;
+    }
+    void folderDownloadFailureAndCancel() {
+        QFETCH(bool, cancel); QTemporaryDir dir; Network network; int downloads = 0;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list") return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get") {
+                ++downloads;
+                if (body.value("path").toString().endsWith("bad.txt")) return new Reply(r, "failure", 500, {}, cancel);
+                return new Reply(r, api({{"raw_url", "https://files.example.com/file"}, {"size", 3}}), 200);
+            }
+            return new Reply(r, QByteArray("abc"), 200);
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads")); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/empty", true),
+                                  resourceEntry("folder/good.txt"), resourceEntry("folder/bad.txt")}, {});
+        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        window.findChild<QPushButton*>("openListTransferDesktop")->click();
+        QTRY_COMPARE(downloads, 2);
+        if (cancel) window.findChild<QPushButton*>("openListCancel")->click();
+        QTRY_VERIFY(!window.isBusy());
+        const QString root = dir.filePath("desktop/Tools Folder/folder");
+        QVERIFY(QFileInfo::exists(root + "/good.txt")); QVERIFY(QFileInfo(root + "/empty").isDir());
+        QCOMPARE(QDir(root).entryList(QDir::Files), QStringList({"good.txt"}));
+        QVERIFY(runner.calls.isEmpty());
+    }
+    void folderDoubleClickPreservesSelection() {
+        QTemporaryDir dir; Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path()); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/child.txt"), resourceEntry("loose.txt")}, {});
+        window.show(); QTest::qWait(20);
+        auto *table = window.findChild<QTableWidget*>("openListFiles");
+        table->selectRow(1);
+        const QPoint folderPoint = table->visualItemRect(table->item(0, 0)).center();
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
+        QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
+        QCOMPARE(table->rowCount(), 1); QCOMPARE(table->item(0, 0)->text(), QStringLiteral("child.txt"));
+        window.findChild<QPushButton*>("openListUp")->click();
+        QVERIFY(!table->item(0, 0)->isSelected()); QVERIFY(table->item(1, 0)->isSelected());
+        // Ctrl 点击目录的原生复选框可与已有文件混选。
+        const QRect folderRect = table->visualItemRect(table->item(0, 0));
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::ControlModifier, QPoint(folderRect.left() + 10, folderRect.center().y()));
+        QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
+        QVERIFY(table->item(1, 0)->isSelected());
+        window.close();
+    }
+    void folderTransferRequiresCompleteListing() {
+        QTemporaryDir dir; Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path()); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/a.apk")}, "incomplete");
+        auto *table = window.findChild<QTableWidget*>("openListFiles"); table->selectAll();
+        const int requests = network.requests.size();
+        window.findChild<QPushButton*>("openListTransferDesktop")->click();
+        QVERIFY(!window.isBusy()); QCOMPARE(network.requests.size(), requests); QVERIFY(runner.calls.isEmpty());
+        // 整个目录不会被递归安装或执行。
+        emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/a.apk")}, {});
+        table->selectAll(); window.findChild<QPushButton*>("openListInstallSelected")->click();
+        QVERIFY(!window.isBusy()); QVERIFY(runner.calls.isEmpty());
+    }
+    void folderTransferRejectsUnsafeTargets_data() {
+        QTest::addColumn<QString>("child");
+        QTest::newRow("traversal") << "folder/../outside.txt";
+        QTest::newRow("case-collision") << "folder/A.txt";
+    }
+    void folderTransferRejectsUnsafeTargets() {
+        QFETCH(QString, child); QTemporaryDir dir; Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path()); Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
+        const auto folder = resourceEntry("folder", true);
+        const auto intermediate = resourceEntry("folder/..", true);
+        auto entries = QList<OpenList::Entry>{folder, resourceEntry("folder/a.txt"), resourceEntry(child)};
+        if (child.contains("..")) entries.append(intermediate);
+        emit service.listingReady(entries, {});
+        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        const int requests = network.requests.size();
+        window.findChild<QPushButton*>("openListTransferDesktop")->click();
+        QVERIFY(!window.isBusy()); QCOMPARE(network.requests.size(), requests); QVERIFY(runner.calls.isEmpty());
+        QVERIFY(!QFileInfo::exists(dir.filePath("desktop/Tools Folder")));
+    }
+    void folderPhoneTransferFailures_data() {
+        QTest::addColumn<int>("failure");
+        QTest::newRow("disconnect") << 0;
+        QTest::newRow("mkdir") << 1;
+        QTest::newRow("push") << 2;
+        QTest::newRow("empty-folder") << 3;
+    }
+    void folderPhoneTransferFailures() {
+        QFETCH(int, failure); QTemporaryDir dir;
+        const QString file = dir.filePath("a.txt"); QVERIFY(writeFile(file, "abc"));
+        Runner runner; OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        QSignalSpy done(&installer, &OpenListInstaller::completed);
+        QVERIFY(!installer.transfer(file, "phone", "../outside.txt")); QCOMPARE(done.size(), 1); done.clear();
+        const QString target = QStringLiteral("中文目录/with 'quote/a.txt");
+        if (failure == 3) QVERIFY(installer.transferDirectory(QStringLiteral("中文目录/空目录"), "phone"));
+        else QVERIFY(installer.transfer(file, "phone", target));
+        runner.respond(failure == 0 ? "other\tdevice" : "phone\tdevice");
+        if (failure > 0) {
+            QCOMPARE(runner.calls.last().args.at(2), QStringLiteral("shell"));
+            runner.respond(failure == 1 ? "Permission denied" : "", failure == 1 ? 1 : 0);
+            if (failure == 2) {
+                QCOMPARE(runner.calls.last().args.last(), "/sdcard/" + target);
+                runner.respond("failed", 1);
+                QCOMPARE(runner.calls.last().args.last(), "rm -f " + ShellCommand::quote("/sdcard/" + target));
+                runner.respond("");
+            }
+        }
+        QCOMPARE(done.size(), 1); QCOMPARE(done[0][0].toBool(), failure == 3);
+        QVERIFY(QFileInfo::exists(file)); QVERIFY(!installer.busy());
+    }
     void fileSelectionInsideFolder_data() {
         QTest::addColumn<bool>("transferOnly");
         QTest::newRow("install-file") << false;
@@ -1751,8 +1989,8 @@ private slots:
         emit service.listingReady({folder, child}, {});
         auto *table = window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
         QCOMPARE(table->rowCount(), 1);
-        // 文件夹行不可选中：只能双击进入，选中集合不会混入目录。
-        QVERIFY(!table->item(0,0)->flags().testFlag(Qt::ItemIsSelectable));
+        QVERIFY(table->item(0,0)->flags().testFlag(Qt::ItemIsSelectable));
+        QVERIFY(table->item(0,0)->flags().testFlag(Qt::ItemIsUserCheckable));
         emit table->cellDoubleClicked(0, 0);
         QCOMPARE(table->rowCount(), 1);
         QCOMPARE(table->item(0,0)->text(), QStringLiteral("child.apk"));

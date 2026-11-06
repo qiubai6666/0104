@@ -133,6 +133,11 @@ bool OpenList::safeComponent(const QString &name) {
     }
     return !reservedNamePattern().match(name).hasMatch();
 }
+bool OpenList::safeRelativePath(const QString &path) {
+    const auto parts = path.split('/');
+    for (const auto &part : parts) if (!safeComponent(part)) return false;
+    return true;
+}
 bool OpenList::safeDirectory(const QString &path, bool create) {
     if (path.isEmpty() || !QDir::isAbsolutePath(path)) return false;
     QString p = QDir::cleanPath(path);

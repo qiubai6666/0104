@@ -42,6 +42,7 @@ private:
     QSet<QString> m_selectedPaths; // 跨目录保留的选中项（remotePath）。
     QList<QString> m_selectionOrder; // 勾选顺序；批量下载与安装按此顺序执行。
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
+    QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
     OpenList::Entry m_selected;
     struct Downloaded { OpenList::Entry entry; QString file; };
     QList<OpenList::Entry> m_queue;
@@ -90,7 +91,8 @@ private:
     void activate(int row);
     void startSelection(BatchMode mode);
     void startBatch(const QList<OpenList::Entry> &entries, BatchMode mode = BatchMode::Install);
-    void appendSelection(const OpenList::Entry &selection, QList<OpenList::Entry> &expanded, QSet<QString> &paths) const;
+    bool prepareQueue(const QList<OpenList::Entry> &entries, BatchMode mode);
+    void appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths);
     void markSelected(const QString &path);
     void markDeselected(const QString &path);
     void clearSelectionState();
