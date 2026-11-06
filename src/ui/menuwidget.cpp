@@ -467,8 +467,8 @@ MenuWidget::MenuWidget(QWidget *parent)
     // and lazily-created tool windows. Unrelated windows keep their own drops.
     qApp->installEventFilter(this);
     updatePosition();
-    // 主菜单持续持有 ADB 监控，修复/提取入口不再依赖先打开其他窗口。
-    DeviceManager::instance()->ensureAdbOnlyMonitoring();
+    // 主菜单持续检测 ADB/Fastboot 连接，详细 Fastboot 查询由功能窗口按需申请。
+    DeviceManager::instance()->ensureConnectionMonitoring();
 
     // 启动预热：后台预下载配置文件，首次打开配置窗口无需等待网络。
     QTimer::singleShot(500, this, [] { ConfigWindow::preloadConfigFile(); });
@@ -488,7 +488,7 @@ MenuWidget::~MenuWidget()
     qApp->removeEventFilter(this);
     screenCastSpinnerTimer->stop();
     delete screenCastController;
-    DeviceManager::instance()->releaseAdbOnlyMonitoring();
+    DeviceManager::instance()->releaseConnectionMonitoring();
     const QList<QWidget *> windows = {ball, repairWindow, payloadWindow, deviceCheckWindow,
                                       configWindow, screenCastNavBar};
     for (QWidget *window : windows) {

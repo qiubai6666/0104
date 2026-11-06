@@ -330,22 +330,10 @@ DeviceManager::~DeviceManager()
 
 void DeviceManager::ensureMonitoring()
 {
-    // 增加全模式引用计数
     m_fullModeRefCount++;
     if (m_fullModeRefCount == 1) m_infoRefreshTimer.invalidate();
     qDebug() << "DeviceManager 全模式引用计数:" << m_fullModeRefCount;
-
-    // 只要有全模式请求，就必须切换到全模式
-    if (m_adbOnly) {
-        m_adbOnly = false;
-        qDebug() << "DeviceManager 切换到全模式监控（ADB + Fastboot）";
-    }
-
-    if (!m_checkTimer->isActive()) {
-        qDebug() << "DeviceManager 开始监控设备状态（ADB + Fastboot）";
-        m_checkTimer->start(DEVICE_CHECK_INTERVAL);  // 每1秒检测一次
-        checkDeviceStatus();  // 立即检测一次
-    }
+    syncMonitoring(true);
 }
 
 void DeviceManager::releaseFullModeMonitoring()
@@ -356,37 +344,14 @@ void DeviceManager::releaseFullModeMonitoring()
         qDebug() << "DeviceManager 释放全模式，引用计数:" << m_fullModeRefCount;
     }
 
-    // 检查是否所有引用都已释放
-    if (m_fullModeRefCount == 0 && m_adbOnlyRefCount == 0) {
-        // 所有窗口都关闭了，停止监控
-        stopMonitoring();
-        qDebug() << "DeviceManager 所有引用已释放，停止监控";
-    } else if (m_fullModeRefCount == 0 && !m_adbOnly) {
-        // 没有全模式请求了，但还有 ADB-only 请求，切换到 ADB-only
-        m_adbOnly = true;
-        qDebug() << "DeviceManager 无全模式请求，切换到仅 ADB 监控";
-    }
+    syncMonitoring();
 }
 
 void DeviceManager::ensureAdbOnlyMonitoring()
 {
-    // 增加 ADB-only 引用计数
     m_adbOnlyRefCount++;
     qDebug() << "DeviceManager ADB-only 引用计数:" << m_adbOnlyRefCount;
-
-    if (!m_checkTimer->isActive()) {
-        // 定时器未运行，根据是否有全模式请求来决定模式
-        if (m_fullModeRefCount == 0) {
-            m_adbOnly = true;
-            qDebug() << "DeviceManager 开始监控设备状态（仅 ADB）";
-        } else {
-            m_adbOnly = false;
-            qDebug() << "DeviceManager 开始监控设备状态（全模式，因有" << m_fullModeRefCount << "个全模式请求）";
-        }
-        m_checkTimer->start(DEVICE_CHECK_INTERVAL);  // 每1秒检测一次
-        checkDeviceStatus();  // 立即检测一次（m_isChecking 与启动细节由其内部处理）
-    }
-    // 如果定时器已运行，不改变当前模式（尊重全模式优先级）
+    syncMonitoring(true);
 }
 
 void DeviceManager::releaseAdbOnlyMonitoring()
@@ -397,11 +362,39 @@ void DeviceManager::releaseAdbOnlyMonitoring()
         qDebug() << "DeviceManager 释放 ADB-only，引用计数:" << m_adbOnlyRefCount;
     }
 
-    // 检查是否所有引用都已释放
-    if (m_fullModeRefCount == 0 && m_adbOnlyRefCount == 0) {
-        // 所有窗口都关闭了，停止监控
+    syncMonitoring();
+}
+
+void DeviceManager::ensureConnectionMonitoring()
+{
+    ++m_connectionRefCount;
+    qDebug() << "DeviceManager 连接状态监控引用计数:" << m_connectionRefCount;
+    syncMonitoring(true);
+}
+
+void DeviceManager::releaseConnectionMonitoring()
+{
+    if (m_connectionRefCount > 0) --m_connectionRefCount;
+    qDebug() << "DeviceManager 释放连接状态监控，引用计数:" << m_connectionRefCount;
+    syncMonitoring();
+}
+
+bool DeviceManager::hasMonitoringRequests() const
+{
+    return m_fullModeRefCount > 0 || m_adbOnlyRefCount > 0 || m_connectionRefCount > 0;
+}
+
+void DeviceManager::syncMonitoring(bool startIfNeeded)
+{
+    if (!hasMonitoringRequests()) {
         stopMonitoring();
         qDebug() << "DeviceManager 所有引用已释放，停止监控";
+        return;
+    }
+    m_adbOnly = m_fullModeRefCount == 0 && m_connectionRefCount == 0;
+    if (startIfNeeded && !m_checkTimer->isActive()) {
+        m_checkTimer->start(DEVICE_CHECK_INTERVAL);
+        checkDeviceStatus();
     }
 }
 
@@ -522,7 +515,7 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
         m_pauseInterruptedFastboot = false;
         qDebug() << "DeviceManager 恢复监控";
     }
-    if (waitingOwner && (m_fullModeRefCount > 0 || m_adbOnlyRefCount > 0) && !m_checkTimer->isActive()) {
+    if (waitingOwner && hasMonitoringRequests() && !m_checkTimer->isActive()) {
         m_checkTimer->start(DEVICE_CHECK_INTERVAL);
     }
 }
@@ -1318,7 +1311,7 @@ void DeviceManager::updateDeviceInfo()
     if (m_isPaused || m_drainPending || m_currentMode == None) return;
     if (m_currentMode == Fastboot
         && (m_faultedFastbootSerials.contains(m_deviceSerial)
-            || (m_fullModeRefCount == 0 && m_adbOnlyRefCount > 0))) return;
+            || (m_fullModeRefCount == 0 && hasMonitoringRequests()))) return;
     // 所有外部 fastboot 都应让路，不依赖是否从本应用打开 CMD。
     if (externalFastbootRunning()) return;
     // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
@@ -1357,7 +1350,7 @@ void DeviceManager::startInfoStep(int step)
     if (!m_infoQueryActive) return;
     if (m_infoMode == Fastboot
         && (m_faultedFastbootSerials.contains(m_infoSerial)
-            || (m_fullModeRefCount == 0 && m_adbOnlyRefCount > 0))) {
+            || (m_fullModeRefCount == 0 && hasMonitoringRequests()))) {
         publishDetailsFallback();
         return;
     }

@@ -79,7 +79,7 @@
 | `src/ui/mirrorcomparedialog.cpp/.h` | 配置页「镜像对比」对话框：选择或拖入两个镜像、后台对比、结果与哈希展示 | `startCompare()`、`showResult()`；`DropPathEdit` 只接受单个本地文件 |
 | `src/services/externallauncher.cpp/.h` | 读取 PE 子系统并按 Windows Shell 启动外部程序；把常见 Win32 错误转换为中文提示 | `executableKind()`、`launch()`；不接管进程生命周期 |
 | `src/ui/uihelper.cpp/.h` | 统一菜单按钮样式、创建按钮、显示居中消息框 | `createMenuButtons()` 只管界面，各窗口自行连接业务信号 |
-| `src/services/devicemanager.cpp/.h` | 共享设备监控、设备模式和信息缓存 | 单例；全模式/仅 ADB 的引用计数；轮询和暂停/恢复 |
+| `src/services/devicemanager.cpp/.h` | 共享设备监控、设备模式和信息缓存 | 单例；全模式/连接状态/仅 ADB 的引用计数；轮询和暂停/恢复 |
 | `src/services/processmanager.cpp/.h` | 持有本程序创建的 QProcess，异步启动和停止受管实例 | `createProcess()`、`startProcessAsync()`、`stopAllProcessesAsync()` |
 | `src/services/resourceextractor.cpp/.h` | 从 Qt 嵌入资源提取工具，提供统一的工具和图片路径 | `extractResources()`、`getResourcePath()`、`getAdbPath()` |
 | `src/services/integritychecker.cpp/.h` | 检查调试器和关键资源的存在性、可读性及非空性 | `verifyIntegrity()`；哈希函数存在，但启动时没有做可信哈希比对 |
@@ -150,14 +150,14 @@ app/main
 - 设备检测页的“打开CMD”不要求已检测到设备；无设备或多设备时也可打开，方便手动执行 `adb devices`。只有唯一设备时才注入 `ANDROID_SERIAL`，其余情况移除该变量交给命令自行指定。
 - `DeviceManager` 只有一个实例，以 `DEVICE_CHECK_INTERVAL`（默认 1000 ms）轮询设备。
 - 连接检测仍每秒执行；完整设备信息查询完成后缓存 10 秒，避免空闲连接手机时每秒重复采集信息。设备/模式切换、暂停或停止监控、首次打开设备检测页会使刷新计时失效，显式信息刷新不受缓存限制。
-- 主菜单持续申请 **仅 ADB** 监控；设备检测窗口申请 **ADB + Fastboot** 监控；后者优先。投屏控制器复用主菜单监控，不额外打开设备信息窗口。
-- 窗口销毁时释放对应引用，所有引用归零后停止轮询。仅隐藏或最小化不等同于释放监控。
+- 主菜单持续检测 **ADB + Fastboot 连接状态**，不依赖打开设备检测页；插拔或模式切换会自动更新目标设备，连续三轮有效检测缺席后确认断开。主菜单不触发 Fastboot 属性查询，设备检测窗口可见或执行操作时才申请完整监控；关闭后保留连接检测和最后的信息缓存。投屏控制器复用主菜单监控，不额外打开设备信息窗口。
+- 主菜单隐藏或收起时继续检测连接；设备检测和刷写窗口在隐藏且没有进行中的操作时释放完整监控。窗口销毁时释放其余对应引用，所有引用归零后停止轮询。
 - ADB 设备信息通过一次绑定序列号的 `adb shell` 采集：全量 `getprop`、内核版本、SELinux、构建信息。每段记录独立退出码，失败或未完成的段落显示“未知”，有效段落仍可使用；Fastboot 按字段精确解析标准错误或标准输出。
 - 信息查询绑定当前设备序列号；同一设备的慢查询不会被 1000 ms 轮询打断，ADB 单次采集与 Fastboot 每个属性默认最多等待 5 秒。设备断开、切换或监控暂停后，旧回调失效，完整快照才会更新界面。
 - ADB 枚举失败、启动失败或超时保留最后的设备列表、目标及信息；有效枚举连续三轮找不到目标才确认断开，明确报告离线或未授权时立即更新。全模式仍可通过 Fastboot 确认同一目标已切换模式。检测页页脚提示 ADB 版本冲突或服务连接异常，恢复成功后自动清除。
 - 槽位仅在 ADB 属性采集成功且槽位为空或未报告时显示“无”；查询失败显示“未知”。投屏入口不再查询型号/Android 版本或展示旧信息卡片。
 - `tests/deviceinformationtests.pro` 使用临时目录中的假 ADB/Fastboot，覆盖慢查询、失败、超时、设备替换和信息显示（含旧窗口回归夹具）；不连接真实设备。
-- `tests/screencasttests.pro` 使用假 ADB/scrcpy 验证等待授权、转圈动画、取消等待、投屏启停、启动失败/超时、进程退出、设备替换及设备操作互斥；无线用例同时覆盖 mDNS 预填、直连与停止、配对失败/成功、连接失败重试和画面窗口关闭后的自动恢复；不连接真实设备。
+- `tests/screencasttests.pro` 使用假 ADB/Fastboot/scrcpy 验证主菜单目标设备的插拔与模式切换、关闭检测页后继续更新，以及等待授权、转圈动画、取消等待、投屏启停、启动失败/超时、进程退出、设备替换及设备操作互斥；无线用例同时覆盖 mDNS 预填、直连与停止、配对失败/成功、连接失败重试和画面窗口关闭后的自动恢复；不连接真实设备。
 - `tests/wirelessdiscoverytests.pro` 离线验证无线发现的 DNS 分包、压缩名、附加记录、过期记录和异常包解析；投屏回归另验证隐藏页面和手动编辑时停止发现，两者均不访问局域网。
 - 刷写分区时暂停监控，完成/失败后恢复，避免 Fastboot 操作冲突。
 - `isDeviceConnected()` 返回**缓存的设备模式**，不主动运行新的检测。主菜单本身持续监控，不需要先打开其他窗口才能使用修复或提取 IMG。

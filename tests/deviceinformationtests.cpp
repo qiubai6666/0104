@@ -112,6 +112,7 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(manager->m_fullModeRefCount, 0);
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
+        QCOMPARE(manager->m_connectionRefCount, 0);
         fixture.reset();
     }
     void pauseDrainsFastbootQueryWithoutKillingOrAdvancing() {
@@ -352,10 +353,20 @@ private slots:
         QVERIFY(!ready);
         QCOMPARE(queryCount("current-slot"), 0);
     }
+    void releasingFullMonitoringFinishesCurrentQueryAndKeepsCache_data() {
+        QTest::addColumn<bool>("connectionMonitoring");
+        QTest::newRow("adb-only") << false;
+        QTest::newRow("connection-monitoring") << true;
+    }
     void releasingFullMonitoringFinishesCurrentQueryAndKeepsCache() {
+        QFETCH(bool, connectionMonitoring);
         setting("mode", "fastboot");
-        manager->ensureAdbOnlyMonitoring();
-        const auto adbMonitoring = qScopeGuard([this] { manager->releaseAdbOnlyMonitoring(); });
+        if (connectionMonitoring) manager->ensureConnectionMonitoring();
+        else manager->ensureAdbOnlyMonitoring();
+        const auto monitoring = qScopeGuard([this, connectionMonitoring] {
+            if (connectionMonitoring) manager->releaseConnectionMonitoring();
+            else manager->releaseAdbOnlyMonitoring();
+        });
         manager->ensureMonitoring();
         QTRY_COMPARE(manager->getDeviceInfo(), snapshot());
         QTRY_VERIFY(!manager->m_infoQueryActive);

@@ -147,6 +147,7 @@ private slots:
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(DeviceManager::instance()->m_adbOnlyRefCount, 0);
         QCOMPARE(DeviceManager::instance()->m_fullModeRefCount, 0);
+        QCOMPARE(DeviceManager::instance()->m_connectionRefCount, 0);
         fixture.reset();
     }
     void unrelatedPropertiesDoNotRepolishMenu() {
@@ -269,6 +270,63 @@ private slots:
         QTest::keyClick(&menu, Qt::Key_Escape);
         QVERIFY(!menu.devicePicker->isVisible());
         QVERIFY(menu.isVisible());
+    }
+    void menuTracksFastbootAndAdbWithoutOpeningDevicePage() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", "phone-a\tfastboot\n"));
+        auto *manager = DeviceManager::instance();
+        {
+            MenuWidget menu;
+            QVERIFY(!menu.deviceCheckWindow);
+            QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("Fastboot"), 5000);
+            QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("phone-a"));
+            QCOMPARE(toolCommands("fastboot", "getvar").size(), 0);
+
+            QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", ""));
+            QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("未连接"), 5000);
+            QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("未连接"));
+
+            QVERIFY(writeFile(fixturePath + "/devices.txt", "phone-a\tdevice model:Phone_A\n"));
+            QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("已连接"), 5000);
+            QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("phone-a"));
+
+            QVERIFY(writeFile(fixturePath + "/devices.txt", ""));
+            QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", "phone-a\tfastboot\n"));
+            QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("Fastboot"), 5000);
+            QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("phone-a"));
+
+            QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", ""));
+            QVERIFY(writeFile(fixturePath + "/devices.txt", "phone-a\tdevice model:Phone_A\n"));
+            QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("已连接"), 5000);
+            QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("phone-a"));
+            QCOMPARE(toolCommands("fastboot", "getvar").size(), 0);
+            QVERIFY(!menu.deviceCheckWindow);
+        }
+        QVERIFY(!manager->monitoringEnabled());
+    }
+    void menuKeepsFastbootMonitoringAfterDevicePageCloses() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", "phone-a\tfastboot\n"));
+        MenuWidget menu;
+        auto *manager = DeviceManager::instance();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("Fastboot"), 5000);
+        DeviceCheckWindow window;
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.show();
+        QTRY_VERIFY_WITH_TIMEOUT(!toolCommands("fastboot", "getvar").isEmpty()
+                                && !manager->m_infoQueryActive, 5000);
+        window.close();
+        QVERIFY(manager->monitoringEnabled());
+        const auto queries = toolCommands("fastboot", "getvar").size();
+
+        QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", "phone-b\tfastboot\n"));
+        QTRY_COMPARE_WITH_TIMEOUT(menu.deviceSerialLabel->text(), QStringLiteral("phone-b"), 5000);
+        QCOMPARE(menu.devicePill->text(), QStringLiteral("Fastboot"));
+        QCOMPARE(toolCommands("fastboot", "getvar").size(), queries);
+
+        QVERIFY(writeFile(fixturePath + "/fastboot-devices.txt", ""));
+        QTRY_COMPARE_WITH_TIMEOUT(menu.devicePill->text(), QStringLiteral("未连接"), 5000);
+        QCOMPARE(toolCommands("fastboot", "getvar").size(), queries);
     }
     void fastbootTargetRowUsesAmberModeBadge() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
@@ -1779,10 +1837,13 @@ private:
         return commands;
     }
     QList<QJsonArray> adbCommands(const QString &verb) const {
+        return toolCommands(QStringLiteral("adb"), verb);
+    }
+    QList<QJsonArray> toolCommands(const QString &tool, const QString &verb) const {
         QList<QJsonArray> commands;
         for (const QFileInfo &file : QDir(fixturePath).entryInfoList({"command-*.json"}, QDir::Files)) {
             auto array = QJsonDocument::fromJson(readFile(file.absoluteFilePath())).array();
-            if (!array.isEmpty() && array.at(0).toString() == "adb" &&
+            if (!array.isEmpty() && array.at(0).toString() == tool &&
                 array.contains(verb)) commands.append(array);
         }
         return commands;
@@ -1849,9 +1910,9 @@ int helperMain(QCoreApplication &application) {
         return 0;
     }
     if (args.value(0) == "devices") {
-        if (base == "fastboot") return 0;
-        std::fputs("List of devices attached\n", stdout);
-        const auto devices = readFile(directory + "/devices.txt");
+        if (base == "adb") std::fputs("List of devices attached\n", stdout);
+        const auto devices = readFile(directory + (base == "fastboot"
+                                      ? "/fastboot-devices.txt" : "/devices.txt"));
         std::fwrite(devices.constData(), 1, devices.size(), stdout); return 0;
     }
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }

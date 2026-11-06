@@ -84,6 +84,9 @@ public:
     void ensureAdbOnlyMonitoring();
     // 释放 ADB-only 模式监控 - 调用时减少引用计数
     void releaseAdbOnlyMonitoring();
+    // 检测 ADB/Fastboot 连接状态，Fastboot 详细属性仅在全模式窗口需要时采集。
+    void ensureConnectionMonitoring();
+    void releaseConnectionMonitoring();
 
     // 停止监控
     void stopMonitoring();
@@ -146,6 +149,8 @@ private:
     friend class DeviceOperationTests;
     friend class DeviceInformationTests;
     friend class ScreenCastTests;
+    bool hasMonitoringRequests() const;
+    void syncMonitoring(bool startIfNeeded = false);
     // 统一的探测启动入口：断开旧连接、重连信号、启动看门狗并执行 `xx devices`。
     void startProbe(QProcess *process, const QString &tool,
                     void (DeviceManager::*onFinished)(int, QProcess::ExitStatus),
@@ -193,6 +198,7 @@ private:
     bool m_adbOnly;
     int m_fullModeRefCount;   // 全模式监控的引用计数
     int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
+    int m_connectionRefCount = 0; // 连接状态监控的引用计数，不触发 Fastboot 属性查询
     bool m_isPaused;          // 监控是否被暂停
     bool m_pauseInterruptedFastboot = false;
     // Preserve a failed channel's snapshot without repeatedly sending getvar.

@@ -2292,6 +2292,7 @@ void DeviceOperationTests::cleanup()
     QCOMPARE(manager->m_fullModeRefCount, 0);
     // Native tool windows are released after their retained launcher is deleted.
     QTRY_COMPARE(manager->m_adbOnlyRefCount, 0);
+    QTRY_COMPARE(manager->m_connectionRefCount, 0);
     manager->m_isPaused = false;
     manager->m_isChecking = false;
     manager->setDetectedDevice(DeviceManager::None, {});
@@ -3726,7 +3727,7 @@ void DeviceOperationTests::menuStartsMonitoringWithoutOtherWindows()
     QVERIFY(!menu.deviceCheckWindow);
     QVERIFY(menu.screenCastController);
     QVERIFY(DeviceManager::instance()->m_checkTimer->isActive());
-    QCOMPARE(DeviceManager::instance()->m_adbOnlyRefCount, 1);
+    QCOMPARE(DeviceManager::instance()->m_connectionRefCount, 1);
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QVERIFY(!audit().contains("\"fastboot\""));
 }
