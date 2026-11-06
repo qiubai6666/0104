@@ -30,6 +30,7 @@ SOURCES += \
     src/ui/menuwidget.cpp \
     src/ui/devicepicker.cpp \
     src/services/screencastcontroller.cpp \
+    src/services/wirelessdiscovery.cpp \
     src/ui/wirelesscastwindow.cpp \
     src/ui/screencastnavbar.cpp \
     src/ui/repairwindow.cpp \
@@ -49,6 +50,7 @@ HEADERS += \
     src/ui/devicepicker.h \
     src/ui/elidedlabel.h \
     src/services/screencastcontroller.h \
+    src/services/wirelessdiscovery.h \
     src/ui/wirelesscastwindow.h \
     src/ui/screencastnavbar.h \
     src/ui/passworddialog.h \

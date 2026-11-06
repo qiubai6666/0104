@@ -4,6 +4,7 @@
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "resourceextractor.h"
+#include "wirelessdiscovery.h"
 #include "uihelper.h"
 #include "elidedlabel.h"
 
@@ -557,11 +558,18 @@ WirelessCastWindow::WirelessCastWindow(QWidget *parent, ScreenCastController *ca
     setAttribute(Qt::WA_DeleteOnClose, false);
     setAttribute(Qt::WA_QuitOnClose, false);
     setFixedSize(UIHelper::DrawerWidth, 406);
+    m_discovery = new WirelessDiscovery(this);
+    connect(m_discovery, &WirelessDiscovery::finished, this, [this](const QString &services) {
+        if (isVisible() && m_view == View::Direct && !m_adbBusy
+            && (!m_castController || m_castController->state() == ScreenCastController::Idle))
+            handleDiscoveryOutput(services);
+    });
     setupUI();
 }
 
 WirelessCastWindow::~WirelessCastWindow()
 {
+    m_discovery->stop();
     m_reconnectTimer.stop();
     m_adbTimeout.stop();
     m_toastTimer.stop();
@@ -619,9 +627,7 @@ void WirelessCastWindow::setupUI()
     connect(&m_adbTimeout, &QTimer::timeout, this, [this] {
         const AdbAction action = m_adbAction;
         cancelAdb();
-        if (action == AdbAction::Discovery) {
-            setDirectHelper(QStringLiteral("未自动发现设备；可手动填写无线调试主页地址"));
-        } else if (action == AdbAction::Pair) {
+        if (action == AdbAction::Pair) {
             setPairBusy(false);
             setPairError(QStringLiteral("配对超时，请确认手机上的配对页面仍打开"));
         } else if (action == AdbAction::Connect) {
@@ -777,6 +783,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     QObject::connect(ipField->edit(), &QLineEdit::textEdited, this,
                      [this, helper, port, ipField, defaultHelper] {
         m_userEditedAddress = true;
+        m_discovery->stop();
         ipField->setInvalid(false);
         if (port->property("invalid").toBool()) {
             port->setProperty("invalid", false);
@@ -791,6 +798,7 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     QObject::connect(port, &QLineEdit::textEdited, this,
                      [this, helper, ipField, port, defaultHelper] {
         m_userEditedAddress = true;
+        m_discovery->stop();
         ipField->setInvalid(false);
         if (port->property("invalid").toBool()) {
             port->setProperty("invalid", false);
@@ -1800,11 +1808,11 @@ bool WirelessCastWindow::validatePairInput(QString *error) const
 void WirelessCastWindow::startConnect()
 {
     if (!m_ipEdit || !m_portEdit) return;
-    if (m_adbBusy && m_adbAction != AdbAction::Discovery) {
+    if (m_adbBusy) {
         showToast(QStringLiteral("ADB 正在处理上一个操作，请稍候"));
         return;
     }
-    if (m_adbAction == AdbAction::Discovery) cancelAdb();
+    m_discovery->stop();
     if (m_castController && m_castController->state() != ScreenCastController::Idle) {
         setErrorState(QStringLiteral("当前已有投屏会话"),
                       QStringLiteral("请先停止当前投屏，再连接无线设备"),
@@ -1836,7 +1844,7 @@ void WirelessCastWindow::startConnect()
 
 void WirelessCastWindow::startConnectTo(const QString &ip, const QString &port)
 {
-    if (m_adbAction == AdbAction::Discovery) cancelAdb();
+    m_discovery->stop();
     if (m_adbProcess || m_adbBusy) {
         showToast(QStringLiteral("ADB 正在处理上一个操作，请稍候"));
         return;
@@ -1900,7 +1908,7 @@ void WirelessCastWindow::startPair()
         setPairError(QStringLiteral("请先停止当前投屏"));
         return;
     }
-    if (m_adbAction == AdbAction::Discovery) cancelAdb();
+    m_discovery->stop();
     if (m_adbProcess || m_adbBusy) {
         setPairError(QStringLiteral("ADB 正在处理上一个操作，请稍候"));
         return;
@@ -1936,12 +1944,12 @@ void WirelessCastWindow::completePairing(const QString &pairAddress)
 
 void WirelessCastWindow::startDiscovery()
 {
+    if (!isVisible() || m_discovery->isActive()) return;
     if (m_adbProcess || m_adbBusy || m_userEditedAddress) return;
     if (m_castController && m_castController->state() != ScreenCastController::Idle) return;
     if (m_view != View::Direct) return;
     setDirectHelper(QStringLiteral("正在自动查找无线调试设备…"));
-    startAdb(AdbAction::Discovery,
-             {QStringLiteral("mdns"), QStringLiteral("services")}, 2600);
+    m_discovery->start();
 }
 
 void WirelessCastWindow::startDisconnect()
@@ -2014,11 +2022,6 @@ void WirelessCastWindow::handleAdbFinished(AdbAction action, int exitCode,
                                            QProcess::ExitStatus exitStatus, const QString &output)
 {
     const bool ok = exitStatus == QProcess::NormalExit && exitCode == 0;
-    if (action == AdbAction::Discovery) {
-        if (ok) handleDiscoveryOutput(output);
-        else setDirectHelper(QStringLiteral("未自动发现设备；可手动填写无线调试主页地址"));
-        return;
-    }
     if (action == AdbAction::Pair) {
         if (ok && output.contains(QStringLiteral("successfully paired"), Qt::CaseInsensitive))
             handlePairSuccess(m_pairAddressEdit ? m_pairAddressEdit->text().trimmed() : QString());
@@ -2042,9 +2045,7 @@ void WirelessCastWindow::handleAdbFinished(AdbAction action, int exitCode,
 
 void WirelessCastWindow::handleAdbFailure(AdbAction action, const QString &message)
 {
-    if (action == AdbAction::Discovery) {
-        setDirectHelper(QStringLiteral("未自动发现设备；可手动填写无线调试主页地址"));
-    } else if (action == AdbAction::Pair) {
+    if (action == AdbAction::Pair) {
         setPairBusy(false);
         setPairError(message);
     } else if (action == AdbAction::Connect) {
@@ -2347,8 +2348,8 @@ void WirelessCastWindow::setErrorState(const QString &title, const QString &mess
 
 void WirelessCastWindow::cancelPendingConnect()
 {
-    if (m_adbAction == AdbAction::Connect || m_adbAction == AdbAction::Discovery ||
-        m_adbAction == AdbAction::Pair) {
+    m_discovery->stop();
+    if (m_adbAction == AdbAction::Connect || m_adbAction == AdbAction::Pair) {
         cancelAdb();
     }
 }
@@ -2356,6 +2357,7 @@ void WirelessCastWindow::cancelPendingConnect()
 void WirelessCastWindow::openPairSheet()
 {
     if (!m_pairOverlay || !m_pairSheet) return;
+    m_discovery->stop();
     closeHelpSheet();
     const QString ip = m_ipEdit ? m_ipEdit->text().trimmed() : QString();
     if (validIp(ip) && m_pairAddressEdit) {
@@ -2538,6 +2540,7 @@ void WirelessCastWindow::showEvent(QShowEvent *event)
 
 void WirelessCastWindow::hideEvent(QHideEvent *event)
 {
+    m_discovery->stop();
     closePairSheet();
     closeHelpSheet();
     QWidget::hideEvent(event);

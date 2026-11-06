@@ -38,6 +38,7 @@
 #include "devicepicker.h"
 #include "elidedlabel.h"
 #include "wirelesscastwindow.h"
+#include "wirelessdiscovery.h"
 #include "screencastcontroller.h"
 #include "screencastnavbar.h"
 #include "devicemanager.h"
@@ -1422,6 +1423,7 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(page->m_ipEdit->text(), QStringLiteral("192.168.1.23"), 5000);
         QTRY_COMPARE_WITH_TIMEOUT(page->m_portEdit->text(), QStringLiteral("37099"), 5000);
         QVERIFY(page->m_directHelper->text().contains(QStringLiteral("自动发现")));
+        QVERIFY(adbCommands(QStringLiteral("mdns")).isEmpty());
         QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-direct.png")));
         page->m_helpEntryButton->click();
         QVERIFY(page->m_helpOverlay->isVisible());
@@ -1468,8 +1470,31 @@ private slots:
         QVERIFY(menu.deviceToast->isVisible());
         QVERIFY(menu.deviceToast->text().contains(QStringLiteral("请先停止当前投屏")));
         QVERIFY(!menu.wirelessCastWindow);
+        QVERIFY(adbCommands(QStringLiteral("mdns")).isEmpty());
         controller->toggle();
         QTRY_COMPARE(controller->state(), ScreenCastController::Idle);
+    }
+    void wirelessDiscoveryOnlyRunsOnVisibleUntouchedPage() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        QVERIFY(writeFile(fixturePath + "/mdns.txt",
+                          "adb-test-device _adb-tls-connect._tcp. 192.168.1.23:37099\n"));
+        WirelessCastWindow page;
+        page.setAttribute(Qt::WA_DontShowOnScreen);
+        page.startDiscovery();
+        QVERIFY(!page.m_discovery->isActive());
+        page.show();
+        QVERIFY(page.m_discovery->isActive());
+        page.hide();
+        QVERIFY(!page.m_discovery->isActive());
+        QTest::qWait(60);
+        QVERIFY(page.m_ipEdit->text().isEmpty());
+        page.show();
+        QVERIFY(page.m_discovery->isActive());
+        QTest::keyClicks(page.m_ipEdit, "192.168.1.99");
+        QVERIFY(!page.m_discovery->isActive());
+        QTest::qWait(60);
+        QCOMPARE(page.m_ipEdit->text(), QStringLiteral("192.168.1.99"));
+        QVERIFY(adbCommands(QStringLiteral("mdns")).isEmpty());
     }
     void wirelessPairingFlow() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));

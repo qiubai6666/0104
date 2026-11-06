@@ -10,6 +10,7 @@ INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
 win32: LIBS += -ldwmapi -lshell32 -lole32
 # 路径由测试替身提供；绝不链接资源提取器、访问真实 ADB 或下载网络配置。
 SOURCES += $$PWD/deviceoperationtests.cpp \
+    $$PWD/fixtures/fake-wireless-discovery.cpp \
     $$PWD/../src/services/processmanager.cpp \
     $$PWD/../src/services/devicemanager.cpp \
     $$PWD/../src/ui/devicecheckwindow.cpp \
@@ -24,6 +25,7 @@ SOURCES += $$PWD/deviceoperationtests.cpp \
     $$PWD/../src/ui/uihelper.cpp \
     $$PWD/../src/services/externallauncher.cpp
 HEADERS += $$PWD/../src/services/devicemanager.h \
+    $$PWD/../src/services/wirelessdiscovery.h \
     $$PWD/../src/services/processmanager.h \
     $$PWD/../src/services/shellcommand.h \
     $$PWD/../src/ui/devicecheckwindow.h \

@@ -15,6 +15,7 @@ class QShowEvent;
 class QHideEvent;
 class QResizeEvent;
 class ScreenCastController;
+class WirelessDiscovery;
 class QColor;
 
 // 无线投屏控制中心子页：自动发现无线调试地址，直连已授权设备；
@@ -46,7 +47,7 @@ private:
     friend class ScreenCastTests;
 
     enum class View { Direct, Connecting, Streaming, Error };
-    enum class AdbAction { None, Discovery, Pair, Connect, Disconnect };
+    enum class AdbAction { None, Pair, Connect, Disconnect };
 
     void setupUI();
     QWidget *buildHero();
@@ -179,6 +180,7 @@ private:
     QTimer m_toastTimer;
 
     QProcess *m_adbProcess = nullptr;
+    WirelessDiscovery *m_discovery = nullptr;
     AdbAction m_adbAction = AdbAction::None;
     QString m_adbOutput;
     QTimer m_adbTimeout;
