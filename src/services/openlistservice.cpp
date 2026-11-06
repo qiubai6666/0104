@@ -21,7 +21,7 @@
 #endif
 
 namespace {
-const QString base = QStringLiteral("https://pan.xn--ucy.xyz");
+const QString base = QStringLiteral("http://62.234.117.45:5244");
 QString remoteRoot() { return QStringLiteral("/A秋白工作室"); }
 constexpr qint64 maxJson = 4 * 1024 * 1024;
 // A single HTTP connection can be the bottleneck on some OpenList/CDN setups.
@@ -203,7 +203,13 @@ OpenListService::~OpenListService() {
     for (auto r : replies) if (r) r->abort();
 }
 bool OpenListService::https(const QUrl &url) {
-    return url.isValid() && url.scheme().compare("https", Qt::CaseInsensitive) == 0 && !url.host().isEmpty() && url.userInfo().isEmpty();
+    if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()) return false;
+    const QString scheme = url.scheme().toLower();
+    if (scheme == QStringLiteral("https")) return true;
+    // 域名备案期间 API 走 IP 直连，OpenList 返回的下载地址同为 HTTP；仅放行该主机。
+    const QUrl api(base);
+    return scheme == QStringLiteral("http") && url.host().compare(api.host(), Qt::CaseInsensitive) == 0
+        && url.port() == api.port();
 }
 QNetworkRequest OpenListService::request(const QUrl &url) const {
     QNetworkRequest r(url);
