@@ -27,7 +27,7 @@ QString selectPartition(Family family, const QStringList &images,
 QString fastbootValue(const QString &output, const QString &key);
 bool flashTarget(const QString &serial, const QString &product, const Device &device,
                  const QString &partition, const QString &slot, const QString &hasSlot,
-                 const QString &unlocked, const QString &userspace, const QString &size,
+                 const QString &userspace, const QString &size,
                  quint64 imageSize, QString *target, QString *error);
 bool metadataMatches(const QMap<QString, QString> &metadata, const Device &device, QString *error);
 bool validSuperKey(const QString &key);

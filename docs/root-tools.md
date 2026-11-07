@@ -9,7 +9,7 @@
 3. HTTP Range 按需提取 boot 和所需的 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。所需分区包含增量操作、不支持 Range、歧义镜像、校验失败时停止，不自动下载整包。ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹，并始终核对 boot 中的完整内核版本字符串。
 4. APatch 修补 boot 中的内核；其他管理器优先使用包内 init_boot，并交叉检查设备分区表、Android boot header 和 ramdisk。不存在 init_boot 时才使用带 ramdisk 的 boot。不会只根据内核主版本猜分区。
 5. 从 OpenList 访客 API `/A秋白工作室/Root管理器` 读取 APK 列表及下载地址。工具和 APK 下载有长度限制、超时、取消和有限重试。不会执行 APK 内脚本。Windows 本机修补使用显式命令参数，APatch 密钥不进入日志或 manifest。
-6. ADB 自动重启 Bootloader；Fastboot 直接检查；fastbootd 先切回 Bootloader。逐项验证序列号、产品代号、`unlocked`、`is-userspace`、`has-slot`、当前槽位、目标分区大小。写入前复核槽位及修补镜像哈希。无法确认时停止，不修改活动槽、不关闭 AVB、不自动解锁、不覆盖另一个槽。
+6. ADB 自动重启 Bootloader；Fastboot 直接检查；fastbootd 先切回 Bootloader。逐项验证序列号、产品代号、`is-userspace`、`has-slot`、当前槽位、目标分区大小。写入前复核槽位及修补镜像哈希。无法确认时停止，不修改活动槽、不关闭 AVB、不自动解锁、不覆盖另一个槽。自动 Root 不读取或判断 Android 的 `ro.boot.flash.locked` 和 Fastboot 的 `unlocked`，直接尝试刷入；是否允许写入由设备处理，拒绝时显示 Fastboot 原始错误，停止后续重启与 APK 安装，不自动重试。
 7. 刷写成功后重启，等待同一序列号的 Android 完成启动并安装选定 APK。完成提示表示镜像刷入和 APK 安装完成；Root 授权状态仍应在管理器中检查。
 
 取消在主机准备、模式等待和普通命令阶段生效；刷写阶段禁用取消，避免主动中断写入。刷写失败不自动重试。任务期间继续遵循全局设备互斥和应用退出保护。
@@ -42,6 +42,6 @@ SukiSU 模块及 ksuinit 来自 [SukiSU-Ultra v4.3.0-r2](https://github.com/Suki
 
 每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。保留 `original/`、修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位及 SHA-256）；不记录下载直链、访问签名或 SuperKey。失败时也保留已完成的原始镜像。
 
-`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、设备身份、BL、槽位、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
+`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、隐藏或无法查询 BL 状态时继续刷写、设备实际拒写时的错误返回、设备身份、槽位、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
 
 可选本机修补集成测试通过 `ORANGE_ROOT_HOST_TOOLS` 指定任务隔离目录，放入已校验工具及 APK 资源，使用合成 init_boot 执行真实 Magisk、KernelSU 和 SukiSU 修补，验证生成镜像及重复修补拒绝。未提供这些输入时明确跳过相应测试；模拟设备测试不代表真机 Root 兼容性认证。

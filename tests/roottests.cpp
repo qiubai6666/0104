@@ -53,6 +53,7 @@ private slots:
     void metadataAndSuperKey();
     void flashGuards();
     void lkmRejectsInvalidPayloads();
+    void identifyAndFastbootCache_data();
     void identifyAndFastbootCache();
     void fastbootNeedsSameDeviceCache();
     void completedWorkflow_data();
@@ -153,18 +154,26 @@ void RootTests::metadataAndSuperKey()
 void RootTests::flashGuards()
 {
     const auto d = mockDevice(); QString target, error;
-    QVERIFY(Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "yes", "no", "0x800000", 4096, &target, &error));
+    QVERIFY(Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "no", "0x800000", 4096, &target, &error));
     QCOMPARE(target, QString("init_boot_a"));
-    QVERIFY(!Root::flashTarget("other", d.codename, d, "init_boot", "a", "yes", "yes", "no", "0x800000", 4096, &target, &error));
-    QVERIFY(!Root::flashTarget(d.serial, "other", d, "init_boot", "a", "yes", "yes", "no", "0x800000", 4096, &target, &error));
-    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "b", "yes", "yes", "no", "0x800000", 4096, &target, &error));
-    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "no", "no", "0x800000", 4096, &target, &error));
-    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "yes", "yes", "0x800000", 4096, &target, &error));
-    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "yes", "no", "4095", 4096, &target, &error));
+    QVERIFY(!Root::flashTarget("other", d.codename, d, "init_boot", "a", "yes", "no", "0x800000", 4096, &target, &error));
+    QVERIFY(!Root::flashTarget(d.serial, "other", d, "init_boot", "a", "yes", "no", "0x800000", 4096, &target, &error));
+    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "b", "yes", "no", "0x800000", 4096, &target, &error));
+    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "yes", "0x800000", 4096, &target, &error));
+    QVERIFY(!Root::flashTarget(d.serial, d.codename, d, "init_boot", "a", "yes", "no", "4095", 4096, &target, &error));
     QCOMPARE(Root::fastbootValue("(bootloader) partition-size:init_boot_a: 0x800000\r\nFinished. Total time: 0.1s", "partition-size:init_boot_a"), QString("0x800000"));
+}
+void RootTests::identifyAndFastbootCache_data()
+{
+    QTest::addColumn<QByteArray>("reportedLocked");
+    QTest::newRow("unlocked") << QByteArray("0");
+    QTest::newRow("hidden-bl") << QByteArray("1");
+    QTest::newRow("unknown-bl") << QByteArray();
 }
 void RootTests::identifyAndFastbootCache()
 {
+    QFETCH(QByteArray, reportedLocked);
+    QVERIFY(put(fixture + "/adb-locked", reportedLocked));
     QVERIFY(put(fixture + "/mode", "adb"));
     RootService service; QSignalSpy done(&service, &RootService::finished);
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 10000);
@@ -173,6 +182,7 @@ void RootTests::identifyAndFastbootCache()
     QVERIFY(service.device().partitions.contains("init_boot_a"));
     QCOMPARE(service.m_cache.value("mock-serial").fingerprint, mockDevice().fingerprint);
     const auto data = read(fixture + "/commands"); QVERIFY(data.contains("-s mock-serial shell"));
+    QVERIFY(!data.contains("ro.boot.flash.locked"));
     QVERIFY(!data.contains("flash "));
 }
 void RootTests::lkmRejectsInvalidPayloads()
@@ -213,23 +223,38 @@ void RootTests::fastbootNeedsSameDeviceCache()
 void RootTests::completedWorkflow_data()
 {
     QTest::addColumn<int>("mode"); QTest::addColumn<bool>("userspace");
-    QTest::newRow("adb-reboot") << int(DeviceManager::ADB) << false;
-    QTest::newRow("fastboot-direct") << int(DeviceManager::Fastboot) << false;
-    QTest::newRow("fastbootd-transition") << int(DeviceManager::Fastboot) << true;
+    QTest::addColumn<QByteArray>("reportedUnlocked");
+    QTest::newRow("adb-reboot") << int(DeviceManager::ADB) << false << QByteArray("yes");
+    QTest::newRow("fastboot-direct") << int(DeviceManager::Fastboot) << false << QByteArray("yes");
+    QTest::newRow("fastbootd-transition") << int(DeviceManager::Fastboot) << true << QByteArray("yes");
+    QTest::newRow("adb-hidden-bl") << int(DeviceManager::ADB) << false << QByteArray("no");
+    QTest::newRow("fastboot-hidden-bl") << int(DeviceManager::Fastboot) << false << QByteArray("no");
+    QTest::newRow("fastboot-unknown-bl") << int(DeviceManager::Fastboot) << false << QByteArray();
+    QTest::newRow("fastboot-unsupported-bl-query") << int(DeviceManager::Fastboot) << false << QByteArray("unsupported");
 }
 void RootTests::completedWorkflow()
 {
-    QFETCH(int, mode); QFETCH(bool, userspace);
+    QFETCH(int, mode); QFETCH(bool, userspace); QFETCH(QByteArray, reportedUnlocked);
+    QVERIFY(put(fixture + "/adb-locked", "1"));
+    QVERIFY(put(fixture + "/fastboot-unlocked", reportedUnlocked));
     if (userspace) QVERIFY(put(fixture + "/userspace", "yes"));
     RootService service; stage(service, DeviceManager::DeviceMode(mode));
+    bool ready = false;
+    DeviceOperationLease::whenReady(&service, [&ready](bool ok) { ready = ok; });
+    QTRY_VERIFY_WITH_TIMEOUT(ready, 5000);
+    // Ignore general device-information polling before the exclusive Root job.
+    QVERIFY(put(fixture + "/commands", {}));
+    QByteArray commands;
+    connect(&service, &RootService::finished, this, [&commands] { commands = read(fixture + "/commands"); });
     QSignalSpy done(&service, &RootService::finished);
     service.enterFastboot();
     QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 30000);
     QVERIFY2(done.first().first().toBool(), qPrintable(done.first().at(1).toString()));
-    const auto commands = read(fixture + "/commands");
     QVERIFY(commands.contains("fastboot -s mock-serial flash init_boot_a"));
     QVERIFY(commands.contains("adb -s mock-serial install -r"));
     QCOMPARE(commands.count("flash init_boot_a"), 1);
+    QVERIFY(!commands.contains("ro.boot.flash.locked"));
+    QVERIFY(!commands.contains("getvar unlocked"));
     if (mode == int(DeviceManager::ADB)) QVERIFY(commands.contains("adb -s mock-serial reboot bootloader"));
     if (userspace) QVERIFY(commands.contains("fastboot -s mock-serial reboot bootloader"));
     QVERIFY(!DeviceOperationLease::busyFor());
@@ -237,7 +262,7 @@ void RootTests::completedWorkflow()
 void RootTests::refusesUnsafeFlash_data()
 {
     QTest::addColumn<QByteArray>("scenario");
-    for (const auto &s : {"locked", "wrong-serial", "wrong-product", "slot-changed", "small-partition", "tampered", "failed-flash", "failed-install"}) QTest::newRow(s) << QByteArray(s);
+    for (const auto &s : {"wrong-serial", "wrong-product", "slot-changed", "small-partition", "tampered", "failed-flash", "failed-locked-flash", "failed-locked-flash-zero-exit", "failed-install"}) QTest::newRow(s) << QByteArray(s);
 }
 void RootTests::refusesUnsafeFlash()
 {
@@ -250,7 +275,16 @@ void RootTests::refusesUnsafeFlash()
     QVERIFY(!done.first().first().toBool());
     const auto commands = read(fixture + "/commands");
     QCOMPARE(commands.count("flash init_boot_a"), scenario.startsWith("failed-") ? 1 : 0);
-    if (scenario == "failed-flash") QVERIFY(!commands.contains("install -r"));
+    if (scenario.startsWith("failed-") && scenario != "failed-install") {
+        QVERIFY(!commands.contains("install -r"));
+        QVERIFY(!commands.contains("fastboot -s mock-serial reboot"));
+    }
+    if (scenario.startsWith("failed-locked-flash")) {
+        QVERIFY(done.first().at(1).toString().contains("FAILED (remote: 'Flashing is not allowed in Lock State')"));
+        QCOMPARE(read(fixture + "/mode"), QByteArray("fastboot"));
+        QVERIFY(!service.m_flashed);
+    }
+    QVERIFY(!DeviceOperationLease::busyFor());
 }
 void RootTests::cancellationAndLease()
 {
@@ -368,8 +402,12 @@ int helper(QCoreApplication &application)
     }
     if (base == "fastboot" && args.value(0) == "getvar") {
         const QString key = args.value(1);
+        const QByteArray unlocked = QFileInfo::exists(root + "/fastboot-unlocked") ? read(root + "/fastboot-unlocked") : QByteArray("yes");
+        if (key == "unlocked" && unlocked == "unsupported") {
+            std::fputs("FAILED (remote: unknown variable)\n", stderr); return 1;
+        }
         QMap<QString, QString> variables{{"is-userspace", read(root + "/userspace") == "yes" ? "yes" : "no"}, {"serialno", scenario == "wrong-serial" ? "replacement" : "mock-serial"},
-            {"product", scenario == "wrong-product" ? "other" : "mock"}, {"unlocked", scenario == "locked" ? "no" : "yes"},
+            {"product", scenario == "wrong-product" ? "other" : "mock"}, {"unlocked", QString::fromUtf8(unlocked)},
             {"current-slot", scenario == "slot-changed" ? "b" : "a"}, {"has-slot:init_boot", "yes"},
             {"partition-size:init_boot_a", scenario == "small-partition" ? "0x1000" : "0x800000"}, {"partition-size:init_boot_b", "0x800000"}};
         std::fprintf(stderr, "(bootloader) %s: %s\nFinished. Total time: 0.001s\n", qPrintable(key), qPrintable(variables.value(key)));
@@ -377,6 +415,10 @@ int helper(QCoreApplication &application)
     }
     if (base == "fastboot" && args.value(0) == "flash") {
         if (scenario == "failed-flash") { std::fputs("FAILED (remote: write failure)\n", stderr); return 1; }
+        if (scenario.startsWith("failed-locked-flash")) {
+            std::fputs("FAILED (remote: 'Flashing is not allowed in Lock State')\n", stderr);
+            return scenario.endsWith("zero-exit") ? 0 : 1;
+        }
         std::fputs("Sending 'init_boot_a' OKAY\nWriting 'init_boot_a' OKAY\nFinished. Total time: 0.1s\n", stderr); return 0;
     }
     if (args.value(0) == "reboot") {
@@ -386,8 +428,12 @@ int helper(QCoreApplication &application)
     if (base == "adb" && args.value(0) == "shell") {
         if (args.join(' ').contains("__ROOT_KERNEL__")) {
             const auto d = mockDevice();
-            const QString text = "__ROOT_KERNEL__\n" + d.kernel + "\n__ROOT_ABI__\narm64-v8a\n__ROOT_PRODUCT__\nmock\n__ROOT_BUILD__\n" + d.fingerprint +
-                "\n__ROOT_SLOT__\n_a\n__ROOT_LOCKED__\n0\n__ROOT_PARTITIONS__\nboot_a\ninit_boot_a\n__ROOT_END__\n";
+            QString text = "__ROOT_KERNEL__\n" + d.kernel + "\n__ROOT_ABI__\narm64-v8a\n__ROOT_PRODUCT__\nmock\n__ROOT_BUILD__\n" + d.fingerprint + "\n__ROOT_SLOT__\n_a\n";
+            if (args.join(' ').contains("ro.boot.flash.locked")) {
+                const QByteArray locked = QFileInfo::exists(root + "/adb-locked") ? read(root + "/adb-locked") : QByteArray("0");
+                text += "__ROOT_LOCKED__\n" + QString::fromUtf8(locked) + '\n';
+            }
+            text += "__ROOT_PARTITIONS__\nboot_a\ninit_boot_a\n__ROOT_END__\n";
             std::fputs(text.toUtf8().constData(), stdout);
         } else if (args.contains("sys.boot_completed")) std::puts("1");
         return 0;

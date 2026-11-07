@@ -24,7 +24,6 @@ const QString identifyScript = QStringLiteral(
     "echo __ROOT_PRODUCT__; getprop ro.product.device\n"
     "echo __ROOT_BUILD__; getprop ro.build.fingerprint\n"
     "echo __ROOT_SLOT__; getprop ro.boot.slot_suffix\n"
-    "echo __ROOT_LOCKED__; getprop ro.boot.flash.locked\n"
     "echo __ROOT_PARTITIONS__; ls /dev/block/by-name 2>/dev/null; ls /dev/block/bootdevice/by-name 2>/dev/null\n"
     "echo __ROOT_END__\n");
 QString field(const QString &text, const QString &name) {
@@ -161,7 +160,6 @@ void RootService::identify(std::function<void()> next)
         d.kernel = field(text, "KERNEL"); d.kmi = Root::kmi(d.kernel);
         d.abi = field(text, "ABI"); d.codename = field(text, "PRODUCT"); d.fingerprint = field(text, "BUILD");
         d.slot = field(text, "SLOT"); if (d.slot.startsWith('_')) d.slot.remove(0, 1);
-        if (field(text, "LOCKED") == "1") { finish(QStringLiteral("设备 BL 未解锁，停止自动 Root")); return; }
         if (!QRegularExpression("^\\d+\\.\\d+\\.\\d+[^\\s]*$").match(d.kernel).hasMatch() ||
             d.codename.isEmpty() || d.fingerprint.isEmpty() || d.abi != "arm64-v8a" ||
             (!d.slot.isEmpty() && d.slot != "a" && d.slot != "b")) {
@@ -251,7 +249,7 @@ void RootService::enterFastboot()
         const auto d = m_options.device;
         QString slot = field(identity, "SLOT"); if (slot.startsWith('_')) slot.remove(0, 1);
         if (!valid || field(identity, "KERNEL") != d.kernel || field(identity, "BUILD") != d.fingerprint ||
-            field(identity, "PRODUCT") != d.codename || slot != d.slot || field(identity, "LOCKED") == "1") {
+            field(identity, "PRODUCT") != d.codename || slot != d.slot) {
             finish(QStringLiteral("提取期间设备的内核、系统或槽位发生变化，停止刷写")); return;
         }
         run(DeviceManager::ADB, {"reboot", "bootloader"}, 15000, [this](bool ok, const QString &text) {
@@ -292,14 +290,14 @@ void RootService::checkFastboot()
             }); return;
         }
         m_variables.clear();
-        queryVariables({"serialno", "product", "unlocked", "has-slot:" + m_result.partition, "current-slot"}, 0, [this] {
+        queryVariables({"serialno", "product", "has-slot:" + m_result.partition, "current-slot"}, 0, [this] {
             const QString slot = m_variables.value("current-slot");
             const QString target = m_result.partition + (m_variables.value("has-slot:" + m_result.partition) == "yes" ? '_' + slot : QString());
             queryVariables({"partition-size:" + target}, 0, [this, target] {
                 QString error;
                 const bool valid = Root::flashTarget(m_variables.value("serialno"), m_variables.value("product"), m_options.device,
                     m_result.partition, m_variables.value("current-slot"), m_variables.value("has-slot:" + m_result.partition),
-                    m_variables.value("unlocked"), "no", m_variables.value("partition-size:" + target), quint64(QFileInfo(m_result.patched).size()), &m_flashTarget, &error);
+                    "no", m_variables.value("partition-size:" + target), quint64(QFileInfo(m_result.patched).size()), &m_flashTarget, &error);
                 if (!valid) { finish(error); return; }
                 flash();
             });

@@ -83,12 +83,11 @@ QString Root::fastbootValue(const QString &output, const QString &key)
 }
 bool Root::flashTarget(const QString &serial, const QString &product, const Device &device,
     const QString &partition, const QString &slot, const QString &hasSlot,
-    const QString &unlocked, const QString &userspace, const QString &size,
+    const QString &userspace, const QString &size,
     quint64 imageSize, QString *target, QString *error)
 {
     if (serial != device.serial || serial.isEmpty()) return fail(error, QStringLiteral("Fastboot 序列号与识别的设备不同"));
     if (product.isEmpty() || product != device.codename) return fail(error, QStringLiteral("Fastboot 产品代号与 Android 设备不匹配"));
-    if (unlocked != "yes" && unlocked != "true") return fail(error, QStringLiteral("未确认 BL 已解锁，停止刷写"));
     if (userspace != "no" && userspace != "false") return fail(error, QStringLiteral("设备未处于已确认的 Bootloader Fastboot"));
     QString name = partition;
     if (hasSlot == "yes") {
