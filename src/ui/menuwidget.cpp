@@ -1218,8 +1218,15 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
                                        deviceCheckWindow, configWindow};
         if (roots.contains(widget)) updateMenuSelection();
         if (type == QEvent::Hide && widget != homePage && pageTitles.contains(widget) &&
-            pages->currentWidget() == widget && isVisible())
-            showHome();
+            pages->currentWidget() == widget && isVisible()) {
+            // QStackedLayout hides the old page before updating currentWidget().
+            // Wait for that transition to finish before handling an explicit hide.
+            const QPointer<QWidget> page(widget);
+            QTimer::singleShot(0, this, [this, page] {
+                if (page && pages->currentWidget() == page && page->isHidden() && isVisible())
+                    showHome();
+            });
+        }
     }
     QWidget *surface = fileDropSurface(widget);
     if (surface) {

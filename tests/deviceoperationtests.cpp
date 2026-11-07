@@ -356,7 +356,9 @@ private slots:
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
+    void rootToolsEmbeddedPage_data();
     void rootToolsEmbeddedPage();
+    void hiddenEmbeddedPageReturnsHome();
     void visualFlashMenuAndSingleWindow();
     void visualFlashReadbackRunsAndFinishes();
     void visualFlashReadbackStopsAsynchronously_data();
@@ -1258,13 +1260,34 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
     QVERIFY(first->close());
 }
 
+void DeviceOperationTests::rootToolsEmbeddedPage_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
 void DeviceOperationTests::rootToolsEmbeddedPage()
 {
+    QFETCH(bool, dark);
+    const QPalette originalPalette = qApp->palette();
+    const auto restorePalette = qScopeGuard([originalPalette] { qApp->setPalette(originalPalette); });
+    QPalette theme = originalPalette;
+    theme.setColor(QPalette::Window, dark ? QColor("#232a30") : QColor("#ffffff"));
+    qApp->setPalette(theme);
+    const auto visiblePages = [](QStackedWidget *stack) {
+        QList<QWidget *> visible;
+        for (int i = 0; i < stack->count(); ++i)
+            if (stack->widget(i)->isVisible()) visible.append(stack->widget(i));
+        return visible;
+    };
     MenuWidget menu;
     menu.show();
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{menu.homePage});
     menu.buttons[MenuWidget::RepairTools]->click();
     auto *repair = menu.repairWindow;
     QVERIFY(repair);
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{repair});
     QCOMPARE(repair->buttons.size(), 9);
     QCOMPARE(repair->buttons[RepairWindow::RootTools]->text(), QString("Root 工具"));
     repair->buttons[RepairWindow::RootTools]->click();
@@ -1273,14 +1296,52 @@ void DeviceOperationTests::rootToolsEmbeddedPage()
     QCOMPARE(menu.pageTitle->text(), QString("Root 工具"));
     QCOMPARE(menu.size(), QSize(296, 452));
     QVERIFY(!menu.rootWindow->isWindow());
+    QTest::qWait(100);
+    const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!snapshots.isEmpty()) {
+        QVERIFY(QDir().mkpath(snapshots));
+        QVERIFY(menu.grab().save(snapshots + (dark ? "/root-embedded-dark.png" : "/root-embedded-light.png")));
+    }
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{menu.rootWindow});
     auto *first = menu.rootWindow;
+    auto *rootPages = first->findChild<QStackedWidget *>();
+    QVERIFY(rootPages);
+    // Logs and SuperKey are nested pages; the shared back button dismisses them.
+    for (int index : {1, 2}) {
+        rootPages->setCurrentIndex(index);
+        QCOMPARE(visiblePages(rootPages), QList<QWidget *>{rootPages->widget(index)});
+        if (!snapshots.isEmpty()) {
+            const QString name = index == 1 ? "/root-logs-" : "/root-key-";
+            QVERIFY(menu.grab().save(snapshots + name + (dark ? "dark.png" : "light.png")));
+        }
+        menu.backButton->click();
+        QCOMPARE(rootPages->currentIndex(), 0);
+        QCOMPARE(visiblePages(rootPages), QList<QWidget *>{rootPages->widget(0)});
+        QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{first});
+    }
     menu.backButton->click();
     QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(repair));
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{repair});
     repair->buttons[RepairWindow::RootTools]->click();
     QCOMPARE(menu.rootWindow, first);
+    QCoreApplication::processEvents();
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{first});
     menu.backButton->click();
     menu.backButton->click();
     QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+    QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{menu.homePage});
+}
+
+void DeviceOperationTests::hiddenEmbeddedPageReturnsHome()
+{
+    MenuWidget menu;
+    menu.show();
+    menu.buttons[MenuWidget::RepairTools]->click();
+    menu.repairWindow->buttons[RepairWindow::RootTools]->click();
+    menu.rootWindow->hide();
+    QTRY_COMPARE(menu.pages->currentWidget(), menu.homePage);
+    QVERIFY(menu.homePage->isVisible());
+    QVERIFY(!menu.header->isVisible());
 }
 
 void DeviceOperationTests::xiaomiMenuAndSingleWindow()
