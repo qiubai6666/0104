@@ -6,7 +6,7 @@
 
 1. 锁定设备选择器中的序列号，独占设备通道，等待后台查询退出。
 2. 在 ADB 中读取 `uname -r`、ABI、产品代号、系统指纹、槽位和可读的 boot/init_boot 分区名称。仅支持 arm64。Fastboot 无法读取内核，必须先在此页识别同一序列号的 ADB 设备；记录仅保存在本次程序会话中。
-3. HTTP Range 按需提取 boot 和所需的 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。所需分区包含增量操作、不支持 Range、歧义镜像、校验失败时停止，不自动下载整包。ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹，并始终核对 boot 中的完整内核版本字符串。
+3. HTTP Range 按需提取 boot 和所需的 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。所需分区包含增量操作、不支持 Range、歧义镜像、校验失败时停止，不自动下载整包。ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹，并始终核对 boot 中的完整内核版本字符串。读取版本时跳过 `Linux version %s (%s)` 等格式模板，识别真实的数字版本及构建横幅；无法读取、出现多个不同版本或与设备不同时停止，并在版本不匹配时显示设备和镜像的完整版本。
 4. APatch 修补 boot 中的内核；其他管理器优先使用包内 init_boot，并交叉检查设备分区表、Android boot header 和 ramdisk。不存在 init_boot 时才使用带 ramdisk 的 boot。不会只根据内核主版本猜分区。
 5. 从 OpenList 访客 API `/A秋白工作室/Root管理器` 读取 APK 列表及下载地址。工具和 APK 下载有长度限制、超时、取消和有限重试。不会执行 APK 内脚本。Windows 本机修补使用显式命令参数，APatch 密钥不进入日志或 manifest。
 6. ADB 自动重启 Bootloader；Fastboot 直接检查；fastbootd 先切回 Bootloader。逐项验证序列号、产品代号、`is-userspace`、`has-slot`、当前槽位、目标分区大小。写入前复核槽位及修补镜像哈希。无法确认时停止，不修改活动槽、不关闭 AVB、不自动解锁、不覆盖另一个槽。自动 Root 不读取或判断 Android 的 `ro.boot.flash.locked` 和 Fastboot 的 `unlocked`，直接尝试刷入；是否允许写入由设备处理，拒绝时显示 Fastboot 原始错误，停止后续重启与 APK 安装，不自动重试。

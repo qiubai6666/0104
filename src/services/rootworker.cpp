@@ -276,10 +276,8 @@ void validateKernel(const Root::PrepareOptions &o, const Root::PatchTools &tools
     QFile kernel(work + "/kernel");
     require(kernel.open(QIODevice::ReadOnly) && kernel.size() <= 512 * 1024 * 1024, QStringLiteral("boot 中没有有效内核"));
     const QByteArray bytes = kernel.readAll();
-    const int offset = bytes.indexOf("Linux version ");
-    require(offset >= 0, QStringLiteral("无法读取 ROM 内核版本，停止修补"));
-    const QByteArray version = bytes.mid(offset + 14, 256).split(' ').first().split('\0').first();
-    require(QString::fromLatin1(version) == o.device.kernel, QStringLiteral("ROM 内核与当前设备不同，请使用当前系统的完整安装包"));
+    QString error;
+    require(Root::kernelMatches(bytes, o.device.kernel, &error), error);
 }
 }
 

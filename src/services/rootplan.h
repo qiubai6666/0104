@@ -21,6 +21,7 @@ struct BootHeader {
 };
 Manager manager(const QString &filename);
 QString kmi(const QString &kernel);
+bool kernelMatches(const QByteArray &image, const QString &deviceKernel, QString *error);
 bool bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error);
 QString selectPartition(Family family, const QStringList &images,
                         const QStringList &devicePartitions, QString *error);

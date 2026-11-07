@@ -39,6 +39,29 @@ QString Root::kmi(const QString &kernel)
     const auto match = QRegularExpression("^(\\d+\\.\\d+)\\.\\d+[^\\s]*?-?(android\\d+)(?:[-_].*)?$").match(kernel.trimmed());
     return match.hasMatch() ? match.captured(2) + '-' + match.captured(1) : QString();
 }
+bool Root::kernelMatches(const QByteArray &image, const QString &deviceKernel, QString *error)
+{
+    const QByteArray marker("Linux version ");
+    const QRegularExpression release("^([0-9]+\\.[0-9]+\\.[0-9]+[^\\s\\x00()]{0,128})[ \\t]+\\(");
+    QString version;
+    qsizetype offset = 0;
+    while ((offset = image.indexOf(marker, offset)) >= 0) {
+        offset += marker.size();
+        // Kernels also contain printf templates such as "Linux version %s (%s)".
+        // Only a numeric release followed by the build banner is an identity.
+        const auto match = release.match(QString::fromLatin1(image.mid(offset, 256)));
+        if (!match.hasMatch()) continue;
+        const QString candidate = match.captured(1);
+        if (!version.isEmpty() && version != candidate)
+            return fail(error, QStringLiteral("ROM 内核包含多个不同版本，无法确定：%1 / %2").arg(version, candidate));
+        version = candidate;
+    }
+    if (version.isEmpty())
+        return fail(error, QStringLiteral("无法读取 ROM 内核版本，停止修补；设备内核：%1").arg(deviceKernel));
+    if (version != deviceKernel)
+        return fail(error, QStringLiteral("ROM 内核与当前设备不同，请使用当前系统的完整安装包\n设备内核：%1\n镜像内核：%2").arg(deviceKernel, version));
+    return true;
+}
 bool Root::bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error)
 {
     if (header.size() < 48 || !header.startsWith("ANDROID!")) return fail(error, QStringLiteral("不是标准 Android boot/init_boot 镜像"));

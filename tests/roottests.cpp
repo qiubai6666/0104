@@ -48,6 +48,9 @@ private slots:
     void cleanup();
     void managerSupport();
     void kernelKmi();
+    void kernelVersionParsing_data();
+    void kernelVersionParsing();
+    void kernelMismatchDetails();
     void imageGeometry();
     void partitionSelection();
     void metadataAndSuperKey();
@@ -119,6 +122,40 @@ void RootTests::kernelKmi()
     QCOMPARE(Root::kmi("5.10.198-android12-9-gabc"), QString("android12-5.10"));
     QVERIFY(Root::kmi("5.15.148-vendor").isEmpty());
     QVERIFY(Root::kmi("Linux version 6.1.75").isEmpty());
+}
+void RootTests::kernelVersionParsing_data()
+{
+    QTest::addColumn<QByteArray>("image");
+    QTest::addColumn<bool>("matches");
+    const QByteArray banner("Linux version 5.15.178-android13-8-00021-g6f2f96be86b9-ab13729987 (build-user@build-host) (Android clang) #1 SMP PREEMPT\n");
+    const QByteArray format("Linux version %s (%s)");
+    QTest::newRow("stock-banner") << banner << true;
+    QTest::newRow("fuxi-format-before-banner") << (QByteArray(32, '\0') + format + '\0' + QByteArray(64, '\0') + banner + '\0') << true;
+    QTest::newRow("format-after-banner") << (banner + '\0' + format + '\0') << true;
+    QTest::newRow("duplicate-same-banner") << (banner + '\0' + banner) << true;
+    QTest::newRow("format-only") << format << false;
+    QTest::newRow("missing-banner") << QByteArray(128, '\0') << false;
+    QTest::newRow("incomplete-version") << QByteArray("Linux version 5.15 (build-user)") << false;
+    QTest::newRow("no-build-banner") << QByteArray("Linux version 5.15.178-android13-8-00021-g6f2f96be86b9-ab13729987") << false;
+    QTest::newRow("different-version") << QByteArray("Linux version 5.15.180-android13-8-00021-g6f2f96be86b9-ab13729987 (build-user)") << false;
+    QTest::newRow("same-kmi-different-suffix") << QByteArray("Linux version 5.15.178-android13-8-00021-g111111111111-ab13729987 (build-user)") << false;
+    QTest::newRow("ambiguous-banners") << (banner + '\0' + QByteArray("Linux version 6.1.75-android14-11-gabcdef (build-user)")) << false;
+}
+void RootTests::kernelVersionParsing()
+{
+    QFETCH(QByteArray, image); QFETCH(bool, matches);
+    QString error;
+    QCOMPARE(Root::kernelMatches(image, "5.15.178-android13-8-00021-g6f2f96be86b9-ab13729987", &error), matches);
+    QCOMPARE(error.isEmpty(), matches);
+}
+void RootTests::kernelMismatchDetails()
+{
+    const QString device = "5.15.178-android13-8-00021-g6f2f96be86b9-ab13729987";
+    const QString rom = "5.15.180-android13-8-00021-g6f2f96be86b9-ab13729987";
+    QString error;
+    QVERIFY(!Root::kernelMatches("Linux version " + rom.toLatin1() + " (build-user)", device, &error));
+    QVERIFY(error.contains(device));
+    QVERIFY(error.contains(rom));
 }
 void RootTests::imageGeometry()
 {
