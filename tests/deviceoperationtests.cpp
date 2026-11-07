@@ -25,6 +25,7 @@
 #include "screencastcontroller.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
+#include "rootwindow.h"
 #include "payloadwindow.h"
 #include "uihelper.h"
 #include "ougapackage.h"
@@ -58,6 +59,7 @@
 #include <QTableView>
 #include <QLockFile>
 #include <QVBoxLayout>
+#include <QStackedWidget>
 #include <QHash>
 #include <QSet>
 #include <QtEndian>
@@ -354,6 +356,7 @@ private slots:
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void xiaomiMenuAndSingleWindow();
+    void rootToolsEmbeddedPage();
     void visualFlashMenuAndSingleWindow();
     void visualFlashReadbackRunsAndFinishes();
     void visualFlashReadbackStopsAsynchronously_data();
@@ -1255,10 +1258,35 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
     QVERIFY(first->close());
 }
 
+void DeviceOperationTests::rootToolsEmbeddedPage()
+{
+    MenuWidget menu;
+    menu.show();
+    menu.buttons[MenuWidget::RepairTools]->click();
+    auto *repair = menu.repairWindow;
+    QVERIFY(repair);
+    QCOMPARE(repair->buttons.size(), 9);
+    QCOMPARE(repair->buttons[RepairWindow::RootTools]->text(), QString("Root 工具"));
+    repair->buttons[RepairWindow::RootTools]->click();
+    QVERIFY(menu.rootWindow);
+    QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(menu.rootWindow));
+    QCOMPARE(menu.pageTitle->text(), QString("Root 工具"));
+    QCOMPARE(menu.size(), QSize(296, 452));
+    QVERIFY(!menu.rootWindow->isWindow());
+    auto *first = menu.rootWindow;
+    menu.backButton->click();
+    QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(repair));
+    repair->buttons[RepairWindow::RootTools]->click();
+    QCOMPARE(menu.rootWindow, first);
+    menu.backButton->click();
+    menu.backButton->click();
+    QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+}
+
 void DeviceOperationTests::xiaomiMenuAndSingleWindow()
 {
     RepairWindow repair;
-    QCOMPARE(repair.buttons.size(), 8);
+    QCOMPARE(repair.buttons.size(), 9);
     QCOMPARE(repair.buttons[RepairWindow::OpenList]->text(), QString("Openlist"));
     QCOMPARE(int(RepairWindow::OpenList), int(RepairWindow::XiaomiFlash) + 1);
     QCOMPARE(repair.buttons[RepairWindow::OugaFlash]->text(), QString("欧加线刷"));
@@ -1290,7 +1318,7 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
 {
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     RepairWindow repair;
-    QCOMPARE(repair.buttons.size(), 8);
+    QCOMPARE(repair.buttons.size(), 9);
     QCOMPARE(repair.buttons[RepairWindow::VisualFlash]->text(), QString("可视刷写"));
     QCOMPARE(int(RepairWindow::VisualFlash), int(RepairWindow::OpenList) + 1);
 

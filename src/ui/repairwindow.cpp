@@ -97,14 +97,15 @@ void RepairWindow::setupUI()
         "欧加线刷",
         "小米线刷",
         "Openlist",
-        "可视刷写"
+        "可视刷写",
+        "Root 工具"
     };
 
     buttons = UIHelper::createDrawerButtons(this, mainLayout,
         QStringLiteral("修复工具"), QStringLiteral("秋白工作室"), buttonTexts,
         4, QStringLiteral("维护"), QStringLiteral("线刷与资源"),
         parentWidget() == nullptr,
-        QStringList{"usb", "folder", "package", "blocks", "cpu", "zap", "cloud", "hard-drive"});
+        QStringList{"usb", "folder", "package", "blocks", "cpu", "zap", "cloud", "hard-drive", "shield"}, RootTools);
     for (QPushButton *button : buttons) {
         connect(button, &QPushButton::clicked, this, &RepairWindow::onButtonClicked);
     }
@@ -165,6 +166,9 @@ void RepairWindow::onButtonClicked()
         visualWindow->showNormal();
         visualWindow->raise();
         visualWindow->activateWindow();
+        break;
+    case RootTools:
+        emit rootToolsRequested();
         break;
     }
 }

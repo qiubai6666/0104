@@ -84,3 +84,4 @@ include($$PWD/src/ui/floatingmenu.pri)
 include($$PWD/src/ui/visualflash.pri)
 
 include($$PWD/src/ui/mirrorcompare.pri)
+include($$PWD/src/ui/root.pri)

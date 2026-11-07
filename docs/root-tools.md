@@ -1,0 +1,47 @@
+# 紧凑自动 Root
+
+入口为 **秋白工作室 → Root 工具**，复用 296 × 452 控制中心。粘贴当前系统完整 ROM ZIP 或 `payload.bin` 的 HTTP(S) 直链，选择管理器后开始。APatch 首次开始会打开 SuperKey 输入页。
+
+## 自动步骤
+
+1. 锁定设备选择器中的序列号，独占设备通道，等待后台查询退出。
+2. 在 ADB 中读取 `uname -r`、ABI、产品代号、系统指纹、槽位和可读的 boot/init_boot 分区名称。仅支持 arm64。Fastboot 无法读取内核，必须先在此页识别同一序列号的 ADB 设备；记录仅保存在本次程序会话中。
+3. HTTP Range 按需提取 boot 和所需的 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。所需分区包含增量操作、不支持 Range、歧义镜像、校验失败时停止，不自动下载整包。ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹，并始终核对 boot 中的完整内核版本字符串。
+4. APatch 修补 boot 中的内核；其他管理器优先使用包内 init_boot，并交叉检查设备分区表、Android boot header 和 ramdisk。不存在 init_boot 时才使用带 ramdisk 的 boot。不会只根据内核主版本猜分区。
+5. 从 OpenList 访客 API `/A秋白工作室/Root管理器` 读取 APK 列表及下载地址。工具和 APK 下载有长度限制、超时、取消和有限重试。不会执行 APK 内脚本。Windows 本机修补使用显式命令参数，APatch 密钥不进入日志或 manifest。
+6. ADB 自动重启 Bootloader；Fastboot 直接检查；fastbootd 先切回 Bootloader。逐项验证序列号、产品代号、`unlocked`、`is-userspace`、`has-slot`、当前槽位、目标分区大小。写入前复核槽位及修补镜像哈希。无法确认时停止，不修改活动槽、不关闭 AVB、不自动解锁、不覆盖另一个槽。
+7. 刷写成功后重启，等待同一序列号的 Android 完成启动并安装选定 APK。完成提示表示镜像刷入和 APK 安装完成；Root 授权状态仍应在管理器中检查。
+
+取消在主机准备、模式等待和普通命令阶段生效；刷写阶段禁用取消，避免主动中断写入。刷写失败不自动重试。任务期间继续遵循全局设备互斥和应用退出保护。
+
+## 已适配的管理器
+
+| 管理器 | 适配条件 |
+| --- | --- |
+| Magisk / alpha | arm64 APK 内含当前 `magisk`、`magiskinit`、`init-ld` 与所需资源；只接受标准 boot/init_boot、有原始 ramdisk 的布局。保留原 kernel/DTB 和加密/verity 设置，不支持需要厂商专用 kernel 修改的安装方案。 |
+| KernelSU | `KernelSU_v3.3.1_32680-release.apk`，与官方 v3.3.1 APK 逐字节 SHA-256 对照；模块和 ksuinit 来自同一 tag。需要可识别且发布方提供模块的 KMI。开发版 APK 暂未适配。 |
+| SukiSU | `SukiSU_v4.3.0-r2_41150-release.apk`，与官方 v4.3.0-r2 APK 对照；使用该 tag 的模块和 ksuinit，经 Windows ksud 的显式 `-m` / `-i` 参数打包。 |
+| APatch | APK 自带 kpimg 必须与固定 Windows kptools 的 `d09` 版本一致，内核须启用 `CONFIG_KALLSYMS=y` 和 `CONFIG_KALLSYMS_ALL=y`；SuperKey 为 8–63 位字母数字组合。 |
+| KernelSU Next / vivo-iQOO 分支及未知 APK | 仍展示云端文件和未适配说明，禁止开始，避免混用其他分支的模块。 |
+
+新增 LKM 版本须先适配和验证对应 release，不能只修改 APK 文件名正则。云端内容与上游不一致时会拒绝；下载不到匹配模块时也会停止。此功能不保证所有厂商 Bootloader 的 `getvar` 实现均兼容。
+
+## 工具来源和许可
+
+工具首次使用时下载到本次任务的暂存目录，校验固定 SHA-256 后执行，结束后清除。源码仓库和主程序没有新增这些第三方二进制，未直接复制 VioletToolBox 的 GPL 实现。
+
+| 工具 | 下载来源 | 下载文件 SHA-256 |
+| --- | --- | --- |
+| magiskboot Windows x64 端口 | [PinNaCode/magiskboot_build，last-ci，e159716 Windows UCRT x64](https://github.com/PinNaCode/magiskboot_build/releases/tag/last-ci)；[对应源代码归档](https://github.com/PinNaCode/magiskboot_build/releases/download/last-ci/magiskboot_b22b6a4_27002-src.tar.xz)，[Magisk 上游 GPL-3.0](https://github.com/topjohnwu/Magisk) | `c46497e35823cf1336a0b3b3b224fd7e08b084476544ba8a8c2515b9de664808` |
+| ksud Windows GNU x64 | [KernelSU v3.3.1](https://github.com/tiann/KernelSU/releases/tag/v3.3.1)，[GPL 源代码](https://github.com/tiann/KernelSU/tree/v3.3.1/userspace/ksud) | `c259b0111a4fc6ab21f0f1a6d56b66cf87b377e3f87325340c8221fff904b88f` |
+| kptools Windows/MSYS2 | [KernelPatch 0.13.9](https://github.com/bmax121/KernelPatch/releases/tag/0.13.9)，[GPL 源代码和许可](https://github.com/bmax121/KernelPatch/tree/0.13.9)；归档包含匹配 MSYS DLL | `a65fbd0acb34a2e1e775184a50275437496669ce48cd1541b954d9336a194bd6` |
+
+SukiSU 模块及 ksuinit 来自 [SukiSU-Ultra v4.3.0-r2](https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/tag/v4.3.0-r2)。下载工具的固定版本发生替换时会校验失败，需要维护者验证来源、更新固定摘要后重新发布程序。
+
+## 保存和验证
+
+每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。保留 `original/`、修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位及 SHA-256）；不记录下载直链、访问签名或 SuperKey。失败时也保留已完成的原始镜像。
+
+`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、设备身份、BL、槽位、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
+
+可选本机修补集成测试通过 `ORANGE_ROOT_HOST_TOOLS` 指定任务隔离目录，放入已校验工具及 APK 资源，使用合成 init_boot 执行真实 Magisk、KernelSU 和 SukiSU 修补，验证生成镜像及重复修补拒绝。未提供这些输入时明确跳过相应测试；模拟设备测试不代表真机 Root 兼容性认证。

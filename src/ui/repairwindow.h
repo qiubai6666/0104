@@ -27,6 +27,8 @@ public:
     void setPosition(int mainMenuX, int mainMenuY, int mainMenuHeight);
     bool hasActiveOugaTask() const;
     bool ownsToolWindow(const QWidget *window) const;
+signals:
+    void rootToolsRequested();
 protected:
     void closeEvent(QCloseEvent *event) override;
 
@@ -44,7 +46,7 @@ private slots:
 
 private:
     friend class DeviceOperationTests;
-    enum RepairAction { UsbFix, TmpFix, InstallApk, InstallModule, OugaFlash, XiaomiFlash, OpenList, VisualFlash };
+    enum RepairAction { UsbFix, TmpFix, InstallApk, InstallModule, OugaFlash, XiaomiFlash, OpenList, VisualFlash, RootTools };
     enum class ApkInstallStep { Push, InstallWithSuC, InstallWithSuS, DeleteTemporaryFile };
     enum class ModuleInstallStep { Push, Install, DeleteTemporaryFile };
     enum class UsbFixStep { Push, Execute, Cleanup };

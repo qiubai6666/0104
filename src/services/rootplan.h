@@ -1,0 +1,35 @@
+#ifndef ROOTPLAN_H
+#define ROOTPLAN_H
+
+#include <QByteArray>
+#include <QMap>
+#include <QStringList>
+
+namespace Root {
+enum class Family { Unsupported, Magisk, KernelSU, SukiSU, APatch };
+struct Manager {
+    QString name, title, tag, reason;
+    Family family = Family::Unsupported;
+    bool supported() const { return family != Family::Unsupported && reason.isEmpty(); }
+};
+struct Device {
+    QString serial, kernel, kmi, abi, codename, fingerprint, slot;
+    QStringList partitions;
+};
+struct BootHeader {
+    quint32 version = 0, kernelSize = 0, ramdiskSize = 0, osVersion = 0;
+};
+Manager manager(const QString &filename);
+QString kmi(const QString &kernel);
+bool bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error);
+QString selectPartition(Family family, const QStringList &images,
+                        const QStringList &devicePartitions, QString *error);
+QString fastbootValue(const QString &output, const QString &key);
+bool flashTarget(const QString &serial, const QString &product, const Device &device,
+                 const QString &partition, const QString &slot, const QString &hasSlot,
+                 const QString &unlocked, const QString &userspace, const QString &size,
+                 quint64 imageSize, QString *target, QString *error);
+bool metadataMatches(const QMap<QString, QString> &metadata, const Device &device, QString *error);
+bool validSuperKey(const QString &key);
+}
+#endif

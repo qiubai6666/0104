@@ -36,11 +36,13 @@
 │   │   ├── devicecheckwindow.cpp/.h
 │   │   ├── wirelesscastwindow.cpp/.h
 │   │   ├── repairwindow.cpp/.h
+│   │   ├── rootwindow.cpp/.h    # 紧凑自动 Root 子页
 │   │   ├── payloadwindow.cpp/.h
 │   │   ├── configwindow.cpp/.h
 │   │   └── uihelper.cpp/.h
 │   └── services/               # 与具体窗口无关的设备、进程和资源服务
 │       ├── devicemanager.cpp/.h
+│       ├── rootplan.cpp/.h、rootworker.cpp/.h、rootservice.cpp/.h
 │       ├── processmanager.cpp/.h
 │       ├── resourceextractor.cpp/.h
 │       └── integritychecker.cpp/.h
@@ -73,6 +75,7 @@
 | `src/ui/wirelesscastwindow.cpp/.h` | 无线投屏页：mDNS 自动发现、IP:端口直连、首次配对、错误与自动恢复；连接成功后复用 `ScreenCastController` 启动 scrcpy | `startConnect()`、`startPair()`、`handleCastStateChanged()` |
 | `src/ui/devicecheckwindow.cpp/.h` | 显示 ADB/Fastboot 状态；重启/切换模式；打开命令行；刷写 boot/init_boot | `flashPartition()` → `waitForFastbootMode()` → `performFlash()` |
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
+| `src/ui/rootwindow.cpp/.h`、`src/services/root*.cpp/.h` | 紧凑自动 Root：云端 APK、设备识别、远程提取、Windows 修补与按状态刷入 | `RootService` 串联设备命令；`Root::prepare` 负责脱机准备；支持范围和校验规则见 [自动 Root](docs/root-tools.md) |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
 | `src/ui/configwindow.cpp/.h` | 读取下载配置；按编号隔离下载/解压/启动工具；校验文件头、显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`extractZipAndOpen()`、`openExecutable()` |
 | `src/services/imagecompare.cpp/.h` | 逐字节比较两个镜像并计算双方 SHA-256；支持进度、取消与读取后大小复核 | `compare()`；大小不同也会完整读取双方 |
@@ -208,7 +211,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 | 菜单 | 实际行为 | 使用前提 |
 | --- | --- | --- |
 | 投屏 | 点击后按钮显示圆圈旋转，等待已授权的 ADB 设备后启动 scrcpy；启动后恢复“投屏”，再次点击停止。等待期间再次点击可取消。右侧「无线」按钮进入无线投屏页：自动发现或带入 192.168 网段的上次 IP，确认端口后直连；未授权设备用配对码配对一次 | USB 调试已开启，设备已授权；无线模式还需手机开启无线调试并与电脑处于同一局域网 |
-| 秋白工作室 | 打开修复菜单：USB 修复、修复 TMP、安装 APK、安装模块（全部成功后自动重启）、欧加线刷、小米线刷、可视刷写 | 多数操作使用 `su`，依赖 Root 权限及相应管理器 |
+| 秋白工作室 | 打开修复菜单：USB 修复、修复 TMP、安装 APK、安装模块（全部成功后自动重启）、欧加线刷、小米线刷、可视刷写、Root 工具 | Root 工具使用已解锁 BL 和当前系统完整包；其他部分维护操作使用 `su` |
 | PAYLOAD | 输入本地 payload.bin/OTA ZIP 路径，或支持 HTTP Range 的 HTTPS OTA 直链，提取到桌面 IMG | 本地路径用 payload-dumper-go.exe；远程直链按需读取、不落盘整包；魅族固件直链自动携带官方 Referer，欧加 OTA CDN 使用中性 UA；其他跳转/整包下载仍拒绝 |
 | 提取IMG | 从手机 `/sdcard/Download/*.img` 中拉取按时间排序的最新一个到桌面 IMG | 已检测到连接设备且目录可读；不是直接读取手机分区 |
 | 设备检测 | 查看模式/设备信息、选择重启方式、打开 CMD、刷写 boot/init_boot | 模式与命令必须匹配；刷写前确认镜像兼容性 |

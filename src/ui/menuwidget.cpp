@@ -8,6 +8,7 @@
 #include "screencastnavbar.h"
 #include "payloadwindow.h"
 #include "repairwindow.h"
+#include "rootwindow.h"
 #include "openlistservice.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
@@ -489,7 +490,7 @@ MenuWidget::~MenuWidget()
     screenCastSpinnerTimer->stop();
     delete screenCastController;
     DeviceManager::instance()->releaseConnectionMonitoring();
-    const QList<QWidget *> windows = {ball, repairWindow, payloadWindow, deviceCheckWindow,
+    const QList<QWidget *> windows = {ball, repairWindow, rootWindow, payloadWindow, deviceCheckWindow,
                                       configWindow, screenCastNavBar};
     for (QWidget *window : windows) {
         if (window) {
@@ -540,6 +541,10 @@ void MenuWidget::setupUI()
     headerLayout->addStretch(1);
     mainLayout->addWidget(header);
     connect(backButton, &QPushButton::clicked, this, [this] {
+        if (rootWindow && pages->currentWidget() == rootWindow) {
+            if (!rootWindow->dismissOverlay()) showSubmenu(RepairTools, ensureRepairWindow());
+            return;
+        }
         if (wirelessCastWindow && pages->currentWidget() == wirelessCastWindow &&
             wirelessCastWindow->dismissOverlay()) {
             return;
@@ -1004,8 +1009,21 @@ RepairWindow *MenuWidget::ensureRepairWindow()
         applyPanelLabelStyle(repairWindow, panelIsDark());
         pages->addWidget(repairWindow);
         pageTitles.insert(repairWindow, QStringLiteral("秋白工作室"));
+        connect(repairWindow, &RepairWindow::rootToolsRequested, this, [this] {
+            showSubmenu(RepairTools, ensureRootWindow());
+        });
     }
     return repairWindow;
+}
+
+RootWindow *MenuWidget::ensureRootWindow()
+{
+    if (!rootWindow) {
+        rootWindow = new RootWindow(pages);
+        pages->addWidget(rootWindow);
+        pageTitles.insert(rootWindow, QStringLiteral("Root 工具"));
+    }
+    return rootWindow;
 }
 
 PayloadWindow *MenuWidget::ensurePayloadWindow()
