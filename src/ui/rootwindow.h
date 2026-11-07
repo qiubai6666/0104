@@ -34,17 +34,16 @@ private:
     bool catalogPopupOpen() const;
     RootService *m_service;
     QStackedWidget *m_pages;
-    QWidget *m_main, *m_logsPage, *m_keyPage;
+    QWidget *m_main, *m_logsPage;
     QLabel *m_device, *m_kernel, *m_mode, *m_filename, *m_status, *m_percent;
-    QLineEdit *m_url, *m_key;
+    QLineEdit *m_url;
     QComboBox *m_managers;
-    QPushButton *m_start, *m_cancel, *m_refresh, *m_detect, *m_keyButton, *m_output;
+    QPushButton *m_start, *m_cancel, *m_refresh, *m_detect, *m_output;
     QProgressBar *m_progress;
     QPlainTextEdit *m_logs;
     QList<Root::Manager> m_catalog;
     QList<Root::Manager> m_pendingCatalog;
     QTimer m_catalogTimer;
-    QString m_superKey;
     bool m_catalogLoading = false, m_catalogSilent = false, m_catalogPending = false;
 };
 #endif

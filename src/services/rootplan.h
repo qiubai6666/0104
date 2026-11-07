@@ -28,13 +28,11 @@ bool lkmRelease(const Manager &manager, LkmRelease *release, QString *error = nu
 QString kmi(const QString &kernel);
 bool kernelMatches(const QByteArray &image, const QString &deviceKernel, QString *error);
 bool bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error);
-QString selectPartition(Family family, const QStringList &images,
-                        const QStringList &devicePartitions, QString *error);
+QString selectPartition(Family family, const Device &device, QString *error = nullptr);
 QString fastbootValue(const QString &output, const QString &key);
 bool flashTarget(const QString &serial, const QString &product, const Device &device,
                  const QString &partition, const QString &userspace, const QString &size,
                  quint64 imageSize, QString *target, QString *error);
 bool metadataMatches(const QMap<QString, QString> &metadata, const Device &device, QString *error);
-bool validSuperKey(const QString &key);
 }
 #endif

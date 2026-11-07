@@ -60,7 +60,6 @@ RootService::RootService(QObject *parent) : QObject(parent)
         if (!m_busy) return;
         m_progressTimer.stop(); flushWorkerMessages();
         m_result = m_watcher.result();
-        m_options.superKey.clear();
         if (!m_result.error.isEmpty() || m_task->cancel.load()) {
             finish(m_task->cancel.load() ? QStringLiteral("已取消") : m_result.error); return;
         }
@@ -216,15 +215,14 @@ void RootService::inspect()
         identify([this] { finish(); });
     });
 }
-void RootService::start(const QUrl &source, const Root::Manager &manager, const QString &superKey)
+void RootService::start(const QUrl &source, const Root::Manager &manager)
 {
     if (m_busy) return;
     if (!validUrl(source)) { emit finished(false, QStringLiteral("请粘贴 HTTP(S) ROM ZIP 或 payload.bin 直链")); return; }
     if (!manager.supported()) { emit finished(false, manager.reason); return; }
-    if (manager.family == Root::Family::APatch && !Root::validSuperKey(superKey)) { emit finished(false, QStringLiteral("请先设置 APatch SuperKey：8–63 位字母和数字")); return; }
     if (!begin(false)) return;
     m_result = {};
-    m_options.source = source; m_options.manager = manager; m_options.superKey = superKey;
+    m_options.source = source; m_options.manager = manager;
     m_options.sevenZip = QDir(ResourceExtractor::getResourcePath()).filePath("bin/7zip/7z.exe");
     const QString root = QDir(OpenList::defaultDownloadRoot()).filePath("Root");
     if (!OpenList::safeDirectory(root, true)) { finish(QStringLiteral("Root 备份目录不可用或包含链接")); return; }
@@ -456,7 +454,7 @@ void RootService::finish(const QString &error)
 {
     if (!m_busy) return;
     m_progressTimer.stop();
-    m_busy = false; m_critical = false; ++m_generation; m_options.superKey.clear();
+    m_busy = false; m_critical = false; ++m_generation;
     DeviceOperationLease::release(this);
     DeviceManager::instance()->resumeMonitoring();
     emit stateChanged(); emit deviceChanged();

@@ -1,14 +1,14 @@
 # 紧凑自动 Root
 
-入口为 **秋白工作室 → Root 工具**，复用 296 × 452 控制中心。粘贴当前系统完整 ROM ZIP 或 `payload.bin` 的 HTTP(S) 直链，选择管理器后开始。APatch 首次开始会打开 SuperKey 输入页。
+入口为 **秋白工作室 → Root 工具**，复用 296 × 452 控制中心。粘贴当前系统完整 ROM ZIP 或 `payload.bin` 的 HTTP(S) 直链，选择管理器后开始。APatch 无需设置或输入密钥。
 
 ## 自动步骤
 
 1. 锁定设备选择器中的序列号，独占设备通道，等待后台查询退出。
 2. 在 ADB 中读取 `uname -r`、ABI、产品代号、系统指纹和可读的 boot/init_boot 分区名称；槽位信息仅用于备份记录，不参与刷写目标选择或拦截。仅支持 arm64。Fastboot 无法读取内核，必须先在此页识别同一序列号的 ADB 设备；记录仅保存在本次程序会话中。
-3. HTTP Range 按需提取 boot 和所需的 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。所需分区包含增量操作、不支持 Range、歧义镜像、校验失败时停止，不自动下载整包。ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹，并始终核对 boot 中的完整内核版本字符串。读取版本时跳过 `Linux version %s (%s)` 等格式模板，识别真实的数字版本及构建横幅；无法读取、出现多个不同版本或与设备不同时停止，并在版本不匹配时显示设备和镜像的完整版本。
-4. APatch 修补 boot 中的内核；其他管理器优先使用包内 init_boot，并交叉检查设备分区表、Android boot header 和 ramdisk。不存在 init_boot 时才使用带 ramdisk 的 boot。不会只根据内核主版本猜分区。
-5. 从 OpenList 访客 API `/A秋白工作室/Root管理器/root管理器` 读取类型文件夹及其 APK，按实际子目录路径获取下载地址。工具和 APK 下载有长度限制、超时、取消和有限重试。不会执行 APK 内脚本。Windows 本机修补使用显式命令参数，APatch 密钥不进入日志或 manifest。
+3. 按设备实际内核版本确定唯一修补目标：内核大于等于 5.15 时选 init_boot，小于等于 5.10 时选 boot；APatch 始终选 boot。5.11–5.14 或无法识别的内核不自动选择分区（APatch 除外）。交叉检查设备分区表后，通过 HTTP Range 只提取目标镜像，不再同时提取 boot 和 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。安装包缺少目标、目标为空或重复、目标包含增量操作、不支持 Range、校验失败时停止，不回退为另一分区，也不自动下载整包。
+4. ZIP 中有 OTA 元数据时核对产品代号及当前系统指纹。所有目标都检查 Android boot header、尺寸、Payload 哈希或 ZIP CRC；非 APatch 还要求原始 ramdisk。修补 boot 时继续核对镜像中的完整内核版本字符串，跳过 `Linux version %s (%s)` 等格式模板，只识别真实的数字版本及构建横幅；无法读取、出现多个不同版本或与设备不同时停止，并显示设备和镜像的完整版本。init_boot 不包含内核，不会为读取内核额外提取 boot；保留可用 ROM 元数据、镜像布局及完整性检查，ROM 没有版本元数据时明确记录日志，此时无法核对完整内核版本或系统指纹。
+5. 从 OpenList 访客 API `/A秋白工作室/Root管理器/root管理器` 读取类型文件夹及其 APK，按实际子目录路径获取下载地址。工具和 APK 下载有长度限制、超时、取消和有限重试。不会执行 APK 内脚本。Windows 本机修补使用显式命令参数；APatch 不传密钥参数，使用 kptools 默认的空 root-key 模式。
 6. ADB 自动重启 Bootloader；Fastboot 直接检查；fastbootd 先切回 Bootloader。验证序列号、产品代号与 `is-userspace`，写入前复核修补镜像哈希。直接执行 `fastboot -s <序列号> flash init_boot <修补镜像>`（修补 boot 时使用 `flash boot`），不追加 `_a/_b`，不查询 `has-slot` 或 `current-slot`，由 Fastboot 处理目标槽位。目标分区大小可读取时核对镜像尺寸；明确返回变量不存在/不支持或成功返回空值时继续交由刷入命令判定，USB、超时和权限等查询失败仍停止。不修改活动槽、不关闭 AVB、不自动解锁。自动 Root 不读取或判断 Android 的 `ro.boot.flash.locked` 和 Fastboot 的 `unlocked`，直接尝试刷入；是否允许写入由设备处理，拒绝时显示 Fastboot 原始错误，停止后续重启与 APK 安装，不自动重试。
 7. 刷写成功后重启，等待同一序列号的 Android 完成启动并安装选定 APK。完成提示表示镜像刷入和 APK 安装完成；Root 授权状态仍应在管理器中检查。
 
@@ -54,7 +54,7 @@ KernelSU 管理器 APK 与镜像中的 LKM 资源分别选择：APK 来自所选
 | Magisk / alpha | arm64 APK 内含当前 `magisk`、`magiskinit`、`init-ld` 与所需资源；只接受标准 boot/init_boot、有原始 ramdisk 的布局。保留原 kernel/DTB 和加密/verity 设置，不支持需要厂商专用 kernel 修改的安装方案。 |
 | KernelSU | 管理器 APK 不限制版本代码，支持选择 `32704` 等版本；保留解析出的实际版本信息。修补独立使用固定 `v3.3.1` 的模块和 ksuinit，需要可识别且该发布提供模块的 KMI。 |
 | SukiSU | 对应官方 `SukiSU_v4.3.0-r2_41150-release.apk`，不依赖云端文件名，与该发布 APK 对照；使用该 tag 的模块和 ksuinit，经 Windows ksud 的显式 `-m` / `-i` 参数打包。 |
-| APatch | APK 自带 kpimg 必须与固定 Windows kptools 的 `d09` 版本一致，内核须启用 `CONFIG_KALLSYMS=y` 和 `CONFIG_KALLSYMS_ALL=y`；SuperKey 为 8–63 位字母数字组合。 |
+| APatch | 始终修补 boot，无需设置或输入密钥，使用工具默认的空 root-key 模式。APK 自带 kpimg 必须与固定 Windows kptools 的 `d09` 版本一致，内核须启用 `CONFIG_KALLSYMS=y` 和 `CONFIG_KALLSYMS_ALL=y`。 |
 | KernelSU Next / vivo-iQOO 分支及未知 APK | 仍展示云端文件和未适配说明，禁止开始，避免混用其他分支的模块。 |
 
 新增 LKM 版本须先适配和验证对应 release，不能只修改 APK 文件名正则。SukiSU 云端内容与固定官方 APK 不一致时会拒绝；下载不到匹配 KMI 的模块时也会停止。此功能不保证所有厂商 Bootloader 的 `getvar` 实现均兼容。
@@ -73,8 +73,10 @@ SukiSU 模块及 ksuinit 来自 [SukiSU-Ultra v4.3.0-r2](https://github.com/Suki
 
 ## 保存和验证
 
-每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。保留 `original/`、修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位、管理器云端路径及 SHA-256）。LKM 修补另记录 `lkm` 对象中的实际资源 tag、`moduleSha256` 与 `initSha256`，便于区分管理器 APK 和镜像中的修补资源；不记录下载直链、访问签名或 SuperKey。失败时也保留已完成的原始镜像。
+每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。`original/` 只保存本次目标分区的原始镜像，以及安装包中可用的 OTA 元数据；同时保留修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位、管理器云端路径及 SHA-256）。LKM 修补另记录 `lkm` 对象中的实际资源 tag、`moduleSha256` 与 `initSha256`，便于区分管理器 APK 和镜像中的修补资源；不记录下载直链或访问签名。失败时也保留已完成的原始镜像。
 
-`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、隐藏或无法查询 BL 状态时继续刷写、设备实际拒写时的错误返回、设备身份、无后缀分区刷写、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面；本地 HTTP 替身验证类型文件夹、同名 APK、目录刷新权限回退、分页和异常响应，界面测试验证自动刷新、完整路径选择保留和 KernelSU `32704` 可选。资源计划测试验证新旧及重命名的 KernelSU APK 使用相同的固定 LKM 发布，并保留 SukiSU 版本及分支/类型检查。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
+`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、隐藏或无法查询 BL 状态时继续刷写、设备实际拒写时的错误返回、设备身份、无后缀分区刷写、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面；本地 HTTP 替身验证类型文件夹、同名 APK、目录刷新权限回退、分页和异常响应，以及 ZIP/Payload 只提取目标镜像、缺目标停止和元数据不匹配拒绝。界面测试验证自动刷新、完整路径选择保留、KernelSU `32704` 可选和 APatch 直接开始。资源计划测试验证新旧及重命名的 KernelSU APK 使用相同的固定 LKM 发布，并保留 SukiSU 版本及分支/类型检查。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
 
 可选本机修补集成测试通过 `ORANGE_ROOT_HOST_TOOLS` 指定任务隔离目录，放入已校验工具及 APK 资源，使用合成 init_boot 执行真实 Magisk、KernelSU 和 SukiSU 修补，验证生成镜像及重复修补拒绝。未提供这些输入时明确跳过相应测试；模拟设备测试不代表真机 Root 兼容性认证。
+
+APatch 无密钥修补集成测试另用 `ORANGE_ROOT_APATCH_FIXTURE` 指定任务隔离目录，包含只读来源的 `boot.img` 副本、`assets/kpimg`、`kp/win/kptools.exe` 及配套 DLL。测试调用无密钥修补流程，检查镜像 header/OS 版本保留、SHA-256 改变，并重新解包验证 KernelPatch 的 `patched=true`；未提供夹具时明确跳过，不操作设备。

@@ -44,7 +44,7 @@ RootWindow::RootWindow(QWidget *parent) : QWidget(parent), m_service(new RootSer
         Q_UNUSED(ok);
         m_status->setText(detail); m_status->setToolTip(detail);
         m_output->setVisible(QDir(m_service->outputDirectory()).exists() && !m_service->outputDirectory().isEmpty());
-        m_superKey.clear(); m_key->clear(); updateActions();
+        updateActions();
     });
     connect(m_service, &RootService::catalogReady, this, [this](const QList<Root::Manager> &items, const QString &error) {
         const bool silent = m_catalogSilent;
@@ -101,7 +101,7 @@ void RootWindow::setupUI()
     m_managers = new QComboBox(m_main); m_managers->setMinimumWidth(0); m_managers->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); m_managers->setFixedHeight(33);
     m_managers->view()->installEventFilter(this);
     m_managers->setAccessibleName(QStringLiteral("选择 Root 管理器")); managerRow->addWidget(m_managers, 1);
-    m_keyButton = new QPushButton(m_main); m_keyButton->setText(QStringLiteral("密钥")); m_keyButton->setFixedSize(39, 33); m_keyButton->setToolTip("APatch SuperKey"); managerRow->addWidget(m_keyButton); managerGroup->addLayout(managerRow);
+    managerGroup->addLayout(managerRow);
     m_filename = small(m_main, catalogLabel, 10); m_filename->setObjectName("rootMuted"); m_filename->setFixedHeight(15); managerGroup->addWidget(m_filename); layout->addLayout(managerGroup);
     m_filename->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
@@ -129,17 +129,6 @@ void RootWindow::setupUI()
     auto *logBack = new QPushButton(QStringLiteral("返回 Root 工具"), m_logsPage); logBack->setFixedHeight(29); logLayout->addWidget(logBack);
     m_logs = new QPlainTextEdit(m_logsPage); m_logs->setMinimumWidth(0); m_logs->setReadOnly(true); m_logs->setMaximumBlockCount(500); m_logs->setFont(UIHelper::uiFont(11)); logLayout->addWidget(m_logs, 1);
 
-    m_keyPage = new QWidget(m_pages); m_pages->addWidget(m_keyPage);
-    auto *keyLayout = new QVBoxLayout(m_keyPage); keyLayout->setContentsMargins(18, 12, 18, 18); keyLayout->setSpacing(12);
-    keyLayout->addWidget(small(m_keyPage, "APatch SuperKey", 14));
-    auto *keyNote = small(m_keyPage, QStringLiteral("设置 8–63 位字母和数字组合。请自行记住密钥，任务结束后程序会清除输入。"), 12); keyNote->setWordWrap(true); keyLayout->addWidget(keyNote);
-    keyNote->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
-    m_key = new QLineEdit(m_keyPage); m_key->setEchoMode(QLineEdit::Password); m_key->setMaxLength(63); m_key->setFixedHeight(34); m_key->setPlaceholderText(QStringLiteral("SuperKey")); keyLayout->addWidget(m_key);
-    auto *keySave = new QPushButton(QStringLiteral("保存并返回"), m_keyPage); keySave->setFixedHeight(33); keyLayout->addWidget(keySave); keyLayout->addStretch();
-    connect(keySave, &QPushButton::clicked, this, [this, keyNote] {
-        if (!Root::validSuperKey(m_key->text())) { keyNote->setText(QStringLiteral("密钥需包含字母和数字，长度为 8–63 位。")); return; }
-        m_superKey = m_key->text(); m_pages->setCurrentWidget(m_main); updateActions();
-    });
     connect(m_detect, &QPushButton::clicked, m_service, &RootService::inspect);
     connect(m_refresh, &QPushButton::clicked, this, &RootWindow::loadCatalog);
     connect(m_cancel, &QPushButton::clicked, m_service, &RootService::cancel);
@@ -147,17 +136,12 @@ void RootWindow::setupUI()
     connect(m_managers, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &RootWindow::updateActions);
     connect(logsButton, &QPushButton::clicked, this, [this] { m_pages->setCurrentWidget(m_logsPage); });
     connect(logBack, &QPushButton::clicked, this, [this] { m_pages->setCurrentWidget(m_main); });
-    connect(m_keyButton, &QPushButton::clicked, this, [this] { m_pages->setCurrentWidget(m_keyPage); m_key->setFocus(); });
     connect(m_output, &QPushButton::clicked, this, [this] { QDesktopServices::openUrl(QUrl::fromLocalFile(m_service->outputDirectory())); });
     connect(m_start, &QPushButton::clicked, this, [this] {
         const int row = m_managers->currentIndex();
         if (row < 0 || row >= m_catalog.size()) return;
-        if (m_catalog[row].family == Root::Family::APatch && !Root::validSuperKey(m_superKey)) {
-            m_pages->setCurrentWidget(m_keyPage); m_key->setFocus(); return;
-        }
         m_logs->clear();
-        m_service->start(QUrl(m_url->text().trimmed()), m_catalog[row], m_superKey);
-        if (m_service->busy()) { m_superKey.clear(); m_key->clear(); }
+        m_service->start(QUrl(m_url->text().trimmed()), m_catalog[row]);
     });
 }
 void RootWindow::updateDevice()
@@ -192,8 +176,6 @@ void RootWindow::updateActions()
     } else m_catalogTimer.stop();
     const int row = m_managers->currentIndex();
     const bool valid = row >= 0 && row < m_catalog.size() && m_catalog[row].supported();
-    const bool apatch = valid && m_catalog[row].family == Root::Family::APatch;
-    m_keyButton->setVisible(apatch); m_keyButton->setEnabled(!busy);
     const bool blockingCatalog = m_catalogLoading && !m_catalogSilent;
     m_managers->setEnabled(!busy && !blockingCatalog); m_url->setEnabled(!busy); m_refresh->setEnabled(!busy && !blockingCatalog);
     m_refresh->setText(blockingCatalog ? QStringLiteral("加载中…") : QStringLiteral("刷新云端"));

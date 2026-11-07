@@ -19,7 +19,7 @@ public:
     void refreshCatalog();
     QString catalogHint() const { return m_catalogHint; }
     void inspect();
-    void start(const QUrl &source, const Root::Manager &manager, const QString &superKey);
+    void start(const QUrl &source, const Root::Manager &manager);
     void cancel();
 signals:
     void catalogReady(const QList<Root::Manager> &managers, const QString &error);

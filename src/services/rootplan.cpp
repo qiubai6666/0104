@@ -175,19 +175,25 @@ bool Root::bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *r
     if (result) *result = h;
     return true;
 }
-QString Root::selectPartition(Family family, const QStringList &images, const QStringList &partitions, QString *error)
+QString Root::selectPartition(Family family, const Device &device, QString *error)
 {
     QString chosen;
-    const bool deviceInitBoot = partitions.contains("init_boot") || partitions.contains("init_boot_a") || partitions.contains("init_boot_b");
-    if (family != Family::APatch && deviceInitBoot && !images.contains("init_boot")) {
-        fail(error, QStringLiteral("设备具有 init_boot，但安装包缺少对应镜像")); return {};
-    }
     if (family == Family::APatch) chosen = "boot";
-    else if (images.contains("init_boot")) chosen = "init_boot";
-    else chosen = "boot";
-    if (!images.contains(chosen)) {
-        fail(error, QStringLiteral("安装包缺少 %1 镜像").arg(chosen)); return {};
+    else {
+        const auto version = QRegularExpression("^([0-9]+)\\.([0-9]+)\\.[0-9]+(?:[-+._][^\\s]*)?$").match(device.kernel.trimmed());
+        bool majorOk = false, minorOk = false;
+        const uint major = version.captured(1).toUInt(&majorOk);
+        const uint minor = version.captured(2).toUInt(&minorOk);
+        if (!version.hasMatch() || !majorOk || !minorOk) {
+            fail(error, QStringLiteral("无法读取内核版本，不能自动选择修补分区")); return {};
+        }
+        if (major > 5 || (major == 5 && minor >= 15)) chosen = "init_boot";
+        else if (major < 5 || (major == 5 && minor <= 10)) chosen = "boot";
+        else {
+            fail(error, QStringLiteral("内核 5.11–5.14 不在自动分区选择规则内")); return {};
+        }
     }
+    const QStringList &partitions = device.partitions;
     if (!partitions.isEmpty() && !partitions.contains(chosen) && !partitions.contains(chosen + "_a") && !partitions.contains(chosen + "_b")) {
         fail(error, QStringLiteral("设备分区表没有 %1，与安装包不匹配").arg(chosen)); return {};
     }
@@ -224,8 +230,4 @@ bool Root::metadataMatches(const QMap<QString, QString> &metadata, const Device 
     if (metadata.contains("post-build") && metadata.value("post-build") != device.fingerprint)
         return fail(error, QStringLiteral("ROM 版本与当前系统不同，请使用当前版本完整包"));
     return true;
-}
-bool Root::validSuperKey(const QString &key)
-{
-    return QRegularExpression("^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9]{8,63}$").match(key).hasMatch();
 }

@@ -19,7 +19,7 @@ struct PrepareOptions {
     QUrl source;
     Device device;
     Manager manager;
-    QString directory, sevenZip, superKey;
+    QString directory, sevenZip;
 };
 struct Prepared {
     QString error, directory, partition, original, patched, apk;
@@ -28,6 +28,9 @@ struct Prepared {
 struct PatchTools { QString magiskboot, ksud, kptools; };
 // Host-only work. Never opens USB channels or executes scripts from an APK.
 Prepared prepare(const PrepareOptions &options, const std::shared_ptr<TaskState> &state);
+// Extracts only the requested boot/init_boot image; failures throw QString.
+void extractImage(const PrepareOptions &options, const QString &partition,
+                  const QString &output, const std::shared_ptr<TaskState> &state);
 QString patchImage(const PrepareOptions &options, const PatchTools &tools,
                    const QString &original, const QString &apkDirectory,
                    const QString &work, const std::shared_ptr<TaskState> &state);

@@ -20,6 +20,8 @@
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QtEndian>
+#include <QtConcurrent/QtConcurrentRun>
+#include <zlib.h>
 #include <algorithm>
 #include <cstdio>
 #include <functional>
@@ -48,6 +50,86 @@ QJsonObject catalogResponse(const QJsonArray &items, int total = -1) {
     return {{"code", 200}, {"data", QJsonObject{{"total", total < 0 ? items.size() : total}, {"content", items}}}};
 }
 QJsonObject catalogItem(const QString &name, bool directory = false) { return {{"name", name}, {"is_dir", directory}}; }
+QByteArray storedZip(const QVector<QPair<QByteArray, QByteArray>> &entries, const QByteArray &badCrc = {}) {
+    QByteArray bytes, directory;
+    const auto le16 = [](QByteArray &b, int at, quint16 v) { qToLittleEndian(v, reinterpret_cast<uchar *>(b.data() + at)); };
+    const auto le32 = [](QByteArray &b, int at, quint32 v) { qToLittleEndian(v, reinterpret_cast<uchar *>(b.data() + at)); };
+    for (const auto &entry : entries) {
+        quint32 crc = quint32(crc32(0, reinterpret_cast<const Bytef *>(entry.second.constData()), uInt(entry.second.size())));
+        if (entry.first == badCrc) crc ^= 1;
+        QByteArray local(30, 0), central(46, 0);
+        le32(local, 0, 0x04034b50); le16(local, 4, 20); le16(local, 6, 0x800);
+        le32(local, 14, crc); le32(local, 18, quint32(entry.second.size())); le32(local, 22, quint32(entry.second.size()));
+        le16(local, 26, quint16(entry.first.size()));
+        le32(central, 0, 0x02014b50); le16(central, 4, 20); le16(central, 6, 20); le16(central, 8, 0x800);
+        le32(central, 16, crc); le32(central, 20, quint32(entry.second.size())); le32(central, 24, quint32(entry.second.size()));
+        le16(central, 28, quint16(entry.first.size())); le32(central, 42, quint32(bytes.size()));
+        directory += central + entry.first; bytes += local + entry.first + entry.second;
+    }
+    QByteArray end(22, 0); le32(end, 0, 0x06054b50);
+    le16(end, 8, quint16(entries.size())); le16(end, 10, quint16(entries.size()));
+    le32(end, 12, quint32(directory.size())); le32(end, 16, quint32(bytes.size()));
+    return bytes + directory + end;
+}
+QByteArray varint(quint64 value) {
+    QByteArray bytes;
+    while (value >= 0x80) { bytes += char((value & 0x7f) | 0x80); value >>= 7; }
+    return bytes + char(value);
+}
+QByteArray numberField(int field, quint64 value) { return varint(quint64(field) << 3) + varint(value); }
+QByteArray bytesField(int field, const QByteArray &value) { return varint((quint64(field) << 3) | 2) + varint(quint64(value.size())) + value; }
+QByteArray payloadImages(const QByteArray &selected, const QByteArray &boot, const QByteArray &init) {
+    QByteArray manifest = numberField(3, 4096), data;
+    for (const auto &entry : {qMakePair(QByteArray("boot"), boot), qMakePair(QByteArray("init_boot"), init)}) {
+        const QByteArray hash = QCryptographicHash::hash(entry.second, QCryptographicHash::Sha256);
+        const QByteArray info = numberField(1, quint64(entry.second.size())) + bytesField(2, hash);
+        const QByteArray extent = numberField(1, 0) + numberField(2, quint64(entry.second.size() / 4096));
+        // An unselected SOURCE_COPY partition must not prevent a full target extraction.
+        const QByteArray operation = numberField(1, entry.first == selected ? 0 : 4) + numberField(2, quint64(data.size())) +
+            numberField(3, quint64(entry.second.size())) + bytesField(6, extent) + bytesField(8, hash);
+        manifest += bytesField(13, bytesField(1, entry.first) + bytesField(7, info) + bytesField(8, operation));
+        data += entry.second;
+    }
+    QByteArray header(24, 0); header.replace(0, 4, "CrAU");
+    qToBigEndian<quint64>(2, reinterpret_cast<uchar *>(header.data() + 4));
+    qToBigEndian<quint64>(quint64(manifest.size()), reinterpret_cast<uchar *>(header.data() + 12));
+    return header + manifest + data;
+}
+struct ProxyScope {
+    QNetworkProxy previous = QNetworkProxy::applicationProxy();
+    ProxyScope() { QNetworkProxy::setApplicationProxy(QNetworkProxy::NoProxy); }
+    ~ProxyScope() { QNetworkProxy::setApplicationProxy(previous); }
+};
+struct ImageRangeServer {
+    QTcpServer server;
+    QByteArray source;
+    explicit ImageRangeServer(QByteArray bytes) : source(std::move(bytes)) {
+        QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
+            while (auto *socket = server.nextPendingConnection()) {
+                auto input = std::make_shared<QByteArray>();
+                QObject::connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+                QObject::connect(socket, &QTcpSocket::readyRead, socket, [this, socket, input] {
+                    input->append(socket->readAll());
+                    if (socket->property("replied").toBool() || !input->contains("\r\n\r\n")) return;
+                    socket->setProperty("replied", true);
+                    const auto range = QRegularExpression("Range: bytes=([0-9]+)-([0-9]+)", QRegularExpression::CaseInsensitiveOption).match(QString::fromLatin1(*input));
+                    const quint64 begin = range.captured(1).toULongLong(), end = range.captured(2).toULongLong();
+                    if (!range.hasMatch() || begin > end || end >= quint64(source.size())) {
+                        socket->write("HTTP/1.1 416 Range Not Satisfiable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    } else {
+                        const QByteArray body = source.mid(qsizetype(begin), qsizetype(end - begin + 1));
+                        socket->write("HTTP/1.1 206 Partial Content\r\nETag: \"fixture\"\r\nContent-Range: bytes " + QByteArray::number(begin) + '-' +
+                            QByteArray::number(end) + '/' + QByteArray::number(source.size()) + "\r\nContent-Length: " + QByteArray::number(body.size()) +
+                            "\r\nConnection: close\r\n\r\n" + body);
+                    }
+                    socket->disconnectFromHost();
+                });
+            }
+        });
+    }
+    bool listen() { return server.listen(QHostAddress::LocalHost); }
+    QUrl url() const { return QUrl("http://127.0.0.1:" + QString::number(server.serverPort()) + "/rom.zip"); }
+};
 struct CatalogServer {
     QTcpServer server;
     QList<QJsonObject> replies, requests;
@@ -116,7 +198,12 @@ private slots:
     void kernelMismatchDetails();
     void imageGeometry();
     void partitionSelection();
-    void metadataAndSuperKey();
+    void singleImageExtraction_data();
+    void singleImageExtraction();
+    void imageExtractionFailures_data();
+    void imageExtractionFailures();
+    void metadataValidation();
+    void apatchWithoutSuperKey();
     void flashGuards();
     void lkmRejectsInvalidPayloads();
     void identifyAndFastbootCache_data();
@@ -134,6 +221,7 @@ private slots:
     void nativeLkmPatch_data();
     void nativeLkmPatch();
     void nativeAPatchToolCompatibility();
+    void nativeAPatchKeylessPatch();
 private:
     void stage(RootService &service, DeviceManager::DeviceMode mode);
     std::unique_ptr<QTemporaryDir> directory;
@@ -549,21 +637,120 @@ void RootTests::imageGeometry()
 }
 void RootTests::partitionSelection()
 {
-    QString error;
-    QCOMPARE(Root::selectPartition(Root::Family::Magisk, {"boot", "init_boot"}, {"boot_a", "init_boot_a"}, &error), QString("init_boot"));
-    QCOMPARE(Root::selectPartition(Root::Family::APatch, {"boot", "init_boot"}, {"boot_a", "init_boot_a"}, &error), QString("boot"));
-    QCOMPARE(Root::selectPartition(Root::Family::KernelSU, {"boot"}, {"boot_a"}, &error), QString("boot"));
-    QVERIFY(Root::selectPartition(Root::Family::Magisk, {"boot", "init_boot"}, {"boot_a"}, &error).isEmpty());
-    QVERIFY(Root::selectPartition(Root::Family::APatch, {"init_boot"}, {}, &error).isEmpty());
+    auto device = mockDevice(); QString error;
+    for (const auto &family : {Root::Family::Magisk, Root::Family::KernelSU, Root::Family::SukiSU}) {
+        for (const auto &kernel : {"5.15.178-android13-8-build", "6.1.75-android14-11-build", "6.6.1"}) {
+            device.kernel = kernel;
+            QCOMPARE(Root::selectPartition(family, device, &error), QString("init_boot"));
+            QCOMPARE(Root::selectPartition(Root::Family::APatch, device, &error), QString("boot"));
+        }
+        for (const auto &kernel : {"5.10.209-android12-9-build", "5.4.1", "4.19.0"}) {
+            device.kernel = kernel;
+            QCOMPARE(Root::selectPartition(family, device, &error), QString("boot"));
+        }
+        for (const auto &kernel : {"5.11.0", "5.14.9", "unknown", ""}) {
+            device.kernel = kernel; error.clear();
+            QVERIFY(Root::selectPartition(family, device, &error).isEmpty()); QVERIFY(!error.isEmpty());
+            QCOMPARE(Root::selectPartition(Root::Family::APatch, device, &error), QString("boot"));
+        }
+    }
+    device = mockDevice(); device.partitions = {"boot_a"};
+    QVERIFY(Root::selectPartition(Root::Family::Magisk, device, &error).isEmpty());
+    device.partitions = {"init_boot_a"};
+    QVERIFY(Root::selectPartition(Root::Family::APatch, device, &error).isEmpty());
 }
-void RootTests::metadataAndSuperKey()
+void RootTests::singleImageExtraction_data()
+{
+    QTest::addColumn<QString>("format"); QTest::addColumn<QString>("kernel");
+    QTest::addColumn<int>("family"); QTest::addColumn<QString>("target");
+    for (const auto &format : {QString("zip"), QString("payload"), QString("payload-zip")}) {
+        QTest::newRow(qPrintable(format + "-new-kernel")) << format << QString("5.15.178-android13-8-build") << int(Root::Family::KernelSU) << QString("init_boot");
+        QTest::newRow(qPrintable(format + "-old-kernel")) << format << QString("5.10.209-android12-9-build") << int(Root::Family::Magisk) << QString("boot");
+        QTest::newRow(qPrintable(format + "-apatch")) << format << QString("6.1.75-android14-11-build") << int(Root::Family::APatch) << QString("boot");
+    }
+}
+void RootTests::singleImageExtraction()
+{
+    QFETCH(QString, format); QFETCH(QString, kernel); QFETCH(int, family); QFETCH(QString, target);
+    const QByteArray boot(8192, 'b'), init(8192, 'i');
+    const QString other = target == "boot" ? "init_boot" : "boot";
+    const QByteArray payload = payloadImages(target.toLatin1(), boot, init);
+    const QByteArray source = format == "zip" ? storedZip({{"images/boot.img", boot}, {"images/init_boot.img", init}}, ("images/" + other + ".img").toLatin1()) :
+        format == "payload" ? payload : storedZip({{"payload.bin", payload}});
+    ProxyScope proxy; ImageRangeServer server(source); QVERIFY(server.listen());
+    Root::PrepareOptions options; options.source = server.url(); options.device = mockDevice(); options.device.kernel = kernel;
+    QString error; QCOMPARE(Root::selectPartition(Root::Family(family), options.device, &error), target);
+    const auto state = std::make_shared<Root::TaskState>(); const QString output = fixture + "/original";
+    auto result = QtConcurrent::run([options, target, output, state] {
+        try { Root::extractImage(options, target, output, state); return QString(); }
+        catch (const QString &error) { return error; }
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(result.isFinished(), 15000);
+    QVERIFY2(result.result().isEmpty(), qPrintable(result.result()));
+    QCOMPARE(read(output + '/' + target + ".img"), target == "boot" ? boot : init);
+    QVERIFY(!QFileInfo::exists(output + '/' + other + ".img"));
+    QCOMPARE(QDir(output).entryList({"*.img"}, QDir::Files), QStringList{target + ".img"});
+    if (target == "init_boot") QVERIFY(state->messages.contains(QStringLiteral("init_boot 不包含内核，ROM 未提供版本元数据")));
+}
+void RootTests::imageExtractionFailures_data()
+{
+    QTest::addColumn<QString>("scenario");
+    for (const auto &scenario : {"missing-target", "duplicate-target", "target-bad-crc", "wrong-build", "wrong-device", "matching-metadata"})
+        QTest::newRow(scenario) << QString(scenario);
+}
+void RootTests::imageExtractionFailures()
+{
+    QFETCH(QString, scenario);
+    const QByteArray init(8192, 'i'); QVector<QPair<QByteArray, QByteArray>> entries;
+    if (scenario != "missing-target") entries << qMakePair(QByteArray("init_boot.img"), init);
+    entries << qMakePair(QByteArray("boot.img"), QByteArray(8192, 'b'));
+    if (scenario == "duplicate-target") entries << qMakePair(QByteArray("images/init_boot.img"), init);
+    const auto device = mockDevice();
+    if (scenario.endsWith("metadata") || scenario == "wrong-build" || scenario == "wrong-device") {
+        const QString metadata = "pre-device=" + (scenario == "wrong-device" ? QString("other") : device.codename) +
+            "\npost-build=" + (scenario == "wrong-build" ? QString("other-build") : device.fingerprint) + '\n';
+        entries << qMakePair(QByteArray("META-INF/com/android/metadata"), metadata.toUtf8());
+    }
+    ProxyScope proxy; ImageRangeServer server(storedZip(entries, scenario == "target-bad-crc" ? QByteArray("init_boot.img") : QByteArray())); QVERIFY(server.listen());
+    Root::PrepareOptions options; options.source = server.url(); options.device = device;
+    const QString output = fixture + "/original"; const auto state = std::make_shared<Root::TaskState>();
+    auto result = QtConcurrent::run([options, output, state] {
+        try { Root::extractImage(options, "init_boot", output, state); return QString(); }
+        catch (const QString &error) { return error; }
+    });
+    QTRY_VERIFY_WITH_TIMEOUT(result.isFinished(), 15000);
+    if (scenario == "matching-metadata") {
+        QVERIFY2(result.result().isEmpty(), qPrintable(result.result()));
+        QCOMPARE(read(output + "/init_boot.img"), init);
+        QVERIFY(state->messages.contains(QStringLiteral("init_boot 不包含内核，仅核对可用 ROM 元数据")));
+    } else { QVERIFY(!result.result().isEmpty()); QVERIFY(!QFileInfo::exists(output + "/init_boot.img")); }
+    QVERIFY(!QFileInfo::exists(output + "/boot.img"));
+}
+void RootTests::metadataValidation()
 {
     const auto d = mockDevice(); QString error;
     QVERIFY(Root::metadataMatches({{"pre-device", "other|mock"}, {"post-build", d.fingerprint}}, d, &error));
     QVERIFY(!Root::metadataMatches({{"post-build", "other-build"}}, d, &error));
     QVERIFY(!Root::metadataMatches({{"pre-device", "different"}}, d, &error));
-    QVERIFY(Root::validSuperKey("Abcdef123456"));
-    for (const auto &key : {"su", "123456789", "abcdefghij", "Abcd123!", "Abcd 123"}) QVERIFY(!Root::validSuperKey(key));
+}
+void RootTests::apatchWithoutSuperKey()
+{
+    const QString tool = fixture + "/kptools.exe"; QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), tool));
+    QByteArray image(8192, 0); image.replace(0, 8, "ANDROID!");
+    qToLittleEndian<quint32>(4, reinterpret_cast<uchar *>(image.data() + 40));
+    qToLittleEndian<quint32>(4096, reinterpret_cast<uchar *>(image.data() + 8));
+    QVERIFY(put(fixture + "/boot.img", image));
+    Root::PrepareOptions options; options.manager = Root::manager("APatch_11282.apk");
+    Root::PatchTools tools; tools.kptools = tool;
+    try {
+        const QString output = Root::patchImage(options, tools, fixture + "/boot.img", fixture, fixture + "/patch", std::make_shared<Root::TaskState>());
+        QVERIFY(read(output) != image); Root::BootHeader header; QString error;
+        QVERIFY2(Root::bootHeader(read(output).left(4096), quint64(QFileInfo(output).size()), &header, &error), qPrintable(error));
+    } catch (const QString &error) { QFAIL(qPrintable(error)); }
+    const auto commands = read(fixture + "/commands");
+    QVERIFY(commands.contains("kptools -p -i kernel.original -k "));
+    QVERIFY(!commands.contains(" -S ")); QVERIFY(!commands.contains(" -s ")); QVERIFY(!commands.contains("--superkey"));
+    QVERIFY(commands.contains("kptools repack "));
 }
 void RootTests::flashGuards()
 {
@@ -781,8 +968,11 @@ void RootTests::compactUi()
     QVERIFY(window->m_managers->currentText().contains("32704"));
     QVERIFY(!window->m_managers->currentText().contains(QStringLiteral("未适配")));
     QVERIFY(window->m_managers->model()->flags(window->m_managers->model()->index(1, 0)).testFlag(Qt::ItemIsEnabled));
-    window->m_managers->setCurrentIndex(2); QVERIFY(!window->m_keyButton->isHidden());
-    window->m_managers->setCurrentIndex(0); QVERIFY(window->m_keyButton->isHidden());
+    window->m_managers->setCurrentIndex(2);
+    QCOMPARE(window->m_pages->count(), 2); QCOMPARE(window->m_pages->currentWidget(), window->m_main);
+    for (const auto *button : window->findChildren<QPushButton *>()) QVERIFY(button->text() != QStringLiteral("密钥"));
+    for (const auto *input : window->findChildren<QLineEdit *>()) QVERIFY(input->echoMode() != QLineEdit::Password);
+    window->m_managers->setCurrentIndex(0);
     const QString screenshot = qEnvironmentVariable("ORANGE_ROOT_SCREENSHOT");
     if (!screenshot.isEmpty()) QVERIFY(host.grab().save(screenshot));
     window->m_pages->setCurrentWidget(window->m_logsPage); QVERIFY(window->dismissOverlay()); QVERIFY(!window->dismissOverlay());
@@ -849,12 +1039,36 @@ void RootTests::nativeAPatchToolCompatibility()
     version.start(tools + "/kptools-d09/win/kptools.exe", {"-v", "-k", tools + "/kpimg"});
     QVERIFY(version.waitForFinished(10000)); QCOMPARE(version.exitCode(), 0);
     QCOMPARE(version.readAllStandardOutput().trimmed(), hostVersion);
-    Root::PrepareOptions o; o.manager = Root::manager("APatch_11282.apk"); o.superKey = "TestKey123";
+    Root::PrepareOptions o; o.manager = Root::manager("APatch_11282.apk");
     Root::PatchTools t; t.kptools = tools + "/kptools-d09/win/kptools.exe";
     bool refused = false;
     try { Root::patchImage(o, t, tools + "/synthetic-init-boot.img", tools, fixture + "/invalid-kernel", std::make_shared<Root::TaskState>()); }
     catch (const QString &) { refused = true; }
     QVERIFY(refused); QVERIFY(!QFileInfo::exists(fixture + "/invalid-kernel/patched.img"));
+}
+void RootTests::nativeAPatchKeylessPatch()
+{
+    const QString inputs = qEnvironmentVariable("ORANGE_ROOT_APATCH_FIXTURE");
+    if (inputs.isEmpty()) QSKIP("Set ORANGE_ROOT_APATCH_FIXTURE for native keyless APatch integration");
+    Root::PrepareOptions options; options.manager = Root::manager("APatch_11282.apk");
+    Root::PatchTools tools; tools.kptools = inputs + "/kp/win/kptools.exe";
+    const QString original = inputs + "/boot.img";
+    try {
+        const QString output = Root::patchImage(options, tools, original, inputs, fixture + "/patch", std::make_shared<Root::TaskState>());
+        QVERIFY(QFileInfo(output).size() > 4096);
+        QVERIFY(QCryptographicHash::hash(read(output), QCryptographicHash::Sha256) != QCryptographicHash::hash(read(original), QCryptographicHash::Sha256));
+        Root::BootHeader before, after; QString error;
+        QVERIFY2(Root::bootHeader(read(original).left(4096), quint64(QFileInfo(original).size()), &before, &error), qPrintable(error));
+        QVERIFY2(Root::bootHeader(read(output).left(4096), quint64(QFileInfo(output).size()), &after, &error), qPrintable(error));
+        QCOMPARE(after.version, before.version); QCOMPARE(after.osVersion, before.osVersion);
+        const QString verify = fixture + "/verify"; QVERIFY(QDir().mkpath(verify));
+        QProcess inspect; inspect.setWorkingDirectory(verify); inspect.setProcessChannelMode(QProcess::MergedChannels);
+        inspect.start(tools.kptools, {"unpack", output}); QVERIFY(inspect.waitForFinished(30000)); QCOMPARE(inspect.exitCode(), 0);
+        inspect.start(tools.kptools, {"-i", "kernel", "-l"}); QVERIFY(inspect.waitForFinished(30000)); QCOMPARE(inspect.exitCode(), 0);
+        const QByteArray info = inspect.readAll();
+        QVERIFY2(info.contains("patched=true"), info.constData());
+        QVERIFY(put(fixture + "/keyless-kernel-info.txt", info));
+    } catch (const QString &error) { QFAIL(qPrintable(error)); }
 }
 
 int helper(QCoreApplication &application)
@@ -863,6 +1077,23 @@ int helper(QCoreApplication &application)
     const QString base = QFileInfo(QCoreApplication::applicationFilePath()).baseName();
     QStringList args = application.arguments().mid(1);
     { QFile log(root + "/commands"); if (log.open(QIODevice::Append)) log.write((base + ' ' + args.join(' ') + '\n').toUtf8()); }
+    if (base == "kptools") {
+        const QString work = QDir::currentPath();
+        if (args.value(0) == "unpack") return put(work + "/kernel", "stock-kernel") ? 0 : 1;
+        if (args.contains("-f")) { std::puts("CONFIG_KALLSYMS=y\nCONFIG_KALLSYMS_ALL=y"); return 0; }
+        if (args.contains("-l")) { std::puts(read(work + "/kernel") == "patched-kernel" ? "patched=true" : "patched=false"); return 0; }
+        if (args.value(0) == "-v") { std::puts("d09"); return 0; }
+        if (args.value(0) == "-p") {
+            if (args.contains("-S") || args.contains("-s") || args.contains("--superkey")) return 3;
+            return put(work + "/kernel", "patched-kernel") ? 0 : 1;
+        }
+        if (args.value(0) == "repack") {
+            QByteArray image = read(args.value(1)); if (image.isEmpty()) return 1;
+            image[image.size() - 1] = 1;
+            return put(work + "/new-boot.img", image) ? 0 : 1;
+        }
+        return 2;
+    }
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }
     const auto scenario = read(root + "/scenario");
     if (args.value(0) == "devices") {
@@ -933,7 +1164,7 @@ int helper(QCoreApplication &application)
 int main(int argc, char **argv)
 {
     const QString base = QFileInfo(QString::fromLocal8Bit(argv[0])).baseName();
-    if (base == "adb" || base == "fastboot") { QCoreApplication app(argc, argv); return helper(app); }
+    if (base == "adb" || base == "fastboot" || base == "kptools") { QCoreApplication app(argc, argv); return helper(app); }
     QApplication app(argc, argv); app.setQuitOnLastWindowClosed(false);
     RootTests tests; return QTest::qExec(&tests, argc, argv);
 }

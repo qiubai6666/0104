@@ -1306,7 +1306,7 @@ void DeviceOperationTests::rootToolsEmbeddedPage()
     auto *first = menu.rootWindow;
     auto *rootPages = first->findChild<QStackedWidget *>();
     QVERIFY(rootPages);
-    // Logs and SuperKey are nested pages; the shared back button dismisses them.
+    // Logs are a nested page; the shared back button dismisses them.
     for (int index : {1, 2}) {
         rootPages->setCurrentIndex(index);
         QCOMPARE(visiblePages(rootPages), QList<QWidget *>{rootPages->widget(index)});

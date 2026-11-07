@@ -155,7 +155,7 @@ QString command(const QString &tool, const QStringList &args, const QString &wor
     output += process.readAll();
     const int code = process.exitStatus() == QProcess::NormalExit ? process.exitCode() : -1;
     if (exit) *exit = code;
-    // Do not print arguments/output: KernelPatch can echo the SuperKey.
+    // Keep tool arguments and verbose output out of the user-facing log.
     else require(code == 0, QStringLiteral("%1 执行失败（%2）").arg(QFileInfo(tool).fileName()).arg(code));
     return QString::fromUtf8(output);
 }
@@ -200,9 +200,12 @@ Root::PatchTools prepareTools(const Root::PrepareOptions &o, const QString &work
     }
     return tools;
 }
-void extractImages(const Root::PrepareOptions &o, const QString &output,
-                   QStringList *images, const std::shared_ptr<Root::TaskState> &state)
+}
+void Root::extractImage(const PrepareOptions &o, const QString &partition, const QString &output,
+                       const std::shared_ptr<TaskState> &state)
 {
+    require(partition == "boot" || partition == "init_boot", QStringLiteral("不支持的 Root 提取分区"));
+    require(QDir().mkpath(output), QStringLiteral("无法创建镜像备份目录"));
     QString error;
     auto reader = OugaHttpRangeReader::create(o.source, &state->cancel, &error);
     require(bool(reader), error);
@@ -210,7 +213,9 @@ void extractImages(const Root::PrepareOptions &o, const QString &output,
     quint64 cd = 0;
     const auto kind = OugaZipArchive::list(*reader, &zip, &cd, &error);
     require(kind != OugaZipArchive::List::Other, error.isEmpty() ? QStringLiteral("远程 ZIP 结构无效") : error);
+    bool hasMetadata = false;
     for (const auto &entry : zip) if (entry.name == "META-INF/com/android/metadata") {
+        hasMetadata = true;
         require(entry.uncompressed <= 128 * 1024, QStringLiteral("OTA 元数据过大"));
         error = OugaZipArchive::extract(reader, {entry}, cd, output, state->cancel, {});
         require(error.isEmpty(), error);
@@ -221,6 +226,9 @@ void extractImages(const Root::PrepareOptions &o, const QString &output,
         }
         require(Root::metadataMatches(metadata, o.device, &error), error);
     }
+    if (partition == "init_boot")
+        state->report(12, hasMetadata ? QStringLiteral("init_boot 不包含内核，仅核对可用 ROM 元数据") :
+            QStringLiteral("init_boot 不包含内核，ROM 未提供版本元数据"));
     QVector<OugaPayloadEntry> manifest;
     OugaPayloadLayout layout; bool delta = false;
     const auto progress = [state](quint64 done, quint64 total) {
@@ -228,13 +236,13 @@ void extractImages(const Root::PrepareOptions &o, const QString &output,
     };
     if (OugaPackage::payloadManifest(*reader, &manifest, &delta, &error, &layout)) {
         QVector<OugaPayloadEntry> selected;
-        for (const auto &entry : manifest) if (entry.name == "boot" || (entry.name == "init_boot" && o.manager.family != Root::Family::APatch)) {
+        for (const auto &entry : manifest) if (entry.name == partition) {
             require(entry.size > 0 && entry.size <= 512ull * 1024 * 1024 && !entry.requiresOldImage,
                     QStringLiteral("所需镜像是增量数据、为空或超出大小限制"));
-            selected << entry; *images << entry.name;
+            selected << entry;
         }
-        require(images->contains("boot"), QStringLiteral("ROM 缺少 boot，无法核对内核"));
-        require(OugaPayloadExtractor::supported(selected, *images, layout), QStringLiteral("此 Payload 包含不支持的提取操作"));
+        require(selected.size() == 1, QStringLiteral("ROM 缺少或重复 %1 镜像").arg(partition));
+        require(OugaPayloadExtractor::supported(selected, {partition}, layout), QStringLiteral("此 Payload 包含不支持的提取操作"));
         OugaPayloadExtractor::Callbacks callbacks; callbacks.progress = progress;
         error = OugaPayloadExtractor::extract(reader, layout, selected, output, qMin(4, qMax(1, QThread::idealThreadCount())), state->cancel, callbacks);
         require(error.isEmpty(), error);
@@ -245,16 +253,9 @@ void extractImages(const Root::PrepareOptions &o, const QString &output,
         // Do not silently accept a broken/compressed payload as a raw-image ZIP.
         for (const auto &entry : zip) require(!entry.name.endsWith("payload.bin"), error);
         QVector<OugaZipEntry> selected;
-        for (const QString &name : {QStringLiteral("boot"), QStringLiteral("init_boot")}) {
-            if (name == "init_boot" && o.manager.family == Root::Family::APatch) continue;
-            QVector<OugaZipEntry> candidates;
-            for (const auto &entry : zip) if (entry.name == name + ".img" || entry.name == "images/" + name + ".img") candidates << entry;
-            require(candidates.size() <= 1, QStringLiteral("ZIP 包含多个 %1 镜像").arg(name));
-            if (candidates.isEmpty()) continue;
-            require(candidates.first().uncompressed > 0 && candidates.first().uncompressed <= 512ull * 1024 * 1024, QStringLiteral("镜像大小无效"));
-            selected << candidates.first(); *images << name;
-        }
-        require(images->contains("boot"), QStringLiteral("ZIP 没有可核对内核的 boot.img"));
+        for (const auto &entry : zip) if (entry.name == partition + ".img" || entry.name == "images/" + partition + ".img") selected << entry;
+        require(selected.size() == 1, QStringLiteral("ZIP 缺少或重复 %1 镜像").arg(partition));
+        require(selected.first().uncompressed > 0 && selected.first().uncompressed <= 512ull * 1024 * 1024, QStringLiteral("镜像大小无效"));
         OugaZipArchive::Callbacks callbacks; callbacks.progress = progress;
         error = OugaZipArchive::extract(reader, selected, cd, output, state->cancel, callbacks);
         require(error.isEmpty(), error);
@@ -262,6 +263,7 @@ void extractImages(const Root::PrepareOptions &o, const QString &output,
             require(QFile::rename(output + '/' + entry.name, output + '/' + QFileInfo(entry.name).fileName()), QStringLiteral("无法保存原始镜像"));
     }
 }
+namespace {
 void imageHeader(const QString &file, Root::BootHeader *header)
 {
     QFile image(file); QString error;
@@ -304,7 +306,6 @@ QString Root::patchImage(const PrepareOptions &o, const PatchTools &tools, const
         command(tools.ksud, {"boot-patch", "-b", original, "-m", apk + "/kernelsu.ko", "-i", apk + "/ksuinit",
             "--kmi", o.device.kmi, "--out", work, "--out-name", "patched.img"}, work, state);
     } else if (o.manager.family == Family::APatch) {
-        require(validSuperKey(o.superKey), QStringLiteral("APatch SuperKey 需要 8–63 位字母和数字"));
         command(tools.kptools, {"unpack", original}, work, state);
         const QString config = command(tools.kptools, {"-i", "kernel", "-f"}, work, state);
         require(config.contains("CONFIG_KALLSYMS=y") && config.contains("CONFIG_KALLSYMS_ALL=y"), QStringLiteral("APatch 需要内核启用 KALLSYMS 和 KALLSYMS_ALL"));
@@ -314,7 +315,7 @@ QString Root::patchImage(const PrepareOptions &o, const PatchTools &tools, const
         const QString kpVersion = command(tools.kptools, {"-v", "-k", apk + "/assets/kpimg"}, work, state).trimmed();
         require(toolVersion == kpVersion, QStringLiteral("APK 的 KernelPatch 版本与 Windows 工具不匹配"));
         require(QFile::rename(work + "/kernel", work + "/kernel.original"), QStringLiteral("无法备份内核"));
-        command(tools.kptools, {"-p", "-i", "kernel.original", "-S", o.superKey, "-k", apk + "/assets/kpimg", "-o", "kernel"}, work, state);
+        command(tools.kptools, {"-p", "-i", "kernel.original", "-k", apk + "/assets/kpimg", "-o", "kernel"}, work, state);
         require(command(tools.kptools, {"-i", "kernel", "-l"}, work, state).contains("patched=true"), QStringLiteral("KernelPatch 未确认修补成功"));
         command(tools.kptools, {"repack", original}, work, state);
         require(QFile::rename(work + "/new-boot.img", patched), QStringLiteral("APatch 没有生成修补镜像"));
@@ -371,19 +372,18 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         state->report(10, QStringLiteral("解析 ROM 并检查版本"));
         const QString imagesDirectory = o.directory + "/original";
         require(QDir().mkpath(imagesDirectory), QStringLiteral("无法创建镜像备份目录"));
-        QStringList images;
-        extractImages(o, imagesDirectory, &images, state);
         QString error;
-        result.partition = selectPartition(o.manager.family, images, o.device.partitions, &error);
+        result.partition = selectPartition(o.manager.family, o.device, &error);
         require(!result.partition.isEmpty(), error);
-        for (const auto &image : images) { BootHeader header; imageHeader(imagesDirectory + '/' + image + ".img", &header); }
+        extractImage(o, result.partition, imagesDirectory, state);
         result.original = imagesDirectory + '/' + result.partition + ".img";
         BootHeader header; imageHeader(result.original, &header);
         require(header.ramdiskSize || o.manager.family == Family::APatch, QStringLiteral("所选镜像不包含 ramdisk"));
         require(result.partition != "init_boot" || (!header.kernelSize && header.version == 4), QStringLiteral("init_boot 镜像布局无效"));
         state->report(46, QStringLiteral("下载并校验 Windows 修补工具"));
         const PatchTools tools = prepareTools(o, work, state);
-        validateKernel(o, tools, imagesDirectory + "/boot.img", work + "/kernel-check", state);
+        if (result.partition == "boot")
+            validateKernel(o, tools, result.original, work + "/kernel-check", state);
         state->report(50, QStringLiteral("从秋白目录下载管理器 APK"));
         const auto metadata = apiGet(o.manager, state);
         result.apk = o.directory + '/' + o.manager.name;
