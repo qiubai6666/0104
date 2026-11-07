@@ -19,6 +19,11 @@
 #include <algorithm>
 
 namespace {
+const QString catalogRoot = QStringLiteral("/A秋白工作室/Root管理器/root管理器");
+bool managerFolder(const QString &name) {
+    const QString type = name.toLower();
+    return type == "alpha" || type == "magisk" || type == "apatch" || type == "kernelsu" || type == "sukisu";
+}
 const QString identifyScript = QStringLiteral(
     "echo __ROOT_KERNEL__; uname -r\n"
     "echo __ROOT_ABI__; getprop ro.product.cpu.abi\n"
@@ -80,9 +85,11 @@ void RootService::refreshCatalog()
     if (m_listing || m_busy) return;
     ++m_catalogGeneration;
     m_catalogItems.clear(); m_catalogHint.clear();
-    requestCatalogPage(1, true);
+    m_catalogFolders.clear(); m_catalogFolderIndex = -1;
+    m_catalogEntryCount = 0; m_catalogDirectoryTotal = -1; m_catalogCanRefresh = true;
+    requestCatalogPage({}, 1, true);
 }
-void RootService::requestCatalogPage(int page, bool forceRefresh)
+void RootService::requestCatalogPage(const QString &folder, int page, bool forceRefresh)
 {
     const quint64 generation = m_catalogGeneration;
     QNetworkRequest request(m_catalogUrl);
@@ -90,12 +97,13 @@ void RootService::requestCatalogPage(int page, bool forceRefresh)
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
-    const QJsonObject body{{"path", QStringLiteral("/A秋白工作室/Root管理器")}, {"password", ""},
+    const QString path = folder.isEmpty() ? catalogRoot : catalogRoot + '/' + folder;
+    const QJsonObject body{{"path", path}, {"password", ""},
         {"page", page}, {"per_page", 100}, {"refresh", forceRefresh}};
     auto *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     m_listing = reply; reply->setReadBufferSize(1024 * 1024 + 1);
     connect(reply, &QNetworkReply::readyRead, this, [reply] { if (reply->bytesAvailable() > 1024 * 1024) reply->abort(); });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, page, forceRefresh] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, folder, path, page, forceRefresh] {
         reply->deleteLater();
         if (generation != m_catalogGeneration) return;
         m_listing = nullptr;
@@ -106,35 +114,76 @@ void RootService::requestCatalogPage(int page, bool forceRefresh)
         if (page == 1 && forceRefresh && object.value("code").toInt() == 403 &&
             object.value("message").toString().contains("Refresh without permission", Qt::CaseInsensitive)) {
             m_catalogHint = QStringLiteral("云端未授权强制刷新，列表可能受服务器缓存影响");
-            requestCatalogPage(1, false); return;
+            m_catalogCanRefresh = false;
+            requestCatalogPage(folder, 1, false); return;
         }
         QString error;
         const auto data = object.value("data").toObject();
+        const int total = data.value("total").toInt(-1);
         if (reply->error() != QNetworkReply::NoError || object.value("code").toInt() != 200)
-            error = QStringLiteral("Root 管理器目录加载失败，点击刷新重试");
+            error = QStringLiteral("目录加载失败，点击刷新重试");
         else if (bytes.size() > 1024 * 1024 || parseError.error != QJsonParseError::NoError || !object.value("data").isObject() ||
-                 data.value("total").toInt(-1) < 0 || (!data.value("content").isArray() &&
-                 !(data.value("content").isNull() && data.value("total").toInt() == 0)))
+                 total < 0 || (!data.value("content").isArray() &&
+                 !(data.value("content").isNull() && total == 0)))
             error = QStringLiteral("云端目录数据无效，点击刷新重试");
-        else if (data.value("total").toInt() > 1000) error = QStringLiteral("管理器目录超过 1000 项，请整理目录后重试");
+        else if (total > 1000 || (page == 1 && m_catalogEntryCount > 1000 - total))
+            error = QStringLiteral("管理器目录合计超过 1000 项，请整理目录后重试");
+        else if (page > 1 && total != m_catalogDirectoryTotal)
+            error = QStringLiteral("云端目录分页期间发生变化，点击刷新重试");
         else {
+            if (page == 1) { m_catalogEntryCount += total; m_catalogDirectoryTotal = total; }
             const auto content = data.value("content").toArray();
-            if (content.size() > 100) { emit catalogReady({}, QStringLiteral("云端目录分页数据无效，点击刷新重试")); return; }
+            if (content.size() > 100 || (total == 0 && !content.isEmpty())) {
+                finishCatalog(QStringLiteral("云端目录分页数据无效，点击刷新重试")); return;
+            }
+            if (content.size() < qMin(100, total - (page - 1) * 100)) {
+                finishCatalog(QStringLiteral("云端目录分页不完整，点击刷新重试")); return;
+            }
             for (const auto &value : content) {
                 const auto item = value.toObject(); const QString name = item.value("name").toString();
-                if (!item.value("is_dir").toBool() && name.endsWith(".apk", Qt::CaseInsensitive) && OpenList::safeComponent(name) &&
-                    std::none_of(m_catalogItems.cbegin(), m_catalogItems.cend(), [&name](const Root::Manager &item) { return item.name == name; }))
-                    m_catalogItems << Root::manager(name);
+                if (!OpenList::safeComponent(name)) continue;
+                if (folder.isEmpty()) {
+                    if (item.value("is_dir").toBool() && managerFolder(name) && !m_catalogFolders.contains(name)) {
+                        m_catalogFolders << name;
+                        if (m_catalogFolders.size() > 16) { finishCatalog(QStringLiteral("管理器类型文件夹过多，请整理目录后重试")); return; }
+                    }
+                } else if (!item.value("is_dir").toBool() && name.endsWith(".apk", Qt::CaseInsensitive)) {
+                    const QString apkPath = path + '/' + name;
+                    if (std::none_of(m_catalogItems.cbegin(), m_catalogItems.cend(), [&apkPath](const Root::Manager &item) { return item.path == apkPath; })) {
+                        auto manager = Root::manager(name, folder);
+                        manager.path = apkPath;
+                        m_catalogItems << manager;
+                    }
+                }
             }
-            if (page * 100 < data.value("total").toInt()) {
-                if (content.isEmpty()) error = QStringLiteral("云端目录分页不完整，点击刷新重试");
-                else { requestCatalogPage(page + 1, false); return; }
-            }
+            if (page * 100 < total) { requestCatalogPage(folder, page + 1, false); return; }
         }
-        if (!error.isEmpty()) { m_catalogItems.clear(); emit catalogReady({}, error); return; }
-        std::stable_sort(m_catalogItems.begin(), m_catalogItems.end(), [](const Root::Manager &a, const Root::Manager &b) { return a.supported() && !b.supported(); });
-        emit catalogReady(m_catalogItems, {});
+        if (!error.isEmpty()) { finishCatalog(error); return; }
+        nextCatalogDirectory();
     });
+}
+void RootService::nextCatalogDirectory()
+{
+    if (++m_catalogFolderIndex < m_catalogFolders.size()) {
+        m_catalogDirectoryTotal = -1;
+        requestCatalogPage(m_catalogFolders[m_catalogFolderIndex], 1, m_catalogCanRefresh);
+        return;
+    }
+    finishCatalog();
+}
+void RootService::finishCatalog(const QString &error)
+{
+    const QString folder = m_catalogFolderIndex >= 0 && m_catalogFolderIndex < m_catalogFolders.size() ?
+        m_catalogFolders[m_catalogFolderIndex] : QStringLiteral("root管理器");
+    m_catalogFolders.clear(); m_catalogFolderIndex = -1;
+    m_catalogEntryCount = 0; m_catalogDirectoryTotal = -1;
+    if (!error.isEmpty()) {
+        m_catalogItems.clear();
+        emit catalogReady({}, QStringLiteral("Root 管理器目录 %1：%2").arg(folder, error));
+        return;
+    }
+    std::stable_sort(m_catalogItems.begin(), m_catalogItems.end(), [](const Root::Manager &a, const Root::Manager &b) { return a.supported() && !b.supported(); });
+    emit catalogReady(m_catalogItems, {});
 }
 bool RootService::begin(bool inspection)
 {

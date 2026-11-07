@@ -20,7 +20,6 @@
 
 namespace {
 const QString api = QStringLiteral("http://62.234.117.45:5244");
-const QString managersPath = QStringLiteral("/A秋白工作室/Root管理器/");
 const QString ksuRelease = QStringLiteral("https://github.com/tiann/KernelSU/releases/download/v3.3.1/");
 QString readText(const QString &file) { QFile f(file); return f.open(QIODevice::ReadOnly) ? QString::fromUtf8(f.readAll()) : QString(); }
 QByteArray digest(const QString &file, QCryptographicHash::Algorithm algorithm = QCryptographicHash::Sha256) {
@@ -118,13 +117,15 @@ QByteArray transfer(const QUrl &url, const QByteArray &post, const QString &file
         }
     }
 }
-QJsonObject apiGet(const QString &name, const std::shared_ptr<Root::TaskState> &state)
+QJsonObject apiGet(const Root::Manager &manager, const std::shared_ptr<Root::TaskState> &state)
 {
-    const QByteArray post = QJsonDocument(QJsonObject{{"path", managersPath + name}, {"password", ""}}).toJson(QJsonDocument::Compact);
+    const QString path = Root::managerPath(manager);
+    require(!path.isEmpty(), QStringLiteral("管理器云端路径无效"));
+    const QByteArray post = QJsonDocument(QJsonObject{{"path", path}, {"password", ""}}).toJson(QJsonDocument::Compact);
     const auto document = QJsonDocument::fromJson(transfer(QUrl(api + "/api/fs/get"), post, {}, state)).object();
     require(document.value("code").toInt() == 200, QStringLiteral("云端 APK 下载信息不可用"));
     const auto data = document.value("data").toObject();
-    require(data.value("name").toString() == name && !data.value("is_dir").toBool(), QStringLiteral("云端文件发生变化"));
+    require(data.value("name").toString() == manager.name && !data.value("is_dir").toBool(), QStringLiteral("云端文件发生变化"));
     return data;
 }
 QString command(const QString &tool, const QStringList &args, const QString &work,
@@ -361,6 +362,7 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
     Prepared result; result.directory = o.directory;
     try {
         require(o.manager.supported(), o.manager.reason);
+        require(!managerPath(o.manager).isEmpty(), QStringLiteral("管理器云端路径无效"));
         require(o.device.abi == "arm64-v8a", QStringLiteral("目前仅适配 arm64-v8a 设备"));
         require(QDir().mkpath(o.directory), QStringLiteral("无法创建备份目录"));
         QTemporaryDir staging(o.directory + "/.work-XXXXXX");
@@ -383,7 +385,7 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         const PatchTools tools = prepareTools(o, work, state);
         validateKernel(o, tools, imagesDirectory + "/boot.img", work + "/kernel-check", state);
         state->report(50, QStringLiteral("从秋白目录下载管理器 APK"));
-        const auto metadata = apiGet(o.manager.name, state);
+        const auto metadata = apiGet(o.manager, state);
         result.apk = o.directory + '/' + o.manager.name;
         transfer(QUrl(metadata.value("raw_url").toString()), {}, result.apk, state);
         const QString hash = OpenListService::sha256(metadata);
@@ -394,10 +396,15 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         else if (o.manager.family == Family::APatch)
             unzip(result.apk, apk, {"assets/kpimg"}, state);
         else {
+            const QString officialAsset = o.manager.family == Family::KernelSU ?
+                QStringLiteral("KernelSU_v3.3.1_32680-release.apk") : QStringLiteral("SukiSU_v4.3.0-r2_41150-release.apk");
+            const QString tag = o.manager.family == Family::KernelSU ? QStringLiteral("v3.3.1") : QStringLiteral("v4.3.0-r2");
+            require((o.manager.releaseAsset.isEmpty() || o.manager.releaseAsset == officialAsset) && o.manager.tag == tag,
+                QStringLiteral("管理器与已适配的官方修补版本不一致"));
             const QString release = o.manager.family == Family::SukiSU ?
-                "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/" + o.manager.tag + '/' : ksuRelease;
+                "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/" + tag + '/' : ksuRelease;
             const QString official = work + "/official.apk";
-            transfer(QUrl(release + o.manager.name), {}, official, state);
+            transfer(QUrl(release + officialAsset), {}, official, state);
             require(digest(result.apk) == digest(official), QStringLiteral("云端 APK 与对应官方发布版本不同，未混用模块"));
             require(QDir().mkpath(apk), QStringLiteral("无法创建模块目录"));
             // Both LKM and init come from the same release as the selected APK.
@@ -411,7 +418,7 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         result.originalHash = digest(result.original); result.patchedHash = digest(result.patched); result.apkHash = digest(result.apk);
         const QJsonObject manifest{{"serial", o.device.serial}, {"kernel", o.device.kernel}, {"kmi", o.device.kmi},
             {"fingerprint", o.device.fingerprint}, {"partition", result.partition}, {"slot", o.device.slot},
-            {"manager", o.manager.name}, {"originalSha256", QString::fromLatin1(result.originalHash)},
+            {"manager", o.manager.name}, {"managerPath", managerPath(o.manager)}, {"originalSha256", QString::fromLatin1(result.originalHash)},
             {"patchedSha256", QString::fromLatin1(result.patchedHash)}, {"apkSha256", QString::fromLatin1(result.apkHash)}};
         save(o.directory + "/manifest.json", QJsonDocument(manifest).toJson());
         state->report(66, QStringLiteral("原镜像和修补镜像已保存，准备检查 Fastboot"));

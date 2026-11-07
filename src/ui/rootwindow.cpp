@@ -20,6 +20,11 @@
 #include <QStandardItemModel>
 #include <QVBoxLayout>
 
+namespace {
+QString catalogKey(const Root::Manager &manager) { return manager.path.isEmpty() ? manager.name : manager.path; }
+const QString catalogLabel = QStringLiteral("root管理器 / 按文件夹识别类型");
+}
+
 RootWindow::RootWindow(QWidget *parent) : QWidget(parent), m_service(new RootService(this))
 {
     setObjectName("rootPage");
@@ -97,7 +102,7 @@ void RootWindow::setupUI()
     m_managers->view()->installEventFilter(this);
     m_managers->setAccessibleName(QStringLiteral("选择 Root 管理器")); managerRow->addWidget(m_managers, 1);
     m_keyButton = new QPushButton(m_main); m_keyButton->setText(QStringLiteral("密钥")); m_keyButton->setFixedSize(39, 33); m_keyButton->setToolTip("APatch SuperKey"); managerRow->addWidget(m_keyButton); managerGroup->addLayout(managerRow);
-    m_filename = small(m_main, QStringLiteral("A秋白工作室 / Root管理器"), 10); m_filename->setObjectName("rootMuted"); m_filename->setFixedHeight(15); managerGroup->addWidget(m_filename); layout->addLayout(managerGroup);
+    m_filename = small(m_main, catalogLabel, 10); m_filename->setObjectName("rootMuted"); m_filename->setFixedHeight(15); managerGroup->addWidget(m_filename); layout->addLayout(managerGroup);
     m_filename->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
 
     auto *flow = new QWidget(m_main); flow->setObjectName("rootFlow");
@@ -201,9 +206,10 @@ void RootWindow::updateActions()
     m_start->setText(busy ? QStringLiteral("正在自动处理…") : QStringLiteral("开始自动 Root"));
     m_cancel->setVisible(busy); m_cancel->setEnabled(!m_service->critical());
     if (valid) {
-        const QString name = m_catalog[row].name;
-        m_filename->setText(m_filename->fontMetrics().elidedText(name, Qt::ElideMiddle, 260)); m_filename->setToolTip(name);
-    } else { m_filename->setText(QStringLiteral("A秋白工作室 / Root管理器")); m_filename->setToolTip({}); }
+        const auto &manager = m_catalog[row];
+        const QString label = manager.path.isEmpty() ? manager.name : manager.path.section('/', -2);
+        m_filename->setText(m_filename->fontMetrics().elidedText(label, Qt::ElideMiddle, 260)); m_filename->setToolTip(catalogKey(manager));
+    } else { m_filename->setText(catalogLabel); m_filename->setToolTip({}); }
 }
 bool RootWindow::dismissOverlay()
 {
@@ -229,7 +235,8 @@ void RootWindow::applyCatalog(const QList<Root::Manager> &items)
     bool same = items.size() == m_catalog.size();
     for (int i = 0; same && i < items.size(); ++i) {
         const auto &a = items[i]; const auto &b = m_catalog[i];
-        same = a.name == b.name && a.title == b.title && a.tag == b.tag && a.reason == b.reason && a.family == b.family;
+        same = a.name == b.name && a.path == b.path && a.title == b.title && a.tag == b.tag &&
+            a.releaseAsset == b.releaseAsset && a.reason == b.reason && a.family == b.family;
     }
     if (same) return;
     const QString selected = m_managers->currentData().toString();
@@ -237,9 +244,10 @@ void RootWindow::applyCatalog(const QList<Root::Manager> &items)
     m_catalog = items;
     m_managers->clear();
     for (const auto &item : items) {
-        m_managers->addItem(item.supported() ? item.title : item.title + QStringLiteral("（未适配）"), item.name);
+        m_managers->addItem(item.supported() ? item.title : item.title + QStringLiteral("（未适配）"), catalogKey(item));
         const int row = m_managers->count() - 1;
-        m_managers->setItemData(row, item.reason.isEmpty() ? item.name : item.reason, Qt::ToolTipRole);
+        const QString tip = catalogKey(item) + (item.reason.isEmpty() ? QString() : '\n' + item.reason);
+        m_managers->setItemData(row, tip, Qt::ToolTipRole);
         if (!item.supported()) qobject_cast<QStandardItemModel *>(m_managers->model())->item(row)->setEnabled(false);
     }
     const int restore = m_managers->findData(selected);

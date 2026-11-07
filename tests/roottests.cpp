@@ -42,15 +42,17 @@ Root::Device mockDevice() {
     d.fingerprint = "mock/device/mock:14/TEST/1:user/release-keys"; d.partitions = {"boot_a", "init_boot_a"}; return d;
 }
 QString ResourceDirectory() { return qEnvironmentVariable("ORANGE_ROOT_FIXTURE"); }
+const QString catalogRoot = QStringLiteral("/A秋白工作室/Root管理器/root管理器");
 QJsonObject catalogResponse(const QJsonArray &items, int total = -1) {
     return {{"code", 200}, {"data", QJsonObject{{"total", total < 0 ? items.size() : total}, {"content", items}}}};
 }
-QJsonObject catalogItem(const QString &name) { return {{"name", name}, {"is_dir", false}}; }
+QJsonObject catalogItem(const QString &name, bool directory = false) { return {{"name", name}, {"is_dir", directory}}; }
 struct CatalogServer {
     QTcpServer server;
     QList<QJsonObject> replies, requests;
     bool holdReply = false;
     std::function<void()> pendingReply;
+    std::function<QJsonObject(const QJsonObject &)> responseFor;
     CatalogServer() {
         QObject::connect(&server, &QTcpServer::newConnection, &server, [this] {
             while (auto *socket = server.nextPendingConnection()) {
@@ -65,7 +67,8 @@ struct CatalogServer {
                     if (!length.hasMatch() || bytes->size() < boundary + 4 + length.captured(1).toInt()) return;
                     socket->setProperty("replied", true);
                     requests << QJsonDocument::fromJson(bytes->mid(boundary + 4, length.captured(1).toInt())).object();
-                    const auto response = replies.value(requests.size() - 1, QJsonObject{{"code", 500}, {"message", "unexpected request"}});
+                    const auto response = responseFor ? responseFor(requests.last()) :
+                        replies.value(requests.size() - 1, QJsonObject{{"code", 500}, {"message", "unexpected request"}});
                     const QByteArray body = QJsonDocument(response).toJson(QJsonDocument::Compact);
                     const auto send = [socket = QPointer<QTcpSocket>(socket), body] {
                         if (!socket) return;
@@ -95,8 +98,13 @@ private slots:
     void init();
     void cleanup();
     void managerSupport();
+    void managerFolders();
+    void catalogFolders();
     void catalogRefreshFallback();
+    void catalogChildRefreshFallback();
     void catalogPagination();
+    void catalogChildFailures_data();
+    void catalogChildFailures();
     void catalogResponses_data();
     void catalogResponses();
     void catalogUiRefresh();
@@ -188,33 +196,55 @@ void RootTests::managerSupport()
     for (const auto &name : {"KernelSU-Next_v3.4.2_34200-release.apk", "KernelSU_Next_v3.4.2_34200-release.apk", "C:alpha.apk", "x\\alpha.apk", "alpha.apk\n"})
         QVERIFY2(!Root::manager(name).supported(), name);
 }
-void RootTests::catalogRefreshFallback()
+void RootTests::managerFolders()
 {
-    CatalogServer server; QVERIFY(server.listen());
-    server.replies = {QJsonObject{{"code", 403}, {"message", "Refresh without permission"}},
-        catalogResponse({catalogItem("alpha.apk")})};
-    RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
-    int finished = 0; QList<Root::Manager> items; QString error;
-    connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &result, const QString &failure) {
-        ++finished; items = result; error = failure;
-    });
-    service.refreshCatalog(); service.refreshCatalog();
-    QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
-    QCOMPARE(server.requests.size(), 2);
-    QVERIFY(error.isEmpty()); QCOMPARE(items.size(), 1); QCOMPARE(items.first().name, QString("alpha.apk"));
-    QVERIFY(!service.catalogHint().isEmpty());
-    QVERIFY(server.requests[0].value("refresh").toBool());
-    QVERIFY(!server.requests[1].value("refresh").toBool());
-    QCOMPARE(server.requests[0].value("path").toString(), QStringLiteral("/A秋白工作室/Root管理器"));
-    QCOMPARE(server.requests[0].value("page").toInt(), 1);
-    QCOMPARE(server.requests[0].value("per_page").toInt(), 100);
+    for (const auto &folder : {"Alpha", "mAgIsK", "Apatch", "KernelSu", "Sukisu"}) {
+        const auto manager = Root::manager("manager.apk", folder);
+        QVERIFY2(manager.supported(), qPrintable(manager.reason));
+        QCOMPARE(manager.name, QString("manager.apk")); QVERIFY(manager.version.isEmpty());
+        const auto expected = QString(folder).compare("Apatch", Qt::CaseInsensitive) == 0 ? Root::Family::APatch :
+            QString(folder).compare("KernelSu", Qt::CaseInsensitive) == 0 ? Root::Family::KernelSU :
+            QString(folder).compare("Sukisu", Qt::CaseInsensitive) == 0 ? Root::Family::SukiSU : Root::Family::Magisk;
+        QCOMPARE(manager.family, expected);
+    }
+    QVERIFY(Root::manager("alpha_30700.apk", "Alpha").supported());
+    const auto ksu = Root::manager("manager.apk", "KernelSu");
+    QCOMPARE(ksu.tag, QString("v3.3.1")); QCOMPARE(ksu.releaseAsset, QString("KernelSU_v3.3.1_32680-release.apk"));
+    const auto suki = Root::manager("renamed.apk", "Sukisu");
+    QCOMPARE(suki.tag, QString("v4.3.0-r2")); QCOMPARE(suki.releaseAsset, QString("SukiSU_v4.3.0-r2_41150-release.apk"));
+    QVERIFY(!Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSu").supported());
+    for (const auto &folder : {"Next", "../Alpha", "Alpha/child", "Alpha\\child", "Alpha%2fchild"})
+        QVERIFY2(!Root::manager("manager.apk", folder).supported(), folder);
+    for (const auto &filename : {"../manager.apk", "C:manager.apk", "manager.apk\n", "not-an-apk.txt"})
+        QVERIFY2(!Root::manager(filename, "Alpha").supported(), filename);
+    QVERIFY(!Root::manager("APatch_v0.11.2_11282-release.apk", "Alpha").supported());
+    QVERIFY(!Root::manager("KernelSU_Next_v3.4.2_33447-release.apk", "KernelSu").supported());
+    QVERIFY(!Root::manager("vivoiqooksu.apk", "KernelSu").supported());
+
+    auto manager = Root::manager("manager.apk", "Alpha");
+    manager.path = catalogRoot + "/Alpha/manager.apk";
+    QCOMPARE(Root::managerPath(manager), manager.path);
+    for (const auto &path : {catalogRoot + "/Alpha/../manager.apk", catalogRoot + "/Alpha/other.apk",
+             catalogRoot + "/Apatch/manager.apk", catalogRoot + "/Alpha%2fextra/manager.apk",
+             QStringLiteral("/A秋白工作室/Root管理器/Alpha/manager.apk"), catalogRoot + "/Alpha/manager.apk/"}) {
+        manager.path = path; QVERIFY2(Root::managerPath(manager).isEmpty(), qPrintable(path));
+    }
+    manager = Root::manager("alpha.apk");
+    QCOMPARE(Root::managerPath(manager), QStringLiteral("/A秋白工作室/Root管理器/alpha.apk"));
+    manager.name = "../alpha.apk"; QVERIFY(Root::managerPath(manager).isEmpty());
 }
-void RootTests::catalogPagination()
+void RootTests::catalogFolders()
 {
     CatalogServer server; QVERIFY(server.listen());
-    QJsonArray first;
-    for (int i = 0; i < 100; ++i) first.append(catalogItem(QString("Magisk_v28.1_%1-release.apk").arg(28000 + i)));
-    server.replies = {catalogResponse(first, 101), catalogResponse({first.first(), catalogItem("alpha.apk")}, 101)};
+    server.replies = {
+        catalogResponse({catalogItem("Alpha", true), catalogItem("Apatch", true), catalogItem("KernelSu", true),
+            catalogItem("Sukisu", true), catalogItem("Magisk", true), catalogItem("unknown", true),
+            catalogItem("../Alpha", true), catalogItem("Alpha/child", true), catalogItem("Alpha", true), catalogItem("alpha.apk")}),
+        catalogResponse({catalogItem("manager.apk"), catalogItem("nested", true), catalogItem("readme.txt"),
+            catalogItem("../evil.apk"), catalogItem("bad\\evil.apk")}),
+        catalogResponse({catalogItem("manager.apk")}),
+        catalogResponse({catalogItem("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk")}),
+        catalogResponse({catalogItem("SukiSU_v4.3.0-r2_41150-release.apk")}), catalogResponse({})};
     RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
     int finished = 0; QList<Root::Manager> items; QString error;
     connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &result, const QString &failure) {
@@ -222,21 +252,97 @@ void RootTests::catalogPagination()
     });
     service.refreshCatalog();
     QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
-    QVERIFY2(error.isEmpty(), qPrintable(error)); QCOMPARE(items.size(), 101); QCOMPARE(server.requests.size(), 2);
-    QCOMPARE(server.requests[1].value("page").toInt(), 2);
+    QVERIFY2(error.isEmpty(), qPrintable(error)); QCOMPARE(items.size(), 4); QCOMPARE(server.requests.size(), 6);
+    QStringList paths; for (const auto &item : items) paths << item.path;
+    QVERIFY(paths.contains(catalogRoot + "/Alpha/manager.apk"));
+    QVERIFY(paths.contains(catalogRoot + "/Apatch/manager.apk"));
+    QCOMPARE(items.first().family, Root::Family::Magisk);
+    QCOMPARE(items.last().family, Root::Family::KernelSU); QVERIFY(!items.last().supported());
+    QStringList folders{"Alpha", "Apatch", "KernelSu", "Sukisu", "Magisk"};
+    for (int i = 0; i < folders.size(); ++i)
+        QCOMPARE(server.requests[i + 1].value("path").toString(), catalogRoot + '/' + folders[i]);
+}
+void RootTests::catalogRefreshFallback()
+{
+    CatalogServer server; QVERIFY(server.listen());
+    server.replies = {QJsonObject{{"code", 403}, {"message", "Refresh without permission"}},
+        catalogResponse({catalogItem("Alpha", true)}), catalogResponse({catalogItem("alpha_30700.apk")})};
+    RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
+    int finished = 0; QList<Root::Manager> items; QString error;
+    connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &result, const QString &failure) {
+        ++finished; items = result; error = failure;
+    });
+    service.refreshCatalog(); service.refreshCatalog();
+    QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
+    QCOMPARE(server.requests.size(), 3);
+    QVERIFY(error.isEmpty()); QCOMPARE(items.size(), 1); QCOMPARE(items.first().name, QString("alpha_30700.apk"));
+    QCOMPARE(items.first().path, catalogRoot + "/Alpha/alpha_30700.apk"); QVERIFY(items.first().supported());
+    QVERIFY(!service.catalogHint().isEmpty());
+    QVERIFY(server.requests[0].value("refresh").toBool());
     QVERIFY(!server.requests[1].value("refresh").toBool());
-    QStringList names; for (const auto &item : items) names << item.name;
-    QCOMPARE(names.removeDuplicates(), 0);
+    QVERIFY(!server.requests[2].value("refresh").toBool());
+    QCOMPARE(server.requests[0].value("path").toString(), catalogRoot);
+    QCOMPARE(server.requests[2].value("path").toString(), catalogRoot + "/Alpha");
+    QCOMPARE(server.requests[0].value("page").toInt(), 1);
+    QCOMPARE(server.requests[0].value("per_page").toInt(), 100);
+}
+void RootTests::catalogChildRefreshFallback()
+{
+    CatalogServer server; QVERIFY(server.listen());
+    server.replies = {catalogResponse({catalogItem("Alpha", true), catalogItem("Apatch", true)}),
+        QJsonObject{{"code", 403}, {"message", "Refresh without permission"}},
+        catalogResponse({catalogItem("manager.apk")}), catalogResponse({catalogItem("manager.apk")})};
+    RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
+    int finished = 0; QList<Root::Manager> items; QString error;
+    connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &result, const QString &failure) {
+        ++finished; items = result; error = failure;
+    });
+    service.refreshCatalog(); QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
+    QVERIFY2(error.isEmpty(), qPrintable(error)); QCOMPARE(items.size(), 2); QCOMPARE(server.requests.size(), 4);
+    QVERIFY(!service.catalogHint().isEmpty());
+    QVERIFY(server.requests[1].value("refresh").toBool());
+    QVERIFY(!server.requests[2].value("refresh").toBool()); QVERIFY(!server.requests[3].value("refresh").toBool());
+    QCOMPARE(server.requests[1].value("path").toString(), catalogRoot + "/Alpha");
+    QCOMPARE(server.requests[2].value("path").toString(), catalogRoot + "/Alpha");
+    QCOMPARE(server.requests[3].value("path").toString(), catalogRoot + "/Apatch");
+}
+void RootTests::catalogPagination()
+{
+    CatalogServer server; QVERIFY(server.listen());
+    QJsonArray rootPage{catalogItem("Magisk", true)};
+    for (int i = 1; i < 100; ++i) rootPage.append(catalogItem(QString("ignore-%1.txt").arg(i)));
+    QJsonArray first;
+    for (int i = 0; i < 100; ++i) first.append(catalogItem(QString("Magisk_v28.1_%1-release.apk").arg(28000 + i)));
+    server.replies = {catalogResponse(rootPage, 101), catalogResponse({catalogItem("ignore-last.txt")}, 101),
+        catalogResponse(first, 101), catalogResponse({first.first(), catalogItem("manager.apk")}, 101)};
+    RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
+    int finished = 0; QList<Root::Manager> items; QString error;
+    connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &result, const QString &failure) {
+        ++finished; items = result; error = failure;
+    });
+    service.refreshCatalog();
+    QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
+    QVERIFY2(error.isEmpty(), qPrintable(error)); QCOMPARE(items.size(), 101); QCOMPARE(server.requests.size(), 4);
+    QCOMPARE(server.requests[1].value("page").toInt(), 2);
+    QCOMPARE(server.requests[1].value("path").toString(), catalogRoot);
+    QVERIFY(!server.requests[1].value("refresh").toBool());
+    QCOMPARE(server.requests[2].value("path").toString(), catalogRoot + "/Magisk");
+    QCOMPARE(server.requests[2].value("page").toInt(), 1); QVERIFY(server.requests[2].value("refresh").toBool());
+    QCOMPARE(server.requests[3].value("page").toInt(), 2); QVERIFY(!server.requests[3].value("refresh").toBool());
+    QStringList paths; for (const auto &item : items) paths << item.path;
+    QCOMPARE(paths.removeDuplicates(), 0);
 }
 void RootTests::catalogResponses_data()
 {
     QTest::addColumn<QJsonObject>("response"); QTest::addColumn<bool>("success");
     QTest::newRow("empty") << catalogResponse({}) << true;
     QTest::newRow("empty-null") << QJsonObject{{"code", 200}, {"data", QJsonObject{{"total", 0}, {"content", QJsonValue(QJsonValue::Null)}}}} << true;
+    QTest::newRow("ignored-only") << catalogResponse({catalogItem("unknown", true), catalogItem("alpha.apk")}) << true;
     QTest::newRow("server-error") << QJsonObject{{"code", 500}, {"message", "unavailable"}} << false;
     QTest::newRow("invalid-data") << QJsonObject{{"code", 200}, {"data", "invalid"}} << false;
     QTest::newRow("too-many") << catalogResponse({}, 1001) << false;
     QTest::newRow("incomplete-page") << catalogResponse({}, 101) << false;
+    QTest::newRow("zero-with-content") << catalogResponse({catalogItem("Alpha", true)}, 0) << false;
 }
 void RootTests::catalogResponses()
 {
@@ -251,29 +357,70 @@ void RootTests::catalogResponses()
     QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
     QCOMPARE(error.isEmpty(), success); QCOMPARE(server.requests.size(), 1);
 }
+void RootTests::catalogChildFailures_data()
+{
+    QTest::addColumn<QJsonObject>("response"); QTest::addColumn<QJsonObject>("next");
+    QTest::newRow("server-error") << QJsonObject{{"code", 500}} << QJsonObject{};
+    QTest::newRow("incomplete-page") << catalogResponse({}, 1) << QJsonObject{};
+    QTest::newRow("aggregate-limit") << catalogResponse({}, 999) << QJsonObject{};
+    QJsonArray tooMany, full;
+    for (int i = 0; i < 101; ++i) tooMany.append(catalogItem(QString("manager-%1.apk").arg(i)));
+    for (int i = 0; i < 100; ++i) full.append(catalogItem(QString("manager-%1.apk").arg(i)));
+    QTest::newRow("oversized-page") << catalogResponse(tooMany, 101) << QJsonObject{};
+    QTest::newRow("changed-total") << catalogResponse(full, 101) << catalogResponse({catalogItem("last.apk")}, 102);
+}
+void RootTests::catalogChildFailures()
+{
+    QFETCH(QJsonObject, response); QFETCH(QJsonObject, next);
+    CatalogServer server; QVERIFY(server.listen());
+    server.replies = {catalogResponse({catalogItem("Alpha", true), catalogItem("Apatch", true)}),
+        catalogResponse({catalogItem("alpha_30700.apk")}), response};
+    if (!next.isEmpty()) server.replies << next;
+    RootService service; service.m_network.setProxy(QNetworkProxy::NoProxy); service.m_catalogUrl = server.url();
+    int finished = 0; QString error;
+    connect(&service, &RootService::catalogReady, this, [&](const QList<Root::Manager> &items, const QString &failure) {
+        ++finished; QVERIFY(items.isEmpty()); error = failure;
+    });
+    service.refreshCatalog(); QTRY_COMPARE_WITH_TIMEOUT(finished, 1, 5000);
+    QVERIFY(!error.isEmpty()); QVERIFY(error.contains("Apatch"));
+    QCOMPARE(server.requests.size(), next.isEmpty() ? 3 : 4);
+}
 void RootTests::catalogUiRefresh()
 {
     CatalogServer server; QVERIFY(server.listen());
-    const auto original = catalogResponse({catalogItem("alpha.apk"), catalogItem("APatch_11282.apk")});
-    server.replies = {original, QJsonObject{{"code", 500}},
-        catalogResponse({catalogItem("Magisk_v28.1_28100-release.apk"), catalogItem("APatch_11282.apk"), catalogItem("alpha.apk")}),
-        catalogResponse({catalogItem("alpha.apk")}), original, catalogResponse({}), catalogResponse({})};
+    const QString selectedPath = catalogRoot + "/Apatch/manager.apk";
+    int round = 0;
+    server.responseFor = [&](const QJsonObject &request) -> QJsonObject {
+        const QString path = request.value("path").toString();
+        if (path == catalogRoot) {
+            ++round;
+            if (round == 2) return {{"code", 500}};
+            if (round == 3) return catalogResponse({catalogItem("Magisk", true), catalogItem("Apatch", true), catalogItem("Alpha", true)});
+            if (round == 4) return catalogResponse({catalogItem("Alpha", true)});
+            if (round == 1 || round == 5) return catalogResponse({catalogItem("Alpha", true), catalogItem("Apatch", true)});
+            if (round == 6 || round == 7) return catalogResponse({});
+        } else if (path == catalogRoot + "/Alpha") return catalogResponse({catalogItem("manager.apk")});
+        else if (path == catalogRoot + "/Apatch") return catalogResponse({catalogItem("manager.apk")});
+        else if (path == catalogRoot + "/Magisk") return catalogResponse({catalogItem("Magisk_v28.1_28100-release.apk")});
+        return {{"code", 500}, {"message", "unexpected request"}};
+    };
     RootWindow window; window.m_service->m_network.setProxy(QNetworkProxy::NoProxy); window.m_service->m_catalogUrl = server.url();
     window.resize(296, 406); window.show();
     QTRY_COMPARE_WITH_TIMEOUT(window.m_managers->count(), 2, 5000);
     QCOMPARE(window.m_catalogTimer.interval(), 15000); QVERIFY(window.m_catalogTimer.isActive());
-    window.m_managers->setCurrentIndex(window.m_managers->findData("APatch_11282.apk"));
+    window.m_managers->setCurrentIndex(window.m_managers->findData(selectedPath));
+    QCOMPARE(window.m_managers->currentData().toString(), selectedPath);
     window.m_status->setText("root status unchanged"); window.m_logs->setPlainText("root log unchanged");
     const QString status = window.m_status->text(), logs = window.m_logs->toPlainText();
     QVERIFY(QMetaObject::invokeMethod(&window.m_catalogTimer, "timeout", Qt::DirectConnection));
     QVERIFY(window.m_catalogSilent); QVERIFY(window.m_managers->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(!window.m_catalogLoading, 5000);
-    QCOMPARE(window.m_managers->count(), 2); QCOMPARE(window.m_managers->currentData().toString(), QString("APatch_11282.apk"));
+    QCOMPARE(window.m_managers->count(), 2); QCOMPARE(window.m_managers->currentData().toString(), selectedPath);
     QCOMPARE(window.m_status->text(), status); QCOMPARE(window.m_logs->toPlainText(), logs);
     QVERIFY(!window.m_refresh->toolTip().isEmpty());
     window.refreshCatalog(true);
     QTRY_COMPARE_WITH_TIMEOUT(window.m_managers->count(), 3, 5000);
-    QCOMPARE(window.m_managers->currentData().toString(), QString("APatch_11282.apk"));
+    QCOMPARE(window.m_managers->currentData().toString(), selectedPath);
     window.refreshCatalog(true); window.m_service->m_busy = true; window.m_service->stateChanged();
     QVERIFY(!window.m_catalogTimer.isActive());
     QTRY_VERIFY_WITH_TIMEOUT(!window.m_catalogLoading, 5000);

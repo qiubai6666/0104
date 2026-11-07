@@ -8,7 +8,7 @@
 namespace Root {
 enum class Family { Unsupported, Magisk, KernelSU, SukiSU, APatch };
 struct Manager {
-    QString name, title, tag, reason, version, versionCode, channel;
+    QString name, title, tag, reason, version, versionCode, channel, path, releaseAsset;
     Family family = Family::Unsupported;
     bool supported() const { return family != Family::Unsupported && reason.isEmpty(); }
 };
@@ -19,7 +19,8 @@ struct Device {
 struct BootHeader {
     quint32 version = 0, kernelSize = 0, ramdiskSize = 0, osVersion = 0;
 };
-Manager manager(const QString &filename);
+Manager manager(const QString &filename, const QString &folder = QString());
+QString managerPath(const Manager &manager);
 QString kmi(const QString &kernel);
 bool kernelMatches(const QByteArray &image, const QString &deviceKernel, QString *error);
 bool bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error);

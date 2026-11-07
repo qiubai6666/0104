@@ -1,4 +1,5 @@
 #include "rootplan.h"
+#include "openlistservice.h"
 #include <QRegularExpression>
 #include <QtEndian>
 
@@ -7,20 +8,66 @@ bool fail(QString *error, const QString &message) { if (error) *error = message;
 quint32 word(const QByteArray &bytes, int offset) {
     return qFromLittleEndian<quint32>(reinterpret_cast<const uchar *>(bytes.constData() + offset));
 }
+Root::Family folderFamily(const QString &folder, QString *title = nullptr) {
+    const QString name = folder.toLower();
+    Root::Family family = Root::Family::Unsupported;
+    QString label;
+    if (name == "magisk" || name == "alpha") { family = Root::Family::Magisk; label = name == "alpha" ? "alpha" : "Magisk"; }
+    else if (name == "apatch") { family = Root::Family::APatch; label = "APatch"; }
+    else if (name == "kernelsu") { family = Root::Family::KernelSU; label = "KernelSU"; }
+    else if (name == "sukisu") { family = Root::Family::SukiSU; label = "SukiSU"; }
+    if (title) *title = label;
+    return family;
 }
-Root::Manager Root::manager(const QString &filename)
+QString releaseAsset(Root::Family family) {
+    return family == Root::Family::KernelSU ? QStringLiteral("KernelSU_v3.3.1_32680-release.apk") :
+        family == Root::Family::SukiSU ? QStringLiteral("SukiSU_v4.3.0-r2_41150-release.apk") : QString();
+}
+}
+Root::Manager Root::manager(const QString &filename, const QString &folder)
 {
     Manager result;
     result.name = filename;
     result.title = filename;
-    if (!filename.endsWith(".apk", Qt::CaseInsensitive) ||
-        QRegularExpression("[\\x00-\\x1f\\x7f/:\\\\]").match(filename).hasMatch()) {
+    if (!filename.endsWith(".apk", Qt::CaseInsensitive) || !OpenList::safeComponent(filename) || filename.contains(QChar(0x7f))) {
         result.reason = QStringLiteral("不是有效的 APK 文件名");
         return result;
     }
     if (filename.startsWith("KernelSU_Next", Qt::CaseInsensitive) ||
         filename.startsWith("KernelSU-Next", Qt::CaseInsensitive) || filename.startsWith("vivoiqoo", Qt::CaseInsensitive)) {
         result.reason = QStringLiteral("此分支尚未适配 Windows 修补引擎");
+        return result;
+    }
+    if (!folder.isEmpty()) {
+        QString title;
+        const Family family = folderFamily(folder, &title);
+        if (family == Family::Unsupported) {
+            result.reason = QStringLiteral("此管理器文件夹尚未适配"); return result;
+        }
+        const Manager parsed = manager(filename);
+        if (parsed.family != Family::Unsupported && parsed.family != family) {
+            result.family = family;
+            result.reason = QStringLiteral("APK 文件名类型与所在文件夹不同，请放入对应文件夹");
+            return result;
+        }
+        result = parsed;
+        result.family = family;
+        result.reason.clear();
+        result.title = title + QStringLiteral(" · ") + filename;
+        if (!result.version.isEmpty())
+            result.title = title + ' ' + result.version + QStringLiteral(" · ") + result.versionCode + QStringLiteral(" · ") + result.channel;
+        if (family == Family::KernelSU || family == Family::SukiSU) {
+            result.releaseAsset = releaseAsset(family);
+            const Manager supported = manager(result.releaseAsset);
+            if (!result.version.isEmpty() && (result.version != supported.version ||
+                result.versionCode != supported.versionCode || result.channel != supported.channel))
+                result.reason = supported.family == Family::KernelSU ?
+                    QStringLiteral("此 KernelSU 版本尚未适配 Windows 修补引擎，目前支持 3.3.1 / 32680 release") :
+                    QStringLiteral("此 SukiSU 版本尚未适配 Windows 修补引擎，目前支持 4.3.0-r2 / 41150 release");
+            // Renaming an APK does not change the compatible release. The
+            // worker verifies its bytes against this fixed official asset.
+            result.tag = supported.tag;
+        }
         return result;
     }
     static const QRegularExpression named(
@@ -38,6 +85,7 @@ Root::Manager Root::manager(const QString &filename)
         result.versionCode = match.captured(3);
         result.channel = match.captured(4).toLower();
         result.tag = 'v' + result.version;
+        result.releaseAsset = releaseAsset(result.family);
         result.title = title + ' ' + result.version + " · " + result.versionCode + " · " + result.channel;
         if (result.family == Family::KernelSU && filename != "KernelSU_v3.3.1_32680-release.apk")
             result.reason = QStringLiteral("此 KernelSU 版本尚未适配 Windows 修补引擎，目前支持 3.3.1 / 32680 release");
@@ -53,6 +101,19 @@ Root::Manager Root::manager(const QString &filename)
         if (legacy.hasMatch()) result.versionCode = legacy.captured(1);
     } else result.reason = QStringLiteral("尚无与此 APK 对应且已适配的修补工具，请选择受支持版本");
     return result;
+}
+QString Root::managerPath(const Manager &manager)
+{
+    if (!OpenList::safeComponent(manager.name) || manager.name.contains(QChar(0x7f)) || !manager.name.endsWith(".apk", Qt::CaseInsensitive)) return {};
+    const QString legacyRoot = QStringLiteral("/A秋白工作室/Root管理器/");
+    const QString path = manager.path.isEmpty() ? legacyRoot + manager.name : manager.path;
+    if (path == legacyRoot + manager.name) return path;
+    const QString folderRoot = legacyRoot + QStringLiteral("root管理器/");
+    if (!path.startsWith(folderRoot)) return {};
+    const auto parts = path.mid(folderRoot.size()).split('/');
+    if (parts.size() != 2 || !OpenList::safeComponent(parts[0]) || parts[1] != manager.name ||
+        folderFamily(parts[0]) == Family::Unsupported || folderFamily(parts[0]) != manager.family) return {};
+    return path;
 }
 QString Root::kmi(const QString &kernel)
 {

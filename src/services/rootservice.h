@@ -31,7 +31,9 @@ signals:
 private:
     friend class RootTests;
     using Done = std::function<void(bool, const QString &)>;
-    void requestCatalogPage(int page, bool forceRefresh);
+    void requestCatalogPage(const QString &folder, int page, bool forceRefresh);
+    void nextCatalogDirectory();
+    void finishCatalog(const QString &error = QString());
     bool begin(bool inspection);
     void identify(std::function<void()> next);
     void prepare();
@@ -50,6 +52,9 @@ private:
     QUrl m_catalogUrl = QUrl("http://62.234.117.45:5244/api/fs/list");
     QList<Root::Manager> m_catalogItems;
     QString m_catalogHint;
+    QStringList m_catalogFolders;
+    int m_catalogFolderIndex = -1, m_catalogEntryCount = 0, m_catalogDirectoryTotal = -1;
+    bool m_catalogCanRefresh = true;
     QFutureWatcher<Root::Prepared> m_watcher;
     std::shared_ptr<Root::TaskState> m_task;
     QTimer m_progressTimer;
