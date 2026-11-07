@@ -33,6 +33,14 @@ QString field(const QString &text, const QString &name) {
 bool validUrl(const QUrl &url) {
     return url.isValid() && (url.scheme() == "http" || url.scheme() == "https") && !url.host().isEmpty() && url.userInfo().isEmpty();
 }
+bool unsupportedVariable(const QString &text) {
+    static const QRegularExpression rejection(
+        "FAILED\\s*\\(remote:[^\\r\\n]*(?:unknown variable|variable not found|variable not supported|unsupported variable|not supported|not implemented)",
+        QRegularExpression::CaseInsensitiveOption);
+    return !text.startsWith(QStringLiteral("设备命令超时：")) &&
+        FastbootDiagnostics::classify(text) == FastbootDiagnostics::FailureKind::CommandFailure &&
+        rejection.match(text).hasMatch();
+}
 }
 RootService::RootService(QObject *parent) : QObject(parent)
 {
@@ -160,10 +168,10 @@ void RootService::identify(std::function<void()> next)
         d.kernel = field(text, "KERNEL"); d.kmi = Root::kmi(d.kernel);
         d.abi = field(text, "ABI"); d.codename = field(text, "PRODUCT"); d.fingerprint = field(text, "BUILD");
         d.slot = field(text, "SLOT"); if (d.slot.startsWith('_')) d.slot.remove(0, 1);
+        if (d.slot != "a" && d.slot != "b") d.slot.clear();
         if (!QRegularExpression("^\\d+\\.\\d+\\.\\d+[^\\s]*$").match(d.kernel).hasMatch() ||
-            d.codename.isEmpty() || d.fingerprint.isEmpty() || d.abi != "arm64-v8a" ||
-            (!d.slot.isEmpty() && d.slot != "a" && d.slot != "b")) {
-            finish(QStringLiteral("内核/机型/系统版本或槽位信息不足，目前仅支持 arm64-v8a")); return;
+            d.codename.isEmpty() || d.fingerprint.isEmpty() || d.abi != "arm64-v8a") {
+            finish(QStringLiteral("内核/机型/系统版本信息不足，目前仅支持 arm64-v8a")); return;
         }
         const auto partitions = field(text, "PARTITIONS").split(QRegularExpression("\\s+"), Qt::SkipEmptyParts);
         for (const auto &partition : partitions)
@@ -247,10 +255,9 @@ void RootService::enterFastboot()
     update(68, QStringLiteral("自动重启到 Bootloader"));
     run(DeviceManager::ADB, {"shell", identifyScript}, 15000, [this](bool valid, const QString &identity) {
         const auto d = m_options.device;
-        QString slot = field(identity, "SLOT"); if (slot.startsWith('_')) slot.remove(0, 1);
         if (!valid || field(identity, "KERNEL") != d.kernel || field(identity, "BUILD") != d.fingerprint ||
-            field(identity, "PRODUCT") != d.codename || slot != d.slot) {
-            finish(QStringLiteral("提取期间设备的内核、系统或槽位发生变化，停止刷写")); return;
+            field(identity, "PRODUCT") != d.codename) {
+            finish(QStringLiteral("提取期间设备的内核或系统发生变化，停止刷写")); return;
         }
         run(DeviceManager::ADB, {"reboot", "bootloader"}, 15000, [this](bool ok, const QString &text) {
         if (!ok) { finish(text); return; }
@@ -290,17 +297,13 @@ void RootService::checkFastboot()
             }); return;
         }
         m_variables.clear();
-        queryVariables({"serialno", "product", "has-slot:" + m_result.partition, "current-slot"}, 0, [this] {
-            const QString slot = m_variables.value("current-slot");
-            const QString target = m_result.partition + (m_variables.value("has-slot:" + m_result.partition) == "yes" ? '_' + slot : QString());
-            queryVariables({"partition-size:" + target}, 0, [this, target] {
-                QString error;
-                const bool valid = Root::flashTarget(m_variables.value("serialno"), m_variables.value("product"), m_options.device,
-                    m_result.partition, m_variables.value("current-slot"), m_variables.value("has-slot:" + m_result.partition),
-                    "no", m_variables.value("partition-size:" + target), quint64(QFileInfo(m_result.patched).size()), &m_flashTarget, &error);
-                if (!valid) { finish(error); return; }
-                flash();
-            });
+        queryVariables({"serialno", "product", "partition-size:" + m_result.partition}, 0, [this] {
+            QString error;
+            const bool valid = Root::flashTarget(m_variables.value("serialno"), m_variables.value("product"), m_options.device,
+                m_result.partition, "no", m_variables.value("partition-size:" + m_result.partition),
+                quint64(QFileInfo(m_result.patched).size()), &m_flashTarget, &error);
+            if (!valid) { finish(error); return; }
+            flash();
         });
     });
 }
@@ -308,38 +311,34 @@ void RootService::queryVariables(const QStringList &keys, int index, std::functi
 {
     if (index >= keys.size()) { next(); return; }
     const QString key = keys[index];
-    if (key == "current-slot" && m_variables.value("has-slot:" + m_result.partition) == "no") {
-        m_variables.insert(key, QString()); queryVariables(keys, index + 1, next); return;
-    }
     run(DeviceManager::Fastboot, {"getvar", key}, 10000, [this, keys, index, next, key](bool ok, const QString &text) {
-        if (!ok) { finish(QStringLiteral("无法读取 %1：%2").arg(key, text)); return; }
-        m_variables.insert(key, Root::fastbootValue(text, key));
+        QString value = Root::fastbootValue(text, key);
+        if (key == "partition-size:" + m_result.partition && ((ok && value.isEmpty()) || (!ok && unsupportedVariable(text)))) {
+            value.clear();
+            update(74, QStringLiteral("设备未提供 %1 大小，将由 Fastboot 执行刷入并返回结果").arg(m_result.partition));
+        } else if (!ok) { finish(QStringLiteral("无法读取 %1：%2").arg(key, text)); return; }
+        m_variables.insert(key, value);
         queryVariables(keys, index + 1, next);
     });
 }
 void RootService::flash()
 {
-    // Recheck the slot and image hash immediately before the write. An external
-    // slot change must never redirect this job to the other slot.
-    const QString expected = m_variables.value("current-slot");
-    queryVariables({"current-slot"}, 0, [this, expected] {
-        if (m_variables.value("current-slot") != expected) { finish(QStringLiteral("刷写前槽位发生变化，停止")); return; }
-        QString error;
-        if (!OpenList::safeDirectory(m_result.directory, false) || QFileInfo(m_result.patched).isSymLink() ||
-            OugaPackage::digest(m_result.patched, &error).toHex() != m_result.patchedHash) { finish(QStringLiteral("修补镜像在刷写前发生变化")); return; }
-        update(80, QStringLiteral("正在刷入 %1，请勿断开设备").arg(m_flashTarget));
-        m_critical = true; emit stateChanged();
-        run(DeviceManager::Fastboot, {"flash", m_flashTarget, m_result.patched}, 300000, [this](bool ok, const QString &text) {
-            m_critical = false; emit stateChanged();
-            if (!ok || !text.contains("OKAY") || !text.contains("Finished.")) {
-                finish(QStringLiteral("刷写未确认成功，未自动重试：%1").arg(text)); return;
-            }
-            m_flashed = true;
-            update(90, QStringLiteral("刷写完成，重启并等待 Android"));
-            run(DeviceManager::Fastboot, {"reboot"}, 15000, [this](bool rebooted, const QString &output) {
-                if (!rebooted) { finish(output); return; }
-                waitFor(DeviceManager::ADB, 180, [this] { waitForBoot(90); });
-            });
+    // Pass the base partition name to Fastboot so it selects the active slot.
+    QString error;
+    if (!OpenList::safeDirectory(m_result.directory, false) || QFileInfo(m_result.patched).isSymLink() ||
+        OugaPackage::digest(m_result.patched, &error).toHex() != m_result.patchedHash) { finish(QStringLiteral("修补镜像在刷写前发生变化")); return; }
+    update(80, QStringLiteral("正在刷入 %1，请勿断开设备").arg(m_flashTarget));
+    m_critical = true; emit stateChanged();
+    run(DeviceManager::Fastboot, {"flash", m_flashTarget, m_result.patched}, 300000, [this](bool ok, const QString &text) {
+        m_critical = false; emit stateChanged();
+        if (!ok || !text.contains("OKAY") || !text.contains("Finished.")) {
+            finish(QStringLiteral("刷写未确认成功，未自动重试：%1").arg(text)); return;
+        }
+        m_flashed = true;
+        update(90, QStringLiteral("刷写完成，重启并等待 Android"));
+        run(DeviceManager::Fastboot, {"reboot"}, 15000, [this](bool rebooted, const QString &output) {
+            if (!rebooted) { finish(output); return; }
+            waitFor(DeviceManager::ADB, 180, [this] { waitForBoot(90); });
         });
     });
 }

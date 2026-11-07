@@ -100,29 +100,25 @@ QString Root::selectPartition(Family family, const QStringList &images, const QS
 QString Root::fastbootValue(const QString &output, const QString &key)
 {
     const QRegularExpression re("(?:^|[\\r\\n])\\s*(?:\\(bootloader\\)\\s*)?" +
-        QRegularExpression::escape(key) + ":\\s*([^\\r\\n]*)", QRegularExpression::CaseInsensitiveOption);
+        QRegularExpression::escape(key) + ":[ \\t]*([^\\r\\n]*)", QRegularExpression::CaseInsensitiveOption);
     const auto match = re.match(output);
     return match.hasMatch() ? match.captured(1).trimmed() : QString();
 }
 bool Root::flashTarget(const QString &serial, const QString &product, const Device &device,
-    const QString &partition, const QString &slot, const QString &hasSlot,
-    const QString &userspace, const QString &size,
+    const QString &partition, const QString &userspace, const QString &size,
     quint64 imageSize, QString *target, QString *error)
 {
     if (serial != device.serial || serial.isEmpty()) return fail(error, QStringLiteral("Fastboot 序列号与识别的设备不同"));
     if (product.isEmpty() || product != device.codename) return fail(error, QStringLiteral("Fastboot 产品代号与 Android 设备不匹配"));
     if (userspace != "no" && userspace != "false") return fail(error, QStringLiteral("设备未处于已确认的 Bootloader Fastboot"));
-    QString name = partition;
-    if (hasSlot == "yes") {
-        if (slot != "a" && slot != "b") return fail(error, QStringLiteral("无法确定当前槽位"));
-        if (!device.slot.isEmpty() && device.slot != slot) return fail(error, QStringLiteral("当前槽位在任务中发生变化"));
-        name += '_' + slot;
-    } else if (hasSlot != "no" || !slot.isEmpty() || !device.slot.isEmpty())
-        return fail(error, QStringLiteral("槽位与分区布局不一致"));
-    bool ok = false;
-    const quint64 bytes = size.startsWith("0x", Qt::CaseInsensitive) ? size.mid(2).toULongLong(&ok, 16) : size.toULongLong(&ok, 10);
-    if (!ok || !bytes || !imageSize || imageSize > bytes) return fail(error, QStringLiteral("分区大小未知或修补镜像超出分区"));
-    if (target) *target = name;
+    if (partition != "boot" && partition != "init_boot") return fail(error, QStringLiteral("不支持的 Root 刷写分区"));
+    if (!imageSize) return fail(error, QStringLiteral("修补镜像为空"));
+    if (!size.isEmpty()) {
+        bool ok = false;
+        const quint64 bytes = size.startsWith("0x", Qt::CaseInsensitive) ? size.mid(2).toULongLong(&ok, 16) : size.toULongLong(&ok, 10);
+        if (!ok || !bytes || imageSize > bytes) return fail(error, QStringLiteral("分区大小无效或修补镜像超出分区"));
+    }
+    if (target) *target = partition;
     return true;
 }
 bool Root::metadataMatches(const QMap<QString, QString> &metadata, const Device &device, QString *error)
