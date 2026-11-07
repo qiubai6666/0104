@@ -20,6 +20,7 @@
 #include <QTemporaryDir>
 #include <QVBoxLayout>
 #include <QtEndian>
+#include <algorithm>
 #include <cstdio>
 #include <functional>
 #include <utility>
@@ -99,6 +100,7 @@ private slots:
     void cleanup();
     void managerSupport();
     void managerFolders();
+    void lkmReleasePlans();
     void catalogFolders();
     void catalogRefreshFallback();
     void catalogChildRefreshFallback();
@@ -176,7 +178,11 @@ void RootTests::managerSupport()
     QCOMPARE(Root::manager("APatch_11282_e8e4651_HEAD-release-signed.apk").family, Root::Family::APatch);
     QCOMPARE(Root::manager("KernelSU_v3.3.1_32680-release.apk").tag, QString("v3.3.1"));
     QVERIFY(Root::manager("SukiSU_v4.3.0-r2_41150-release.apk").supported());
-    for (const auto &name : {"KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSU_Next_v3.4.2.apk", "vivoiqooksu.apk", "../alpha.apk", "unknown.apk"})
+    const auto updatedKsu = Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk");
+    QVERIFY(updatedKsu.supported());
+    QCOMPARE(updatedKsu.tag, QString("v3.3.1-24-g528bafc5"));
+    QVERIFY(updatedKsu.releaseAsset.isEmpty());
+    for (const auto &name : {"KernelSU_Next_v3.4.2.apk", "vivoiqooksu.apk", "../alpha.apk", "unknown.apk"})
         QVERIFY2(!Root::manager(name).supported(), name);
     for (const auto &name : {"Magisk", "alpha", "KernelSU", "SukiSU", "APatch"}) {
         const auto manager = Root::manager(QString::fromLatin1(name) + "_v9.1.2-rc1_90012-release.apk");
@@ -186,13 +192,13 @@ void RootTests::managerSupport()
         QVERIFY(manager.title.contains("9.1.2-rc1"));
         QVERIFY(manager.title.contains("90012"));
         QVERIFY(manager.family != Root::Family::Unsupported);
-        QCOMPARE(manager.supported(), manager.family == Root::Family::Magisk || manager.family == Root::Family::APatch);
+        QCOMPARE(manager.supported(), manager.family != Root::Family::SukiSU);
     }
     QCOMPARE(Root::manager("SukiSU_v4.3.0-r2_41150-release.apk").version, QString("4.3.0-r2"));
     QCOMPARE(Root::manager("APatch_11282_e8e4651_HEAD-release-signed.apk").versionCode, QString("11282"));
     QVERIFY(Root::manager("Magisk-v28.1.apk").supported());
     QCOMPARE(Root::manager("KernelSU_v9.1.2_90012-release.apk").family, Root::Family::KernelSU);
-    QVERIFY(!Root::manager("KernelSU_v9.1.2_90012-release.apk").reason.isEmpty());
+    QVERIFY(Root::manager("KernelSU_v9.1.2_90012-release.apk").supported());
     for (const auto &name : {"KernelSU-Next_v3.4.2_34200-release.apk", "KernelSU_Next_v3.4.2_34200-release.apk", "C:alpha.apk", "x\\alpha.apk", "alpha.apk\n"})
         QVERIFY2(!Root::manager(name).supported(), name);
 }
@@ -209,10 +215,13 @@ void RootTests::managerFolders()
     }
     QVERIFY(Root::manager("alpha_30700.apk", "Alpha").supported());
     const auto ksu = Root::manager("manager.apk", "KernelSu");
-    QCOMPARE(ksu.tag, QString("v3.3.1")); QCOMPARE(ksu.releaseAsset, QString("KernelSU_v3.3.1_32680-release.apk"));
+    QVERIFY(ksu.tag.isEmpty()); QVERIFY(ksu.releaseAsset.isEmpty());
     const auto suki = Root::manager("renamed.apk", "Sukisu");
     QCOMPARE(suki.tag, QString("v4.3.0-r2")); QCOMPARE(suki.releaseAsset, QString("SukiSU_v4.3.0-r2_41150-release.apk"));
-    QVERIFY(!Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSu").supported());
+    const auto updatedKsu = Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSu");
+    QVERIFY(updatedKsu.supported()); QCOMPARE(updatedKsu.versionCode, QString("32704"));
+    QCOMPARE(updatedKsu.tag, QString("v3.3.1-24-g528bafc5"));
+    QVERIFY(updatedKsu.releaseAsset.isEmpty());
     for (const auto &folder : {"Next", "../Alpha", "Alpha/child", "Alpha\\child", "Alpha%2fchild"})
         QVERIFY2(!Root::manager("manager.apk", folder).supported(), folder);
     for (const auto &filename : {"../manager.apk", "C:manager.apk", "manager.apk\n", "not-an-apk.txt"})
@@ -232,6 +241,36 @@ void RootTests::managerFolders()
     manager = Root::manager("alpha.apk");
     QCOMPARE(Root::managerPath(manager), QStringLiteral("/A秋白工作室/Root管理器/alpha.apk"));
     manager.name = "../alpha.apk"; QVERIFY(Root::managerPath(manager).isEmpty());
+}
+void RootTests::lkmReleasePlans()
+{
+    for (const auto &manager : {Root::manager("KernelSU_v3.3.1_32680-release.apk"),
+             Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk"),
+             Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSu"),
+             Root::manager("KernelSU_v9.1.2_90012-debug.apk", "KernelSu"),
+             Root::manager("manager.apk", "KernelSu")}) {
+        Root::LkmRelease release; QString error;
+        QVERIFY2(Root::lkmRelease(manager, &release, &error), qPrintable(error));
+        QCOMPARE(release.tag, QString("v3.3.1"));
+        QCOMPARE(release.baseUrl, QString("https://github.com/tiann/KernelSU/releases/download/v3.3.1/"));
+        QVERIFY(release.managerAsset.isEmpty());
+    }
+    for (const auto &manager : {Root::manager("SukiSU_v4.3.0-r2_41150-release.apk"),
+             Root::manager("manager.apk", "Sukisu")}) {
+        Root::LkmRelease release; QString error;
+        QVERIFY2(Root::lkmRelease(manager, &release, &error), qPrintable(error));
+        QCOMPARE(release.tag, QString("v4.3.0-r2"));
+        QCOMPARE(release.baseUrl, QString("https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/v4.3.0-r2/"));
+        QCOMPARE(release.managerAsset, QString("SukiSU_v4.3.0-r2_41150-release.apk"));
+    }
+    auto wrongTag = Root::manager("SukiSU_v4.3.0-r2_41150-release.apk"); wrongTag.tag = "v9.1.2";
+    auto wrongAsset = Root::manager("SukiSU_v4.3.0-r2_41150-release.apk"); wrongAsset.releaseAsset = "other.apk";
+    for (const auto &manager : {wrongTag, wrongAsset, Root::manager("SukiSU_v9.1.2_90012-release.apk", "Sukisu"),
+             Root::manager("KernelSU_Next_v3.4.2_33447-release.apk", "KernelSu"),
+             Root::manager("APatch_v0.11.2_11282-release.apk", "KernelSu"), Root::manager("alpha.apk")}) {
+        Root::LkmRelease release; QString error;
+        QVERIFY(!Root::lkmRelease(manager, &release, &error)); QVERIFY(!error.isEmpty());
+    }
 }
 void RootTests::catalogFolders()
 {
@@ -257,7 +296,10 @@ void RootTests::catalogFolders()
     QVERIFY(paths.contains(catalogRoot + "/Alpha/manager.apk"));
     QVERIFY(paths.contains(catalogRoot + "/Apatch/manager.apk"));
     QCOMPARE(items.first().family, Root::Family::Magisk);
-    QCOMPARE(items.last().family, Root::Family::KernelSU); QVERIFY(!items.last().supported());
+    const auto ksu = std::find_if(items.cbegin(), items.cend(), [](const Root::Manager &item) {
+        return item.path == catalogRoot + "/KernelSu/KernelSU_v3.3.1-24-g528bafc5_32704-release.apk";
+    });
+    QVERIFY(ksu != items.cend()); QCOMPARE(ksu->family, Root::Family::KernelSU); QVERIFY(ksu->supported());
     QStringList folders{"Alpha", "Apatch", "KernelSu", "Sukisu", "Magisk"};
     for (int i = 0; i < folders.size(); ++i)
         QCOMPARE(server.requests[i + 1].value("path").toString(), catalogRoot + '/' + folders[i]);
@@ -728,13 +770,17 @@ void RootTests::compactUi()
     auto *header = new QLabel(QStringLiteral("‹    Root 工具"), &host); header->setFixedHeight(46); header->setContentsMargins(16, 0, 0, 0); layout->addWidget(header);
     auto *window = new RootWindow(&host); layout->addWidget(window, 1);
     host.show(); QTest::qWait(100);
-    window->m_service->catalogReady({Root::manager("alpha.apk"), Root::manager("KernelSU_v3.3.1_32680-release.apk"), Root::manager("APatch_11282_e8e4651_HEAD-release-signed.apk"), Root::manager("vivoiqooksu.apk")}, {});
+    window->m_service->catalogReady({Root::manager("alpha.apk"), Root::manager("KernelSU_v3.3.1-24-g528bafc5_32704-release.apk", "KernelSu"), Root::manager("APatch_11282_e8e4651_HEAD-release-signed.apk"), Root::manager("vivoiqooksu.apk")}, {});
     window->m_url->setText("https://example.com/ota.zip");
     QCOMPARE(host.size(), QSize(296, 452));
     QVERIFY(window->height() <= 406);
     QVERIFY(window->m_start->geometry().bottom() < window->height());
     QVERIFY(window->m_output->geometry().right() < window->width());
     QVERIFY(!window->m_start->isEnabled());
+    window->m_managers->setCurrentIndex(1);
+    QVERIFY(window->m_managers->currentText().contains("32704"));
+    QVERIFY(!window->m_managers->currentText().contains(QStringLiteral("未适配")));
+    QVERIFY(window->m_managers->model()->flags(window->m_managers->model()->index(1, 0)).testFlag(Qt::ItemIsEnabled));
     window->m_managers->setCurrentIndex(2); QVERIFY(!window->m_keyButton->isHidden());
     window->m_managers->setCurrentIndex(0); QVERIFY(window->m_keyButton->isHidden());
     const QString screenshot = qEnvironmentVariable("ORANGE_ROOT_SCREENSHOT");

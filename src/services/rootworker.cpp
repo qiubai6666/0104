@@ -391,35 +391,39 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         const QString hash = OpenListService::sha256(metadata);
         require(hash.isEmpty() || hash.toLatin1() == digest(result.apk), QStringLiteral("APK SHA-256 与云端元数据不一致"));
         const QString apk = work + "/apk";
+        QJsonObject lkm;
         if (o.manager.family == Family::Magisk)
             unzip(result.apk, apk, {"assets/boot_patch.sh", "assets/stub.apk", "lib/arm64-v8a/libmagiskinit.so", "lib/arm64-v8a/libmagisk.so", "lib/arm64-v8a/libinit-ld.so"}, state);
         else if (o.manager.family == Family::APatch)
             unzip(result.apk, apk, {"assets/kpimg"}, state);
         else {
-            const QString officialAsset = o.manager.family == Family::KernelSU ?
-                QStringLiteral("KernelSU_v3.3.1_32680-release.apk") : QStringLiteral("SukiSU_v4.3.0-r2_41150-release.apk");
-            const QString tag = o.manager.family == Family::KernelSU ? QStringLiteral("v3.3.1") : QStringLiteral("v4.3.0-r2");
-            require((o.manager.releaseAsset.isEmpty() || o.manager.releaseAsset == officialAsset) && o.manager.tag == tag,
-                QStringLiteral("管理器与已适配的官方修补版本不一致"));
-            const QString release = o.manager.family == Family::SukiSU ?
-                "https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/" + tag + '/' : ksuRelease;
-            const QString official = work + "/official.apk";
-            transfer(QUrl(release + officialAsset), {}, official, state);
-            require(digest(result.apk) == digest(official), QStringLiteral("云端 APK 与对应官方发布版本不同，未混用模块"));
+            LkmRelease release;
+            require(lkmRelease(o.manager, &release, &error), error);
+            unzip(result.apk, apk, {"AndroidManifest.xml"}, state);
+            require(QFileInfo(apk + "/AndroidManifest.xml").size() > 0, QStringLiteral("APK 的 AndroidManifest.xml 为空"));
+            if (!release.managerAsset.isEmpty()) {
+                const QString official = work + "/official.apk";
+                transfer(QUrl(release.baseUrl + release.managerAsset), {}, official, state);
+                require(digest(result.apk) == digest(official), QStringLiteral("云端 APK 与对应官方发布版本不同，未混用模块"));
+            }
+            state->report(54, QStringLiteral("使用 %1 %2 LKM 修补资源").arg(o.manager.family == Family::KernelSU ? "KernelSU" : "SukiSU", release.tag));
             require(QDir().mkpath(apk), QStringLiteral("无法创建模块目录"));
-            // Both LKM and init come from the same release as the selected APK.
-            transfer(QUrl(release + "lkm-aarch64-" + o.device.kmi + "_kernelsu.ko"), {}, apk + "/kernelsu.ko", state);
-            transfer(QUrl(release + "ksuinit-aarch64"), {}, apk + "/ksuinit", state);
+            // Keep the module and init on the same patch-payload release.
+            transfer(QUrl(release.baseUrl + "lkm-aarch64-" + o.device.kmi + "_kernelsu.ko"), {}, apk + "/kernelsu.ko", state);
+            transfer(QUrl(release.baseUrl + "ksuinit-aarch64"), {}, apk + "/ksuinit", state);
+            lkm = {{"tag", release.tag}, {"moduleSha256", QString::fromLatin1(digest(apk + "/kernelsu.ko"))},
+                   {"initSha256", QString::fromLatin1(digest(apk + "/ksuinit"))}};
         }
         state->report(58, QStringLiteral("在电脑上脱机修补 %1").arg(result.partition));
         const QString patched = patchImage(o, tools, result.original, apk, work + "/patch", state);
         result.patched = o.directory + '/' + result.partition + "-patched.img";
         require(QFile::copy(patched, result.patched), QStringLiteral("无法保存修补镜像"));
         result.originalHash = digest(result.original); result.patchedHash = digest(result.patched); result.apkHash = digest(result.apk);
-        const QJsonObject manifest{{"serial", o.device.serial}, {"kernel", o.device.kernel}, {"kmi", o.device.kmi},
+        QJsonObject manifest{{"serial", o.device.serial}, {"kernel", o.device.kernel}, {"kmi", o.device.kmi},
             {"fingerprint", o.device.fingerprint}, {"partition", result.partition}, {"slot", o.device.slot},
             {"manager", o.manager.name}, {"managerPath", managerPath(o.manager)}, {"originalSha256", QString::fromLatin1(result.originalHash)},
             {"patchedSha256", QString::fromLatin1(result.patchedHash)}, {"apkSha256", QString::fromLatin1(result.apkHash)}};
+        if (!lkm.isEmpty()) manifest.insert("lkm", lkm);
         save(o.directory + "/manifest.json", QJsonDocument(manifest).toJson());
         state->report(66, QStringLiteral("原镜像和修补镜像已保存，准备检查 Fastboot"));
     } catch (const QString &error) { result.error = OpenList::redact(error); }

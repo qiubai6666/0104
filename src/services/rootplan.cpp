@@ -20,8 +20,7 @@ Root::Family folderFamily(const QString &folder, QString *title = nullptr) {
     return family;
 }
 QString releaseAsset(Root::Family family) {
-    return family == Root::Family::KernelSU ? QStringLiteral("KernelSU_v3.3.1_32680-release.apk") :
-        family == Root::Family::SukiSU ? QStringLiteral("SukiSU_v4.3.0-r2_41150-release.apk") : QString();
+    return family == Root::Family::SukiSU ? QStringLiteral("SukiSU_v4.3.0-r2_41150-release.apk") : QString();
 }
 }
 Root::Manager Root::manager(const QString &filename, const QString &folder)
@@ -56,14 +55,12 @@ Root::Manager Root::manager(const QString &filename, const QString &folder)
         result.title = title + QStringLiteral(" · ") + filename;
         if (!result.version.isEmpty())
             result.title = title + ' ' + result.version + QStringLiteral(" · ") + result.versionCode + QStringLiteral(" · ") + result.channel;
-        if (family == Family::KernelSU || family == Family::SukiSU) {
+        if (family == Family::SukiSU) {
             result.releaseAsset = releaseAsset(family);
             const Manager supported = manager(result.releaseAsset);
             if (!result.version.isEmpty() && (result.version != supported.version ||
                 result.versionCode != supported.versionCode || result.channel != supported.channel))
-                result.reason = supported.family == Family::KernelSU ?
-                    QStringLiteral("此 KernelSU 版本尚未适配 Windows 修补引擎，目前支持 3.3.1 / 32680 release") :
-                    QStringLiteral("此 SukiSU 版本尚未适配 Windows 修补引擎，目前支持 4.3.0-r2 / 41150 release");
+                result.reason = QStringLiteral("此 SukiSU 版本尚未适配 Windows 修补引擎，目前支持 4.3.0-r2 / 41150 release");
             // Renaming an APK does not change the compatible release. The
             // worker verifies its bytes against this fixed official asset.
             result.tag = supported.tag;
@@ -87,9 +84,7 @@ Root::Manager Root::manager(const QString &filename, const QString &folder)
         result.tag = 'v' + result.version;
         result.releaseAsset = releaseAsset(result.family);
         result.title = title + ' ' + result.version + " · " + result.versionCode + " · " + result.channel;
-        if (result.family == Family::KernelSU && filename != "KernelSU_v3.3.1_32680-release.apk")
-            result.reason = QStringLiteral("此 KernelSU 版本尚未适配 Windows 修补引擎，目前支持 3.3.1 / 32680 release");
-        else if (result.family == Family::SukiSU && filename != "SukiSU_v4.3.0-r2_41150-release.apk")
+        if (result.family == Family::SukiSU && filename != "SukiSU_v4.3.0-r2_41150-release.apk")
             result.reason = QStringLiteral("此 SukiSU 版本尚未适配 Windows 修补引擎，目前支持 4.3.0-r2 / 41150 release");
         return result;
     }
@@ -114,6 +109,26 @@ QString Root::managerPath(const Manager &manager)
     if (parts.size() != 2 || !OpenList::safeComponent(parts[0]) || parts[1] != manager.name ||
         folderFamily(parts[0]) == Family::Unsupported || folderFamily(parts[0]) != manager.family) return {};
     return path;
+}
+bool Root::lkmRelease(const Manager &manager, LkmRelease *release, QString *error)
+{
+    if (release) *release = {};
+    if (!manager.supported()) return fail(error, manager.reason);
+    LkmRelease selected;
+    if (manager.family == Family::KernelSU) {
+        // The manager is installed separately; the host patch payload keeps its
+        // own verified release, independent of the uploaded manager version.
+        selected.tag = QStringLiteral("v3.3.1");
+        selected.baseUrl = QStringLiteral("https://github.com/tiann/KernelSU/releases/download/v3.3.1/");
+    } else if (manager.family == Family::SukiSU) {
+        selected.tag = QStringLiteral("v4.3.0-r2");
+        selected.baseUrl = QStringLiteral("https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/download/v4.3.0-r2/");
+        selected.managerAsset = releaseAsset(Family::SukiSU);
+        if (manager.tag != selected.tag || (!manager.releaseAsset.isEmpty() && manager.releaseAsset != selected.managerAsset))
+            return fail(error, QStringLiteral("管理器与已适配的官方修补版本不一致"));
+    } else return fail(error, QStringLiteral("此管理器不使用 LKM 修补"));
+    if (release) *release = selected;
+    return true;
 }
 QString Root::kmi(const QString &kernel)
 {

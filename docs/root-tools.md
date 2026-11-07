@@ -22,7 +22,7 @@ APK 按类型上传到 `/A秋白工作室/Root管理器/root管理器` 的一级
 root管理器/
   Alpha/alpha_30700.apk
   Apatch/APatch_11282_e8e4651_HEAD-release-signed.apk
-  KernelSu/KernelSU_v3.3.1_32680-release.apk
+  KernelSu/KernelSU_v3.3.1-24-g528bafc5_32704-release.apk
   Sukisu/SukiSU_v4.3.0-r2_41150-release.apk
   Magisk/Magisk-v28.1.apk
 ```
@@ -43,19 +43,21 @@ root管理器/
 | SukiSU | `SukiSU_v4.3.0-r2_41150-release.apk` |
 | APatch | `APatch_v0.11.2_11282-release.apk` |
 
-文件夹分类不能证明 APK 内容或新版引擎兼容。明显属于其他类型或未适配分支的文件会显示未适配；能从文件名识别的不支持版本仍不可开始。KernelSU/SukiSU 仍只适配下表中的官方版本；重命名后的文件会在下载后与固定官方发布文件比较 SHA-256，通过后才会修补，不能通过放入文件夹或改名适配其他版本。云端文件名、云端完整路径和官方发布文件名分别保存，避免同名文件串用或重命名后查找错误的官方资源。
+KernelSU 管理器不再按 APK 版本号或版本代码拦截，`32704` 可直接选择；上传后列表刷新即可使用，也可在 `KernelSu` 文件夹保留原名或重命名。下载时检查 APK ZIP 结构与 `AndroidManifest.xml`，不再要求与官方 `32680` APK 的 SHA-256 一致。明显属于其他类型或未适配分支的文件仍会显示未适配。SukiSU 继续只接受下表中的官方版本，重命名后仍会在下载时比较官方 APK 的 SHA-256。云端完整路径决定下载身份，避免同名文件串用。
+
+KernelSU 管理器 APK 与镜像中的 LKM 资源分别选择：APK 来自所选云端文件，模块和 ksuinit 固定使用 KernelSU `v3.3.1` 发布，并按设备 KMI 下载模块。更新云端 APK 会更新后续安装的管理器，不会自动更新 LKM、ksuinit 或 Windows 修补工具。每次开始会重新生成修补镜像；已保存的旧镜像不会改变。允许选择新版 APK 不代表已验证它与固定 LKM 的所有功能兼容。
 
 ## 已适配的管理器
 
 | 管理器 | 适配条件 |
 | --- | --- |
 | Magisk / alpha | arm64 APK 内含当前 `magisk`、`magiskinit`、`init-ld` 与所需资源；只接受标准 boot/init_boot、有原始 ramdisk 的布局。保留原 kernel/DTB 和加密/verity 设置，不支持需要厂商专用 kernel 修改的安装方案。 |
-| KernelSU | 对应官方 `KernelSU_v3.3.1_32680-release.apk`，不依赖云端文件名，与该发布 APK 逐字节 SHA-256 对照；模块和 ksuinit 来自同一 tag。需要可识别且发布方提供模块的 KMI。开发版 APK 暂未适配。 |
+| KernelSU | 管理器 APK 不限制版本代码，支持选择 `32704` 等版本；保留解析出的实际版本信息。修补独立使用固定 `v3.3.1` 的模块和 ksuinit，需要可识别且该发布提供模块的 KMI。 |
 | SukiSU | 对应官方 `SukiSU_v4.3.0-r2_41150-release.apk`，不依赖云端文件名，与该发布 APK 对照；使用该 tag 的模块和 ksuinit，经 Windows ksud 的显式 `-m` / `-i` 参数打包。 |
 | APatch | APK 自带 kpimg 必须与固定 Windows kptools 的 `d09` 版本一致，内核须启用 `CONFIG_KALLSYMS=y` 和 `CONFIG_KALLSYMS_ALL=y`；SuperKey 为 8–63 位字母数字组合。 |
 | KernelSU Next / vivo-iQOO 分支及未知 APK | 仍展示云端文件和未适配说明，禁止开始，避免混用其他分支的模块。 |
 
-新增 LKM 版本须先适配和验证对应 release，不能只修改 APK 文件名正则。云端内容与上游不一致时会拒绝；下载不到匹配模块时也会停止。此功能不保证所有厂商 Bootloader 的 `getvar` 实现均兼容。
+新增 LKM 版本须先适配和验证对应 release，不能只修改 APK 文件名正则。SukiSU 云端内容与固定官方 APK 不一致时会拒绝；下载不到匹配 KMI 的模块时也会停止。此功能不保证所有厂商 Bootloader 的 `getvar` 实现均兼容。
 
 ## 工具来源和许可
 
@@ -71,8 +73,8 @@ SukiSU 模块及 ksuinit 来自 [SukiSU-Ultra v4.3.0-r2](https://github.com/Suki
 
 ## 保存和验证
 
-每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。保留 `original/`、修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位、管理器云端路径及 SHA-256）；不记录下载直链、访问签名或 SuperKey。失败时也保留已完成的原始镜像。
+每次操作生成独立的 `下载根/Root/yyyyMMdd-HHmmss-随机值/`，通过页面「备份」按钮打开。保留 `original/`、修补镜像、所选 APK 和 `manifest.json`（设备、版本、分区、槽位、管理器云端路径及 SHA-256）。LKM 修补另记录 `lkm` 对象中的实际资源 tag、`moduleSha256` 与 `initSha256`，便于区分管理器 APK 和镜像中的修补资源；不记录下载直链、访问签名或 SuperKey。失败时也保留已完成的原始镜像。
 
-`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、隐藏或无法查询 BL 状态时继续刷写、设备实际拒写时的错误返回、设备身份、无后缀分区刷写、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面；本地 HTTP 替身验证类型文件夹、同名 APK、目录刷新权限回退、分页和异常响应，界面测试验证自动刷新与完整路径选择保留。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
+`tests/roottests.pro` 使用本测试程序的 ADB/Fastboot 替身，覆盖识别、ADB/Fastboot/fastbootd 路径、隐藏或无法查询 BL 状态时继续刷写、设备实际拒写时的错误返回、设备身份、无后缀分区刷写、镜像大小/哈希、刷写/安装失败、取消/互斥和紧凑界面；本地 HTTP 替身验证类型文件夹、同名 APK、目录刷新权限回退、分页和异常响应，界面测试验证自动刷新、完整路径选择保留和 KernelSU `32704` 可选。资源计划测试验证新旧及重命名的 KernelSU APK 使用相同的固定 LKM 发布，并保留 SukiSU 版本及分支/类型检查。测试执行前把 TEMP、TMP、工作目录指向项目独立 TEMP 子目录。
 
 可选本机修补集成测试通过 `ORANGE_ROOT_HOST_TOOLS` 指定任务隔离目录，放入已校验工具及 APK 资源，使用合成 init_boot 执行真实 Magisk、KernelSU 和 SukiSU 修补，验证生成镜像及重复修补拒绝。未提供这些输入时明确跳过相应测试；模拟设备测试不代表真机 Root 兼容性认证。

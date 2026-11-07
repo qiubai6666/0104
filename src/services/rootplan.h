@@ -19,8 +19,12 @@ struct Device {
 struct BootHeader {
     quint32 version = 0, kernelSize = 0, ramdiskSize = 0, osVersion = 0;
 };
+struct LkmRelease {
+    QString tag, baseUrl, managerAsset;
+};
 Manager manager(const QString &filename, const QString &folder = QString());
 QString managerPath(const Manager &manager);
+bool lkmRelease(const Manager &manager, LkmRelease *release, QString *error = nullptr);
 QString kmi(const QString &kernel);
 bool kernelMatches(const QByteArray &image, const QString &deviceKernel, QString *error);
 bool bootHeader(const QByteArray &header, quint64 imageSize, BootHeader *result, QString *error);
