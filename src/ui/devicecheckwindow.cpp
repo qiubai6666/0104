@@ -1,3 +1,4 @@
+#include "deviceinfoformat.h"
 #include "deviceoperationlease.h"
 #include "devicecheckwindow.h"
 #include "elidedlabel.h"
@@ -161,61 +162,6 @@ QString sheetCloseStyle()
         "QPushButton:hover { background:rgba(47,128,237,31); color:#1f63c7; }"
         "QPushButton:pressed { background:rgba(47,128,237,51); }"
         "QPushButton:focus { background:rgba(47,128,237,26); color:#1f63c7; }");
-}
-
-void addTextRow(QHash<QString, QString> *target, const QString &text)
-{
-    const QStringList lines = text.split(QLatin1Char('\n'));
-    for (const QString &raw : lines) {
-        const QString line = raw.trimmed();
-        if (line.isEmpty()) continue;
-        int separator = line.indexOf(QChar(0xff1a));
-        if (separator < 0) separator = line.indexOf(QLatin1Char(':'));
-        if (separator <= 0) continue;
-        QString key = line.left(separator).trimmed();
-        const QString value = line.mid(separator + 1).trimmed();
-        if (value.isEmpty()) continue;
-        if (key == QStringLiteral("代号") || key == QStringLiteral("设备代号"))
-            key = QStringLiteral("设备代号");
-        else if (key == QStringLiteral("分区") || key == QStringLiteral("活动分区")
-                 || key == QStringLiteral("A/B 分区"))
-            key = QStringLiteral("A/B 分区");
-        else if (key == QStringLiteral("解锁") || key == QStringLiteral("解锁状态"))
-            key = QStringLiteral("解锁状态");
-        target->insert(key, value);
-    }
-}
-
-QHash<QString, QString> parsedDetails(const QString &text)
-{
-    QHash<QString, QString> result;
-    addTextRow(&result, text);
-    return result;
-}
-
-QHash<QString, QString> detailFields(const QString &snapshot)
-{
-    QHash<QString, QString> fields = parsedDetails(snapshot);
-    auto *manager = DeviceManager::instance();
-    const QHash<QString, QString> basic = parsedDetails(manager->getDeviceDetails());
-    for (auto it = basic.constBegin(); it != basic.constEnd(); ++it) fields.insert(it.key(), it.value());
-    const QHash<QString, QString> extended = parsedDetails(manager->getExtendedDeviceDetails());
-    if (!extended.isEmpty()) {
-        const QString extendedSerial = extended.value(QStringLiteral("设备序列号"));
-        const QString serial = manager->deviceSerial();
-        if (extendedSerial.isEmpty() || extendedSerial == QStringLiteral("未知")
-            || serial.isEmpty() || extendedSerial == serial) {
-            for (auto it = extended.constBegin(); it != extended.constEnd(); ++it)
-                fields.insert(it.key(), it.value());
-        }
-    }
-    return fields;
-}
-
-bool isKnown(const QString &value)
-{
-    return !value.isEmpty() && value != QStringLiteral("未知")
-           && value != QStringLiteral("获取中…") && value != QStringLiteral("—");
 }
 
 enum UiState {
@@ -1230,19 +1176,8 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     auto *manager = DeviceManager::instance();
     connect(manager, &DeviceManager::deviceModeChanged,
             this, &DeviceCheckWindow::onDeviceModeChanged);
-    connect(manager, &DeviceManager::deviceDetailsUpdated,
+    connect(manager, &DeviceManager::deviceSnapshotUpdated,
             this, &DeviceCheckWindow::onDeviceInfoUpdated);
-    connect(manager, &DeviceManager::extendedDeviceDetailsUpdated,
-            this, [this](const QString &) {
-        updateDeviceCard();
-        if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
-    });
-    connect(manager, &DeviceManager::deviceSelectionChanged,
-            this, [this](const QString &) {
-        lastInfoSnapshot.clear();
-        updateDeviceCard();
-        if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
-    });
     connect(manager, &DeviceManager::manualPauseChanged,
             this, [this](bool) {
         updateUIForMode(DeviceManager::instance()->currentMode());
@@ -1252,8 +1187,7 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
 
     updateUIForMode(manager->currentMode());
 
-    const QString deviceInfo = manager->getDeviceDetails();
-    if (!deviceInfo.isEmpty()) onDeviceInfoUpdated(deviceInfo);
+    onDeviceInfoUpdated(manager->deviceSnapshot());
 }
 
 DeviceCheckWindow::~DeviceCheckWindow()
@@ -2592,21 +2526,18 @@ void DeviceCheckWindow::updateDeviceCard()
         return;
     }
 
-    const QHash<QString, QString> fields = detailFields(lastInfoSnapshot);
-    const bool hasFields = !fields.isEmpty();
+    const auto &snapshot = lastInfoSnapshot;
     const QString serial = manager->deviceSerial();
-    QString name = fields.value(QStringLiteral("设备名称"));
-    if (!isKnown(name)) name = manager->deviceDisplayName();
-    if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
-    if (!isKnown(name)) {
-        name = (hasFields || manualPaused) ? QStringLiteral("Android 设备")
-                                           : QStringLiteral("获取中…");
-    }
-    const QString missing = (hasFields || manualPaused)
+    QString name = snapshot.model;
+    if (name.isEmpty()) name = manager->deviceDisplayName();
+    if (name.isEmpty()) name = snapshot.codename;
+    if (name.isEmpty()) name = (snapshot.ready || manualPaused)
+        ? QStringLiteral("Android 设备") : QStringLiteral("获取中…");
+    const QString missing = (snapshot.ready || manualPaused)
         ? QStringLiteral("未知") : QStringLiteral("获取中…");
-    const QString codename = fields.value(QStringLiteral("设备代号"), missing);
-    const QString slot = fields.value(QStringLiteral("A/B 分区"), missing);
-    const QString unlock = fields.value(QStringLiteral("解锁状态"), missing);
+    const QString codename = DeviceInfoFormat::value(snapshot.codename, missing);
+    const QString slot = DeviceInfoFormat::slot(snapshot.slot, missing);
+    const QString unlock = DeviceInfoFormat::unlock(snapshot, missing);
 
     deviceNameLabel->setText(name);
     deviceNameLabel->setToolTip(name);
@@ -2625,8 +2556,8 @@ void DeviceCheckWindow::updateDeviceCard()
     slotValueLabel->setToolTip(slot);
     unlockValueLabel->setText(unlock);
     unlockValueLabel->setToolTip(unlock);
-    setTextColor(unlockValueLabel, unlock == QStringLiteral("已解锁") ? kGreenInk
-                               : unlock == QStringLiteral("未解锁") ? kAmberInk : kInk);
+    setTextColor(unlockValueLabel, snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? kGreenInk
+                               : snapshot.unlockState == DeviceManager::UnlockState::Locked ? kAmberInk : kInk);
 
     deviceCard->setToolTip(QStringLiteral("双击查看完整设备信息"));
     deviceCard->setAccessibleName(QStringLiteral("设备信息，双击查看详情"));
@@ -2785,7 +2716,7 @@ void DeviceCheckWindow::setDropHighlight(bool highlighted)
 void DeviceCheckWindow::updateUIForMode(DeviceManager::DeviceMode mode)
 {
     if (mode == DeviceManager::None) {
-        lastInfoSnapshot.clear();
+        lastInfoSnapshot = {};
         closeRebootPopup(false);
         closeDeviceDetails(false);
     } else if (operationInProgress) {
@@ -2802,46 +2733,29 @@ void DeviceCheckWindow::updateDetailsContent()
 {
     if (detailsValueLabels.isEmpty()) return;
     auto *manager = DeviceManager::instance();
-    const QHash<QString, QString> fields = detailFields(lastInfoSnapshot);
-    QString serial = manager->deviceSerial();
-    if (serial.isEmpty()) serial = fields.value(QStringLiteral("设备序列号"));
-    if (serial.isEmpty()) serial = QStringLiteral("未知");
-
-    QString name = fields.value(QStringLiteral("设备名称"));
-    if (!isKnown(name)) name = manager->deviceDisplayName();
-    if (!isKnown(name)) name = fields.value(QStringLiteral("设备代号"));
-    if (!isKnown(name)) name = QStringLiteral("未知");
-
-    const auto valueFor = [&fields](const QString &key) {
-        const QString value = fields.value(key).trimmed();
-        return value.isEmpty() ? QStringLiteral("未知") : value;
+    const auto &snapshot = lastInfoSnapshot;
+    const QString serial = DeviceInfoFormat::value(manager->deviceSerial());
+    QString name = snapshot.model;
+    if (name.isEmpty()) name = manager->deviceDisplayName();
+    if (name.isEmpty()) name = snapshot.codename;
+    const auto setValue = [this](const QString &key, const QString &value) {
+        detailsValueLabels.value(key)->setText(DeviceInfoFormat::value(value));
     };
-
-    detailsValueLabels.value(QStringLiteral("设备序列号"))->setText(serial);
-    detailsValueLabels.value(QStringLiteral("设备名称"))->setText(name);
-    detailsValueLabels.value(QStringLiteral("设备代号"))->setText(
-        valueFor(QStringLiteral("设备代号")));
-    detailsValueLabels.value(QStringLiteral("安卓版本"))->setText(
-        valueFor(QStringLiteral("安卓版本")));
-    detailsValueLabels.value(QStringLiteral("版本信息"))->setText(
-        valueFor(QStringLiteral("版本信息")));
-    detailsValueLabels.value(QStringLiteral("构建日期"))->setText(
-        valueFor(QStringLiteral("构建日期")));
-    detailsValueLabels.value(QStringLiteral("内核版本"))->setText(
-        valueFor(QStringLiteral("内核版本")));
-    detailsValueLabels.value(QStringLiteral("SELinux"))->setText(
-        valueFor(QStringLiteral("SELinux")));
-    const QString unlock = valueFor(QStringLiteral("解锁状态"));
-    detailsValueLabels.value(QStringLiteral("解锁状态"))->setText(unlock);
+    setValue(QStringLiteral("设备序列号"), serial);
+    setValue(QStringLiteral("设备名称"), name);
+    setValue(QStringLiteral("设备代号"), snapshot.codename);
+    setValue(QStringLiteral("安卓版本"), snapshot.androidVersion);
+    setValue(QStringLiteral("版本信息"), snapshot.versionInfo);
+    setValue(QStringLiteral("构建日期"), snapshot.buildDate);
+    setValue(QStringLiteral("内核版本"), snapshot.kernelVersion);
+    setValue(QStringLiteral("SELinux"), DeviceInfoFormat::selinux(snapshot.selinux));
+    setValue(QStringLiteral("解锁状态"), DeviceInfoFormat::unlock(snapshot));
     setTextColor(detailsValueLabels.value(QStringLiteral("解锁状态")),
-                 unlock == QStringLiteral("已解锁") ? kGreenInk
-                 : unlock == QStringLiteral("未解锁") ? kAmberInk : kInk);
-    detailsValueLabels.value(QStringLiteral("A/B 分区"))->setText(
-        valueFor(QStringLiteral("A/B 分区")));
-    detailsValueLabels.value(QStringLiteral("CPU 代号"))->setText(
-        valueFor(QStringLiteral("CPU 代号")));
-    detailsValueLabels.value(QStringLiteral("操作系统"))->setText(
-        valueFor(QStringLiteral("操作系统")));
+                 snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? kGreenInk
+                 : snapshot.unlockState == DeviceManager::UnlockState::Locked ? kAmberInk : kInk);
+    setValue(QStringLiteral("A/B 分区"), DeviceInfoFormat::slot(snapshot.slot));
+    setValue(QStringLiteral("CPU 代号"), snapshot.cpu);
+    setValue(QStringLiteral("操作系统"), QStringLiteral("Android ") + DeviceInfoFormat::value(snapshot.androidVersion));
 
     for (auto it = detailsValueLabels.constBegin(); it != detailsValueLabels.constEnd(); ++it)
         it.value()->setToolTip(it.value()->text());
@@ -2971,14 +2885,16 @@ void DeviceCheckWindow::onDeviceModeChanged(DeviceManager::DeviceMode mode)
     updateUIForMode(mode);
 }
 
-void DeviceCheckWindow::onDeviceInfoUpdated(const QString &info)
+void DeviceCheckWindow::onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot &snapshot)
 {
     if (DeviceManager::instance()->currentMode() == DeviceManager::None) {
-        lastInfoSnapshot.clear();
+        lastInfoSnapshot = {};
         updateDeviceCard();
         return;
     }
-    lastInfoSnapshot = info;
+    if (snapshot.mode != DeviceManager::instance()->currentMode()
+        || snapshot.targetSerial != DeviceManager::instance()->deviceSerial()) return;
+    lastInfoSnapshot = snapshot;
     updateDeviceCard();
     if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
 }

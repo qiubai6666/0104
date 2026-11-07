@@ -428,10 +428,17 @@ private slots:
         }
         DeviceManager::instance()->stopMonitoring();
         DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "TEST1234");
-        const QString deviceInfo = QStringLiteral(
-            "设备名称：测试设备\n设备代号：TEST\n安卓版本：16\nA/B 分区：a\n解锁状态：已解锁");
+        DeviceManager::DeviceSnapshot deviceInfo;
+        deviceInfo.mode = DeviceManager::ADB;
+        deviceInfo.targetSerial = QStringLiteral("TEST1234");
+        deviceInfo.ready = true;
+        deviceInfo.model = QStringLiteral("测试设备");
+        deviceInfo.codename = QStringLiteral("TEST");
+        deviceInfo.androidVersion = QStringLiteral("16");
+        deviceInfo.slot = DeviceManager::Slot::A;
+        deviceInfo.unlockState = DeviceManager::UnlockState::Unlocked;
         QVERIFY(QMetaObject::invokeMethod(&device, "onDeviceInfoUpdated", Qt::DirectConnection,
-            Q_ARG(QString, deviceInfo)));
+            Q_ARG(DeviceManager::DeviceSnapshot, deviceInfo)));
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         device.layout()->activate();
         QCOMPARE(device.size(), QSize(296, 406));

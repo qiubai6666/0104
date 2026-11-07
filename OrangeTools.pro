@@ -57,6 +57,7 @@ HEADERS += \
     src/ui/repairwindow.h \
     src/ui/payloadwindow.h \
     src/ui/devicecheckwindow.h \
+    src/ui/deviceinfoformat.h \
     src/ui/configwindow.h \
     src/services/downloadfilewriter.h \
     src/services/processmanager.h \

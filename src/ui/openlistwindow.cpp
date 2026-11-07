@@ -284,7 +284,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     });
     connect(m_installer,&OpenListInstaller::log,this,&OpenListWindow::log);
     connect(DeviceManager::instance(),&DeviceManager::deviceModeChanged,this,[this] { updateDevice(); });
-    connect(DeviceManager::instance(),&DeviceManager::deviceInfoUpdated,this,[this] { updateDevice(); });
+    connect(DeviceManager::instance(),&DeviceManager::deviceSnapshotUpdated,this,[this] { updateDevice(); });
     DeviceManager::instance()->ensureAdbOnlyMonitoring();
     connect(this,&QObject::destroyed,DeviceManager::instance(),[] { DeviceManager::instance()->releaseAdbOnlyMonitoring(); });
     updateDevice(); QTimer::singleShot(0,this,&OpenListWindow::beginListing);

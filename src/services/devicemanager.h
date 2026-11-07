@@ -11,6 +11,7 @@
 #include <QVector>
 #include <QSet>
 #include <functional>
+#include <tuple>
 
 // 共享设备监控：轮询 ADB/Fastboot，缓存信息，并以信号通知窗口。
 // 窗口必须成对申请/释放监控；刷写分区时暂停监控以避免命令冲突。
@@ -27,6 +28,28 @@ public:
         None,
         ADB,
         Fastboot
+    };
+
+    enum class Slot { Unknown, None, A, B };
+    enum class UnlockState { Unknown, Locked, Unlocked };
+    struct DeviceSnapshot {
+        DeviceMode mode = None;
+        QString targetSerial; // 查询绑定的目标，独立于设备报告的序列号。
+        bool ready = false;   // 已完成采集；空字段表示本轮未取得该值。
+        QString serial, model, codename, androidVersion, versionInfo;
+        QString buildDate, kernelVersion, cpu, selinux, verifiedBootState;
+        Slot slot = Slot::Unknown;
+        UnlockState unlockState = UnlockState::Unknown;
+        bool operator==(const DeviceSnapshot &other) const
+        {
+            return std::tie(mode, targetSerial, ready, serial, model, codename, androidVersion,
+                            versionInfo, buildDate, kernelVersion, cpu, selinux, verifiedBootState,
+                            slot, unlockState)
+                == std::tie(other.mode, other.targetSerial, other.ready, other.serial, other.model,
+                            other.codename, other.androidVersion, other.versionInfo, other.buildDate,
+                            other.kernelVersion, other.cpu, other.selinux, other.verifiedBootState,
+                            other.slot, other.unlockState);
+        }
     };
 
     // 选择器展示项：在线设备可操作，未授权/离线设备仅展示并给出提示。
@@ -48,10 +71,7 @@ public:
     DeviceMode currentMode() const { return m_currentMode; }
 
     // 获取设备信息
-    QString getDeviceInfo() const;
-    // Five-row detection snapshot; keep the legacy snapshot for existing consumers.
-    QString getDeviceDetails() const { return m_deviceDetails; }
-    QString getExtendedDeviceDetails() const { return m_extendedDeviceDetails; }
+    DeviceSnapshot deviceSnapshot() const { return m_snapshot; }
     QString deviceSerial() const { return m_deviceSerial; }
     QStringList deviceSerials() const { return m_deviceSerials; }
     QVector<DeviceEntry> deviceEntries() const { return m_deviceEntries; }
@@ -119,9 +139,7 @@ signals:
     void deviceModeChanged(DeviceMode mode);
 
     // 设备信息更新信号
-    void deviceInfoUpdated(const QString &info);
-    void deviceDetailsUpdated(const QString &details);
-    void extendedDeviceDetailsUpdated(const QString &details);
+    void deviceSnapshotUpdated(const DeviceManager::DeviceSnapshot &snapshot);
     // 设备列表（含未授权/离线项）或当前目标发生变化，供选择器刷新。
     void deviceListChanged();
     void deviceSelectionChanged(const QString &serial);
@@ -169,6 +187,8 @@ private:
     void startInfoStep(int step);
     void finishInfoStep(bool success, const QString &output);
     void finishAdbInfoQuery(const QString &output);
+    void publishSnapshot(DeviceSnapshot snapshot);
+    void invalidateSnapshot();
     void completeAdbProbe(bool success, const QString &output, const QString &diagnostics);
     bool holdMissingAdbTarget(const QVector<DeviceEntry> &entries);
     void setDetectionWarning(const QString &warning);
@@ -218,9 +238,7 @@ private:
     int m_fastbootMissStreak = 0;
     int m_adbMissStreak = 0;
     QString m_detectionWarning;
-    QString m_deviceInfo;
-    QString m_deviceDetails;
-    QString m_extendedDeviceDetails;
+    DeviceSnapshot m_snapshot;
     QString m_deviceSerial;
     QString m_deviceDisplayName;
     QStringList m_deviceSerials;
@@ -237,9 +255,9 @@ private:
     int m_infoStep = 0;
 
     // 异步设备信息查询中间变量
-    QString m_pendingDevice;
-    QString m_pendingSlot;
-    QString m_pendingUnlock;
+    DeviceSnapshot m_pendingSnapshot;
 };
+
+Q_DECLARE_METATYPE(DeviceManager::DeviceSnapshot)
 
 #endif // DEVICEMANAGER_H

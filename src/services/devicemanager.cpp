@@ -285,6 +285,7 @@ DeviceManager::DeviceManager(QObject *parent)
     , m_adbOnlyRefCount(0)
     , m_isPaused(false)
 {
+    qRegisterMetaType<DeviceManager::DeviceSnapshot>("DeviceManager::DeviceSnapshot");
     // 创建定时器
     m_checkTimer = new QTimer(this);
     connect(m_checkTimer, &QTimer::timeout, this, &DeviceManager::checkDeviceStatus);
@@ -613,11 +614,6 @@ bool DeviceManager::externalFastbootRunning() const
 bool DeviceManager::isDeviceConnected() const
 {
     return m_currentMode != None;
-}
-
-QString DeviceManager::getDeviceInfo() const
-{
-    return m_deviceInfo;
 }
 
 void DeviceManager::checkDeviceStatus()
@@ -1011,13 +1007,7 @@ void DeviceManager::setDetectedEntries(DeviceMode mode, const QVector<DeviceEntr
         ++m_probeGeneration;
         m_infoRefreshTimer.invalidate();
         cancelInfoQuery();
-        m_deviceInfo.clear();
-        m_deviceDetails.clear();
-        m_extendedDeviceDetails.clear();
-        // Invalidate cached UI data even when one device replaces another.
-        emit deviceInfoUpdated(QString());
-        emit deviceDetailsUpdated(QString());
-        emit extendedDeviceDetailsUpdated(QString());
+        invalidateSnapshot();
     }
     if (listChanged) emit deviceListChanged();
     if (modeChanged) emit deviceModeChanged(mode);
@@ -1091,12 +1081,7 @@ bool DeviceManager::selectDevice(const QString &serial, QString *error)
     m_deviceSerial = target;
     // 列表中的型号可立即显示，不必等待完整信息查询。
     m_deviceDisplayName = selected->model;
-    m_deviceInfo.clear();
-    m_deviceDetails.clear();
-    m_extendedDeviceDetails.clear();
-    emit deviceInfoUpdated(QString());
-    emit deviceDetailsUpdated(QString());
-    emit extendedDeviceDetailsUpdated(QString());
+    invalidateSnapshot();
     emit deviceSelectionChanged(target);
     if (!m_isPaused) updateDeviceInfo();
     return true;
@@ -1193,13 +1178,8 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
             finish(TargetPresence::Unknown, QStringLiteral("设备连接复核失败，未执行后续命令。"));
             return;
         }
-        QStringList serials;
-        for (const QString &line : output.split(lineSplitter(), Qt::SkipEmptyParts)) {
-            const QStringList fields = line.trimmed().split(fieldSplitter(), Qt::SkipEmptyParts);
-            if (fields.size() >= 2 && fields[1] == (mode == ADB ? "device" : "fastboot"))
-                serials.append(fields[0]);
-        }
-        serials.removeDuplicates();
+        const QStringList serials = operableSerials(mode == ADB
+            ? parseAdbEntries(output) : parseFastbootEntries(output));
         finish(serials.contains(serial) ? TargetPresence::Present : TargetPresence::Absent,
                QString());
     });
@@ -1234,32 +1214,45 @@ bool DeviceManager::cancelInfoQuery()
     return m_infoProcess->state() == QProcess::NotRunning;
 }
 
+void DeviceManager::invalidateSnapshot()
+{
+    m_pendingSnapshot = {};
+    DeviceSnapshot snapshot;
+    snapshot.mode = m_currentMode;
+    snapshot.targetSerial = m_deviceSerial;
+    if (snapshot == m_snapshot) return;
+    m_snapshot = snapshot;
+    emit deviceSnapshotUpdated(snapshot);
+}
+
+void DeviceManager::publishSnapshot(DeviceSnapshot snapshot)
+{
+    m_infoWatchdog->stop();
+    m_infoQueryActive = false;
+    m_infoRefreshTimer.start();
+    snapshot.mode = m_currentMode;
+    snapshot.targetSerial = m_deviceSerial;
+    snapshot.ready = true;
+    if (!snapshot.model.isEmpty()) m_deviceDisplayName = snapshot.model;
+    if (snapshot == m_snapshot) return;
+    m_snapshot = snapshot;
+    // Publish a value copy: an observer may select another device or start a query.
+    emit deviceSnapshotUpdated(snapshot);
+}
+
 void DeviceManager::publishDetailsFallback()
 {
     m_infoWatchdog->stop();
     m_infoQueryActive = false;
     m_infoRefreshTimer.start();
-    if (!m_deviceDetails.isEmpty()) return;
-    const QString device = m_pendingDevice.isEmpty() ? QStringLiteral("未知") : m_pendingDevice;
-    const QString slot = m_pendingSlot.isEmpty() ? QStringLiteral("未知") : m_pendingSlot;
-    const QString unlock = m_pendingUnlock.isEmpty() ? QStringLiteral("未知") : m_pendingUnlock;
-    const QString info = QStringLiteral("代号:%1\n分区:%2\n解锁:%3").arg(device, slot, unlock);
-    const QString details = QStringLiteral("设备代号：%1\n活动分区：%2\n解锁状态：%3")
-                                .arg(device, slot, unlock);
-    if (info != m_deviceInfo) {
-        m_deviceInfo = info;
-        emit deviceInfoUpdated(info);
-    }
-    if (details != m_deviceDetails) {
-        m_deviceDetails = details;
-        emit deviceDetailsUpdated(details);
-    }
+    if (m_snapshot.ready) return;
+    publishSnapshot(m_pendingSnapshot);
 }
 
 void DeviceManager::publishUnknownDetailsFallback()
 {
-    if (m_currentMode == None || m_infoQueryActive || !m_deviceDetails.isEmpty()) return;
-    m_pendingDevice = m_pendingSlot = m_pendingUnlock = QStringLiteral("未知");
+    if (m_currentMode == None || m_infoQueryActive || m_snapshot.ready) return;
+    m_pendingSnapshot = {};
     publishDetailsFallback();
 }
 
@@ -1300,8 +1293,7 @@ void DeviceManager::updatePolledDeviceInfo()
     // snapshot so an idle connected device does not repeat property queries
     // on each tick. Empty details retry sooner so a transient failure does not
     // leave the card on “获取中…” for a full refresh interval.
-    const int interval = m_deviceDetails.isEmpty() ? kInfoEmptyRetryMs
-                                                   : DEVICE_INFO_REFRESH_INTERVAL;
+    const int interval = !m_snapshot.ready ? kInfoEmptyRetryMs : DEVICE_INFO_REFRESH_INTERVAL;
     if (m_infoRefreshTimer.isValid() && m_infoRefreshTimer.elapsed() < interval) return;
     updateDeviceInfo();
 }
@@ -1322,6 +1314,7 @@ void DeviceManager::updateDeviceInfo()
     }
     // Polling checks connectivity, but must not interrupt a slow property query.
     if (m_infoQueryActive && m_infoMode == m_currentMode && m_infoSerial == m_deviceSerial) return;
+    m_pendingSnapshot = {};
     // 新查询开始前确保旧 getvar 已退出；否则宁可推迟，也不叠加 USB 命令。
     if (!cancelInfoQuery()) {
         const quint64 generation = m_infoGeneration;
@@ -1339,7 +1332,6 @@ void DeviceManager::updateDeviceInfo()
     m_infoQueryActive = true;
     m_infoMode = m_currentMode;
     m_infoSerial = m_deviceSerial;
-    m_pendingDevice = m_pendingSlot = m_pendingUnlock = QStringLiteral("未知");
     m_infoWatchdog->start(environmentTimeout("ORANGE_DEVICE_INFO_TIMEOUT_MS",
         m_currentMode == Fastboot ? kInfoWatchdogFastbootMs : kInfoWatchdogAdbMs));
     startInfoStep(0);
@@ -1480,42 +1472,19 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
         }
     }
     if (found) {
-        if (m_infoStep == 0 && !value.isEmpty()) m_pendingDevice = value;
+        if (m_infoStep == 0 && !value.isEmpty()) m_pendingSnapshot.codename = value;
         else if (m_infoStep == 1) {
-            if (value == "a" || value == "_a") m_pendingSlot = "a";
-            else if (value == "b" || value == "_b") m_pendingSlot = "b";
+            if (value == "a" || value == "_a") m_pendingSnapshot.slot = Slot::A;
+            else if (value == "b" || value == "_b") m_pendingSnapshot.slot = Slot::B;
         } else if (m_infoStep == 2) {
             if (value == "yes")
-                m_pendingUnlock = "已解锁";
+                m_pendingSnapshot.unlockState = UnlockState::Unlocked;
             else if (value == "no")
-                m_pendingUnlock = "未解锁";
-        }
-    }
-    if (m_infoStep == 2) {
-        // Keep the compact legacy snapshot for existing consumers while the
-        // detection panel uses the dedicated three-field details signal.
-        const QString info = QString("代号:%1\n分区:%2\n解锁:%3")
-                                  .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
-        if (info != m_deviceInfo) {
-            m_deviceInfo = info;
-            const quint64 generation = m_infoGeneration;
-            emit deviceInfoUpdated(info);
-            if (!m_infoQueryActive || generation != m_infoGeneration) return;
+                m_pendingSnapshot.unlockState = UnlockState::Locked;
         }
     }
     if (m_infoStep < 2) { startInfoStep(m_infoStep + 1); return; }
-
-    const QString details = QString("设备代号：%1\n活动分区：%2\n解锁状态：%3")
-                                .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
-    if (details != m_deviceDetails) {
-        m_deviceDetails = details;
-        const quint64 generation = m_infoGeneration;
-        emit deviceDetailsUpdated(details);
-        if (!m_infoQueryActive || generation != m_infoGeneration) return;
-    }
-    m_infoWatchdog->stop();
-    m_infoRefreshTimer.start();
-    m_infoQueryActive = false;
+    publishSnapshot(m_pendingSnapshot);
 }
 
 void DeviceManager::markFastbootInfoFault(const QString &serial, const QString &reason)
@@ -1534,45 +1503,31 @@ void DeviceManager::finishAdbInfoQuery(const QString &output)
         const auto match = propertyLine.match(line);
         if (match.hasMatch()) props.insert(match.captured(1), match.captured(2).trimmed());
     }
-    auto property = [&props](const QStringList &keys, const QString &fallback = QStringLiteral("未知")) {
+    auto property = [&props](const QStringList &keys, const QString &fallback = QString()) {
         for (const QString &key : keys) {
             const QString value = props.value(key);
             if (!value.isEmpty()) return value;
         }
         return fallback;
     };
-    m_pendingDevice = property({"ro.product.device"});
+    m_pendingSnapshot.codename = property({"ro.product.device", "ro.product.odm.device"});
     if (sections.contains(QStringLiteral("PROPS")) && !props.isEmpty()
         && (props.contains(QStringLiteral("ro.boot.slot_suffix"))
             || !sections.value(QStringLiteral("PROPS")).contains(QStringLiteral("[ro.boot.slot_suffix]:")))) {
         const QString slot = props.value(QStringLiteral("ro.boot.slot_suffix"));
-        if (slot == "a" || slot == "_a") m_pendingSlot = "a";
-        else if (slot == "b" || slot == "_b") m_pendingSlot = "b";
-        else if (slot.isEmpty()) m_pendingSlot = QStringLiteral("无");
+        if (slot == "a" || slot == "_a") m_pendingSnapshot.slot = Slot::A;
+        else if (slot == "b" || slot == "_b") m_pendingSnapshot.slot = Slot::B;
+        else if (slot.isEmpty()) m_pendingSnapshot.slot = Slot::None;
     }
     const QString verified = props.value(QStringLiteral("ro.boot.verifiedbootstate"));
-    if (verified == "orange") m_pendingUnlock = QStringLiteral("已解锁");
-    else if (verified == "green") m_pendingUnlock = QStringLiteral("未解锁");
-    const quint64 generation = m_infoGeneration;
-    const QString info = QStringLiteral("代号:%1\n分区:%2\n解锁:%3")
-        .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
-    const QString basic = QStringLiteral("设备代号：%1\n活动分区：%2\n解锁状态：%3")
-        .arg(m_pendingDevice, m_pendingSlot, m_pendingUnlock);
-    if (info != m_deviceInfo) {
-        m_deviceInfo = info;
-        emit deviceInfoUpdated(info);
-        if (!isCurrentInfoQuery(generation, m_infoProcess, m_infoStep)) return;
-    }
-    if (basic != m_deviceDetails) {
-        m_deviceDetails = basic;
-        emit deviceDetailsUpdated(basic);
-        if (!isCurrentInfoQuery(generation, m_infoProcess, m_infoStep)) return;
-    }
+    if (verified == "orange") m_pendingSnapshot.unlockState = UnlockState::Unlocked;
+    else if (verified == "green") m_pendingSnapshot.unlockState = UnlockState::Locked;
+    m_pendingSnapshot.verifiedBootState = verified;
     auto singleValue = [&sections](const QString &key, const QString &fallback) {
         const QString value = sections.value(key);
         return value.isEmpty() || value.contains(QLatin1Char('\n')) ? fallback : value;
     };
-    const QString kernelVersion = singleValue(QStringLiteral("KERNEL"), QStringLiteral("未知"));
+    const QString kernelVersion = singleValue(QStringLiteral("KERNEL"), QString());
     const QString selinuxStatus = singleValue(QStringLiteral("SELINUX"),
         property({"ro.boot.selinux", "ro.build.version.selinux"}));
     QString buildDate = property({"ro.build.date", "ro.product.build.date", "ro.system.build.date"});
@@ -1582,7 +1537,6 @@ void DeviceManager::finishAdbInfoQuery(const QString &output)
         const auto match = full.match(version);
         buildDate = match.hasMatch() ? match.captured(0).trimmed() : version;
     }
-    const QString unlock = m_pendingUnlock == QStringLiteral("未知") ? property({"ro.boot.verifiedbootstate"}) : m_pendingUnlock;
     const QString manufacturer = property({"ro.product.manufacturer", "ro.product.brand", "ro.product.vendor.brand"}, QString());
     const QString model = property({"ro.product.marketname", "ro.config.marketing_name", "ro.product.model"});
     const QString miuiVersion = property({"ro.miui.ui.version.name", "ro.miui.ui.version.code"}, QString());
@@ -1597,28 +1551,13 @@ void DeviceManager::finishAdbInfoQuery(const QString &output)
     const QString versionInfo = isXiaomi
         ? property({"ro.build.version.incremental", "ro.build.version.ota", "ro.miui.build.version", "ro.build.display.id.show", "ro.build.display.id", "ro.build.version.miui"})
         : property({"ro.build.display.id.show", "ro.build.display.id", "ro.build.version.oplusrom", "ro.build.version.oplusrom.display", "ro.build.version.miui", "ro.build.version.incremental", "ro.build.version.ota"});
-    const QString details = QStringLiteral(
-        "设备序列号：%1\n设备名称：%2\n设备代号：%3\n安卓版本：%4\n解锁状态：%5\n版本信息：%6\n构建日期：%7\n内核版本：%8\nA/B 分区：%9\nCPU 代号：%10\n操作系统：Android %4\nSELinux：%11")
-        .arg(property({"ro.serialno", "ro.boot.serialno"}, m_deviceSerial))
-        .arg(model)
-        .arg(property({"ro.product.device", "ro.product.odm.device"}, m_pendingDevice))
-        .arg(property({"ro.build.version.release", "ro.product.build.version.release"}))
-        .arg(unlock == QStringLiteral("orange") ? QStringLiteral("已解锁") : unlock == QStringLiteral("green") ? QStringLiteral("未解锁") : unlock)
-        .arg(versionInfo)
-        .arg(buildDate)
-        .arg(kernelVersion)
-        .arg(m_pendingSlot)
-        .arg(property({"ro.product.board", "ro.board.platform", "ro.hardware", "ro.product.cpu.abi"}))
-        .arg(selinuxStatus == QStringLiteral("Enforcing") ? QStringLiteral("严格模式") :
-             selinuxStatus == QStringLiteral("Permissive") ? QStringLiteral("宽容模式") :
-             selinuxStatus == QStringLiteral("Disabled") ? QStringLiteral("已禁用") : selinuxStatus);
-    // Finish the batch before notifying observers; a slot may start a new one.
-    m_infoWatchdog->stop();
-    m_infoRefreshTimer.start();
-    m_infoQueryActive = false;
-    if (model != QStringLiteral("未知")) m_deviceDisplayName = model;
-    if (details != m_extendedDeviceDetails) {
-        m_extendedDeviceDetails = details;
-        emit extendedDeviceDetailsUpdated(details);
-    }
+    m_pendingSnapshot.serial = property({"ro.serialno", "ro.boot.serialno"}, m_deviceSerial);
+    m_pendingSnapshot.model = model;
+    m_pendingSnapshot.androidVersion = property({"ro.build.version.release", "ro.product.build.version.release"});
+    m_pendingSnapshot.versionInfo = versionInfo;
+    m_pendingSnapshot.buildDate = buildDate;
+    m_pendingSnapshot.kernelVersion = kernelVersion;
+    m_pendingSnapshot.cpu = property({"ro.product.board", "ro.board.platform", "ro.hardware", "ro.product.cpu.abi"});
+    m_pendingSnapshot.selinux = selinuxStatus;
+    publishSnapshot(m_pendingSnapshot);
 }

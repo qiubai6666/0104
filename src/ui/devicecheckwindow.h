@@ -50,7 +50,7 @@ private slots:
     void onFlashInitBootClicked();
     void onToggleDetectionPauseClicked();
     void onDeviceModeChanged(DeviceManager::DeviceMode mode);
-    void onDeviceInfoUpdated(const QString &info);
+    void onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot &snapshot);
     void restoreOpacity();
     bool eventFilter(QObject *watched, QEvent *event) override;
 
@@ -245,7 +245,7 @@ private:
     QLabel *detailsSubLabel = nullptr;
     QLabel *detailsScrollHint = nullptr;
     QHash<QString, QLabel *> detailsValueLabels;
-    QString lastInfoSnapshot;
+    DeviceManager::DeviceSnapshot lastInfoSnapshot;
     QString operationLabelText;
     bool operationInProgress = false;
     bool monitoringPausedByOperation = false;

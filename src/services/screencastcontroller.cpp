@@ -44,7 +44,7 @@ ScreenCastController::ScreenCastController(QObject *parent) : QObject(parent)
     auto *manager = DeviceManager::instance();
     connect(manager, &DeviceManager::deviceModeChanged, this, [this] { checkDevice(); });
     // Includes serial replacement without a mode change.
-    connect(manager, &DeviceManager::deviceInfoUpdated, this, [this] { checkDevice(); });
+    connect(manager, &DeviceManager::deviceSnapshotUpdated, this, [this] { checkDevice(); });
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed,
             this, [this](bool held) {
                 if (held) {

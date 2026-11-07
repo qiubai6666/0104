@@ -2124,17 +2124,26 @@ void DeviceOperationTests::imgExtractionStopsSafely()
     awaitAdb(detector);
     QVERIFY(putFile(fixturePath + "/img-behavior.txt", behavior));
     MenuWidget menu;
-    menu.imgTimeoutMs = 150;
+    menu.imgTimeoutMs = 5000;
     menu.imgDesktopForTest = fixturePath;
     if (behavior == "start-fail") adbOverride = fixturePath + "/missing-adb.exe";
     menu.extractImg();
+    const QString listing = QString::fromUtf8(QJsonDocument(QJsonArray{
+        "adb", "-s", "mock-serial", "shell", "ls", "-t", "-1", "/sdcard/Download/*.img"}).toJson(QJsonDocument::Compact));
+    // Wait for the fake command to enter its hanging state before expiring it;
+    // a short wall-clock timeout can kill Windows process startup instead.
+    if (behavior == "ls-hang" || behavior == "pull-hang") {
+        QTRY_VERIFY(audit().contains(listing));
+        if (behavior == "pull-hang")
+            QTRY_VERIFY(audit().contains("[\"adb\",\"-s\",\"mock-serial\",\"pull\""));
+        QVERIFY(menu.imgWatchdog.isActive());
+        QVERIFY(QMetaObject::invokeMethod(&menu.imgWatchdog, "timeout", Qt::DirectConnection));
+    }
     QTRY_VERIFY_WITH_TIMEOUT(menu.imgSerial.isEmpty(), 5000);
     QVERIFY(!DeviceOperationLease::owner());
     QVERIFY(menu.buttons[MenuWidget::ExtractImg]->isEnabled());
     QVERIFY(!menu.imgWatchdog.isActive());
     QVERIFY(menu.imgProcess && menu.imgProcess->state() == QProcess::NotRunning);
-    const QString listing = QString::fromUtf8(QJsonDocument(QJsonArray{
-        "adb", "-s", "mock-serial", "shell", "ls", "-t", "-1", "/sdcard/Download/*.img"}).toJson(QJsonDocument::Compact));
     if (behavior != "start-fail") QVERIFY(audit().contains(listing));
     if (behavior == "pull-hang") {
         QVERIFY(audit().contains("[\"adb\",\"-s\",\"mock-serial\",\"pull\""));
@@ -2296,7 +2305,7 @@ void DeviceOperationTests::cleanup()
     manager->m_isPaused = false;
     manager->m_isChecking = false;
     manager->setDetectedDevice(DeviceManager::None, {});
-    manager->m_deviceInfo.clear();
+    manager->m_snapshot = {};
     PayloadWindow::setOutputRootForTest(QString());
     fixture.reset();
     QVERIFY2(!sessionLeaked, "CMD console session leaked across tests");

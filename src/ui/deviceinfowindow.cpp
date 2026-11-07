@@ -1,3 +1,4 @@
+#include "deviceinfoformat.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
 #include "asyncprocess.h"
@@ -8,7 +9,6 @@
 #include <QGuiApplication>
 #include <QCoreApplication>
 #include <QDebug>
-#include <QRegularExpression>
 #include <QDragEnterEvent>
 #include <QDropEvent>
 #include <QMimeData>
@@ -152,7 +152,6 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
     : QWidget(parent)
     , isDragging(false)
     , opacityTimer(nullptr)
-    , queryProcess(nullptr)
     , transferProcess(nullptr)
     , transferIndex(0)
     , transferSuccessCount(0)
@@ -173,9 +172,6 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
     opacityTimer->setSingleShot(true);
     connect(opacityTimer, &QTimer::timeout, this, &DeviceInfoWindow::restoreOpacity);
     
-    queryTimer = new QTimer(this);
-    queryTimer->setSingleShot(true);
-    queryTimer->setInterval(5000);
     setupUI();
     
     // 创建 scrcpy 进程对象
@@ -190,13 +186,12 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
     // 连接设备管理器的信号
     connect(DeviceManager::instance(), &DeviceManager::deviceModeChanged,
             this, &DeviceInfoWindow::onDeviceModeChanged);
-    connect(DeviceManager::instance(), &DeviceManager::deviceInfoUpdated,
+    connect(DeviceManager::instance(), &DeviceManager::deviceSnapshotUpdated,
             this, &DeviceInfoWindow::onDeviceInfoUpdated);
     
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, this, [this](bool held) {
-        if (held) cancelDeviceQuery();
-        else if (DeviceManager::instance()->currentMode() == DeviceManager::ADB)
-            onDeviceInfoUpdated(DeviceManager::instance()->getDeviceInfo());
+        if (!held && DeviceManager::instance()->currentMode() == DeviceManager::ADB)
+            onDeviceInfoUpdated(DeviceManager::instance()->deviceSnapshot());
     });
 
     // 确保设备监控已启动（仅 ADB 检测）
@@ -209,7 +204,7 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
         if (currentMode == DeviceManager::ADB) {
             showDeviceInfo();
             // 立即显示设备信息
-            onDeviceInfoUpdated(DeviceManager::instance()->getDeviceInfo());
+            onDeviceInfoUpdated(DeviceManager::instance()->deviceSnapshot());
             // 启动 scrcpy
             startScrcpy();
         } else {
@@ -221,7 +216,6 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
 
 DeviceInfoWindow::~DeviceInfoWindow()
 {
-    cancelDeviceQuery();
     disconnect(DeviceOperationLease::instance(), nullptr, this, nullptr);
     disconnect(scrcpyProcess, nullptr, this, nullptr);
     // 终止scrcpy进程
@@ -357,136 +351,30 @@ void DeviceInfoWindow::onDeviceModeChanged(DeviceManager::DeviceMode mode)
 {
     if (mode == DeviceManager::ADB) {
         showDeviceInfo();
-        onDeviceInfoUpdated(DeviceManager::instance()->getDeviceInfo());
+        onDeviceInfoUpdated(DeviceManager::instance()->deviceSnapshot());
         startScrcpy();
     } else {
-        cancelDeviceQuery();
         showNoDeviceMessage();
         if (scrcpyProcess->state() != QProcess::NotRunning) scrcpyProcess->kill();
     }
 }
 
-void DeviceInfoWindow::cancelDeviceQuery()
-{
-    ++queryGeneration;
-    queryActive = false;
-    queryTimer->stop();
-    disconnect(queryTimer, nullptr, this, nullptr);
-    QProcess *old = queryProcess;
-    queryProcess = nullptr;
-    if (old) {
-        // Invalidate and disconnect BEFORE kill: finished can run synchronously.
-        disconnect(old, nullptr, this, nullptr);
-        AsyncProcess::dispose(old);
-    }
-}
-
-bool DeviceInfoWindow::isCurrentDeviceQuery(quint64 generation, QProcess *process, int step) const
-{
-    return queryActive && generation == queryGeneration && process == queryProcess && step == queryStep &&
-           DeviceManager::instance()->currentMode() == DeviceManager::ADB &&
-           DeviceManager::instance()->deviceSerial() == querySerial && !DeviceOperationLease::busyFor();
-}
-
-void DeviceInfoWindow::onDeviceInfoUpdated(const QString &info)
+void DeviceInfoWindow::onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot &snapshot)
 {
     auto *manager = DeviceManager::instance();
-    // An empty snapshot invalidates both mode changes and same-mode device replacement.
-    if (info.isEmpty()) {
-        cancelDeviceQuery();
-        pendingModel = pendingVersion = pendingCodename = pendingSlot = pendingUnlock = QStringLiteral("未知");
-        if (manager->currentMode() == DeviceManager::ADB) {
-            showDeviceInfo();
-            updateDeviceLabels(pendingModel, pendingCodename, pendingVersion, pendingSlot, pendingUnlock);
-        } else showNoDeviceMessage();
-        if (scrcpySerial != manager->deviceSerial() && scrcpyProcess->state() != QProcess::NotRunning)
-            scrcpyProcess->kill();
+    if (snapshot.mode != manager->currentMode() || snapshot.targetSerial != manager->deviceSerial()) return;
+    if (manager->currentMode() != DeviceManager::ADB) {
+        showNoDeviceMessage();
+        if (scrcpyProcess->state() != QProcess::NotRunning) scrcpyProcess->kill();
         return;
     }
-    if (manager->currentMode() != DeviceManager::ADB) { cancelDeviceQuery(); return; }
-    if (DeviceOperationLease::busyFor()) { cancelDeviceQuery(); return; }
-    pendingCodename = pendingSlot = pendingUnlock = QStringLiteral("未知");
-    for (const QString &line : info.split('\n')) {
-        if (line.startsWith("代号:")) pendingCodename = line.mid(3).trimmed();
-        else if (line.startsWith("分区:")) pendingSlot = line.mid(3).trimmed();
-        else if (line.startsWith("解锁:")) pendingUnlock = line.mid(3).trimmed();
-    }
-    // A slow model/version chain belongs to this device, not to each polling tick.
-    if (queryActive && querySerial == manager->deviceSerial()) return;
-    cancelDeviceQuery();
-    querySerial = manager->deviceSerial();
-    queryActive = true;
-    pendingModel = pendingVersion = QStringLiteral("未知");
-    startDeviceQueryStep(0);
+    if (scrcpySerial != snapshot.targetSerial && scrcpyProcess->state() != QProcess::NotRunning)
+        scrcpyProcess->kill();
+    showDeviceInfo();
+    updateDeviceLabels(DeviceInfoFormat::value(snapshot.model), DeviceInfoFormat::value(snapshot.codename),
+                       DeviceInfoFormat::value(snapshot.androidVersion), DeviceInfoFormat::slot(snapshot.slot),
+                       DeviceInfoFormat::unlock(snapshot));
     startScrcpy();
-}
-
-void DeviceInfoWindow::startDeviceQueryStep(int step)
-{
-    queryStep = step;
-    if (queryProcess) {
-        disconnect(queryProcess, nullptr, this, nullptr);
-        queryProcess->deleteLater();
-    }
-    QProcess *process = ProcessManager::createProcess(this);
-    queryProcess = process;
-    process->setWorkingDirectory(ResourceExtractor::getResourcePath());
-    const quint64 generation = queryGeneration;
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, generation, step](int code, QProcess::ExitStatus status) {
-        if (isCurrentDeviceQuery(generation, process, step))
-            finishDeviceQueryStep(status == QProcess::NormalExit && code == 0,
-                                  QString::fromLocal8Bit(process->readAllStandardOutput()));
-    });
-    connect(process, &QProcess::errorOccurred, this,
-            [this, process, generation, step](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart && isCurrentDeviceQuery(generation, process, step))
-            finishDeviceQueryStep(false, QString());
-    });
-    disconnect(queryTimer, nullptr, this, nullptr);
-    connect(queryTimer, &QTimer::timeout, this, [this, process, generation, step]() {
-        if (isCurrentDeviceQuery(generation, process, step)) finishDeviceQueryStep(false, QString());
-    });
-    QStringList args;
-    if (!querySerial.isEmpty()) args << "-s" << querySerial;
-    args << "shell" << "getprop" << (step == 0 ? "ro.product.model" : "ro.build.version.release");
-    queryTimer->start();
-    process->start(ResourceExtractor::getAdbPath(), args);
-}
-
-void DeviceInfoWindow::finishDeviceQueryStep(bool success, const QString &output)
-{
-    queryTimer->stop();
-    disconnect(queryProcess, nullptr, this, nullptr);
-    if (queryProcess->state() != QProcess::NotRunning) {
-        const quint64 generation = queryGeneration;
-        QProcess *process = queryProcess;
-        process->kill();
-        AsyncProcess::waitForStopped({process}, this, -1,
-            [this, generation, process, success, output](bool) {
-                if (generation == queryGeneration && queryProcess == process)
-                    finishDeviceQueryStep(success, output);
-            });
-        return;
-    }
-    const QString value = output.trimmed();
-    const QString validated = success && !value.isEmpty() && !value.contains('\n') && !value.contains('\r')
-        ? value : QStringLiteral("未知");
-    if (queryStep == 0) { pendingModel = validated; startDeviceQueryStep(1); return; }
-    pendingVersion = validated;
-    queryActive = false;
-    queryProcess->deleteLater();
-    queryProcess = nullptr;
-    updateDeviceLabels(pendingModel, pendingCodename, pendingVersion, pendingSlot, pendingUnlock);
-    if (pendingModel == QStringLiteral("未知") || pendingVersion == QStringLiteral("未知")) {
-        const quint64 generation = queryGeneration;
-        QTimer::singleShot(1000, this, [this, generation]() {
-            if (generation == queryGeneration && !queryActive && !DeviceOperationLease::busyFor() &&
-                DeviceManager::instance()->currentMode() == DeviceManager::ADB &&
-                DeviceManager::instance()->deviceSerial() == querySerial)
-                onDeviceInfoUpdated(DeviceManager::instance()->getDeviceInfo());
-        });
-    }
 }
 
 void DeviceInfoWindow::updateDeviceLabels(const QString &model, const QString &codename, 

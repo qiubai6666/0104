@@ -587,8 +587,8 @@ void MenuWidget::setupUI()
             this, &MenuWidget::updateDeviceRow);
     connect(deviceManager, &DeviceManager::deviceSelectionChanged,
             this, [this](const QString &) { updateDeviceRow(); });
-    connect(deviceManager, &DeviceManager::extendedDeviceDetailsUpdated,
-            this, [this](const QString &) { updateDeviceRow(); });
+    connect(deviceManager, &DeviceManager::deviceSnapshotUpdated,
+            this, [this] { updateDeviceRow(); });
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed,
             this, [this](bool held) { if (held) closeDevicePicker(); });
     updateDeviceRow();
