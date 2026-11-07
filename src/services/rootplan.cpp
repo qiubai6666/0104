@@ -13,25 +13,45 @@ Root::Manager Root::manager(const QString &filename)
     Manager result;
     result.name = filename;
     result.title = filename;
-    if (!filename.endsWith(".apk", Qt::CaseInsensitive) || filename.contains('/') || filename.contains('\\'))
+    if (!filename.endsWith(".apk", Qt::CaseInsensitive) ||
+        QRegularExpression("[\\x00-\\x1f\\x7f/:\\\\]").match(filename).hasMatch()) {
         result.reason = QStringLiteral("不是有效的 APK 文件名");
-    else if (filename.startsWith("KernelSU_Next", Qt::CaseInsensitive) || filename.startsWith("vivoiqoo", Qt::CaseInsensitive))
+        return result;
+    }
+    if (filename.startsWith("KernelSU_Next", Qt::CaseInsensitive) ||
+        filename.startsWith("KernelSU-Next", Qt::CaseInsensitive) || filename.startsWith("vivoiqoo", Qt::CaseInsensitive)) {
         result.reason = QStringLiteral("此分支尚未适配 Windows 修补引擎");
-    else if (filename == "alpha.apk" || filename.startsWith("Magisk", Qt::CaseInsensitive)) {
+        return result;
+    }
+    static const QRegularExpression named(
+        "^(Magisk|alpha|KernelSU|SukiSU|APatch)_v([0-9]+(?:\\.[0-9]+)*(?:[A-Za-z][A-Za-z0-9]*|[-.][A-Za-z0-9]+(?:[.-][A-Za-z0-9]+)*)?)_([0-9]+)-([A-Za-z][A-Za-z0-9-]*)\\.apk$",
+        QRegularExpression::CaseInsensitiveOption);
+    const auto match = named.match(filename);
+    if (match.hasMatch()) {
+        const QString family = match.captured(1).toLower();
+        QString title;
+        if (family == "magisk" || family == "alpha") { result.family = Family::Magisk; title = family == "alpha" ? "alpha" : "Magisk"; }
+        else if (family == "apatch") { result.family = Family::APatch; title = "APatch"; }
+        else if (family == "kernelsu") { result.family = Family::KernelSU; title = "KernelSU"; }
+        else { result.family = Family::SukiSU; title = "SukiSU"; }
+        result.version = match.captured(2);
+        result.versionCode = match.captured(3);
+        result.channel = match.captured(4).toLower();
+        result.tag = 'v' + result.version;
+        result.title = title + ' ' + result.version + " · " + result.versionCode + " · " + result.channel;
+        if (result.family == Family::KernelSU && filename != "KernelSU_v3.3.1_32680-release.apk")
+            result.reason = QStringLiteral("此 KernelSU 版本尚未适配 Windows 修补引擎，目前支持 3.3.1 / 32680 release");
+        else if (result.family == Family::SukiSU && filename != "SukiSU_v4.3.0-r2_41150-release.apk")
+            result.reason = QStringLiteral("此 SukiSU 版本尚未适配 Windows 修补引擎，目前支持 4.3.0-r2 / 41150 release");
+        return result;
+    }
+    if (filename == "alpha.apk" || filename.startsWith("Magisk", Qt::CaseInsensitive)) {
         result.family = Family::Magisk; result.title = "Magisk · " + filename;
     } else if (filename.startsWith("APatch_", Qt::CaseInsensitive)) {
         result.family = Family::APatch; result.title = "APatch · " + filename;
-    } else {
-        const auto stable = QRegularExpression("^KernelSU_v(3\\.3\\.1)_32680-release\\.apk$").match(filename);
-        const auto suki = QRegularExpression("^SukiSU_v(4\\.3\\.0-r2)_41150-release\\.apk$").match(filename);
-        if (stable.hasMatch()) {
-            result.family = Family::KernelSU; result.tag = 'v' + stable.captured(1);
-            result.title = "KernelSU " + stable.captured(1);
-        } else if (suki.hasMatch()) {
-            result.family = Family::SukiSU; result.tag = 'v' + suki.captured(1);
-            result.title = "SukiSU " + suki.captured(1);
-        } else result.reason = QStringLiteral("尚无与此 APK 对应且已适配的修补工具，请选择受支持版本");
-    }
+        const auto legacy = QRegularExpression("^APatch_([0-9]+)(?:[_-].*)?\\.apk$", QRegularExpression::CaseInsensitiveOption).match(filename);
+        if (legacy.hasMatch()) result.versionCode = legacy.captured(1);
+    } else result.reason = QStringLiteral("尚无与此 APK 对应且已适配的修补工具，请选择受支持版本");
     return result;
 }
 QString Root::kmi(const QString &kernel)

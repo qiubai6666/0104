@@ -1,6 +1,7 @@
 #ifndef ROOTWINDOW_H
 #define ROOTWINDOW_H
 #include <QWidget>
+#include <QTimer>
 #include "rootplan.h"
 class RootService;
 class QLabel;
@@ -18,7 +19,9 @@ public:
     bool dismissOverlay();
 protected:
     void showEvent(QShowEvent *event) override;
+    void hideEvent(QHideEvent *event) override;
     void changeEvent(QEvent *event) override;
+    bool eventFilter(QObject *watched, QEvent *event) override;
 private:
     friend class RootTests;
     void setupUI();
@@ -26,6 +29,9 @@ private:
     void updateDevice();
     void updateActions();
     void loadCatalog();
+    void refreshCatalog(bool silent);
+    void applyCatalog(const QList<Root::Manager> &items);
+    bool catalogPopupOpen() const;
     RootService *m_service;
     QStackedWidget *m_pages;
     QWidget *m_main, *m_logsPage, *m_keyPage;
@@ -36,7 +42,9 @@ private:
     QProgressBar *m_progress;
     QPlainTextEdit *m_logs;
     QList<Root::Manager> m_catalog;
+    QList<Root::Manager> m_pendingCatalog;
+    QTimer m_catalogTimer;
     QString m_superKey;
-    bool m_catalogLoading = false;
+    bool m_catalogLoading = false, m_catalogSilent = false, m_catalogPending = false;
 };
 #endif

@@ -11,6 +11,7 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonParseError>
 #include <QNetworkReply>
 #include <QRegularExpression>
 #include <QUuid>
@@ -76,34 +77,63 @@ Root::Device RootService::device() const
 }
 void RootService::refreshCatalog()
 {
-    const quint64 generation = ++m_catalogGeneration;
-    if (m_listing) { m_listing->abort(); m_listing->deleteLater(); m_listing = nullptr; }
-    QNetworkRequest request(QUrl("http://62.234.117.45:5244/api/fs/list"));
+    if (m_listing || m_busy) return;
+    ++m_catalogGeneration;
+    m_catalogItems.clear(); m_catalogHint.clear();
+    requestCatalogPage(1, true);
+}
+void RootService::requestCatalogPage(int page, bool forceRefresh)
+{
+    const quint64 generation = m_catalogGeneration;
+    QNetworkRequest request(m_catalogUrl);
     request.setTransferTimeout(20000);
     request.setHeader(QNetworkRequest::ContentTypeHeader, "application/json");
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
-    const QJsonObject body{{"path", QStringLiteral("/A秋白工作室/Root管理器")}, {"password", ""}, {"page", 1}, {"per_page", 100}, {"refresh", false}};
+    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::AlwaysNetwork);
+    const QJsonObject body{{"path", QStringLiteral("/A秋白工作室/Root管理器")}, {"password", ""},
+        {"page", page}, {"per_page", 100}, {"refresh", forceRefresh}};
     auto *reply = m_network.post(request, QJsonDocument(body).toJson(QJsonDocument::Compact));
     m_listing = reply; reply->setReadBufferSize(1024 * 1024 + 1);
     connect(reply, &QNetworkReply::readyRead, this, [reply] { if (reply->bytesAvailable() > 1024 * 1024) reply->abort(); });
-    connect(reply, &QNetworkReply::finished, this, [this, reply, generation] {
+    connect(reply, &QNetworkReply::finished, this, [this, reply, generation, page, forceRefresh] {
         reply->deleteLater();
         if (generation != m_catalogGeneration) return;
         m_listing = nullptr;
-        QList<Root::Manager> list;
-        const auto object = QJsonDocument::fromJson(reply->readAll()).object();
+        const QByteArray bytes = reply->readAll();
+        QJsonParseError parseError;
+        const auto document = QJsonDocument::fromJson(bytes, &parseError);
+        const auto object = document.object();
+        if (page == 1 && forceRefresh && object.value("code").toInt() == 403 &&
+            object.value("message").toString().contains("Refresh without permission", Qt::CaseInsensitive)) {
+            m_catalogHint = QStringLiteral("云端未授权强制刷新，列表可能受服务器缓存影响");
+            requestCatalogPage(1, false); return;
+        }
         QString error;
         const auto data = object.value("data").toObject();
         if (reply->error() != QNetworkReply::NoError || object.value("code").toInt() != 200)
             error = QStringLiteral("Root 管理器目录加载失败，点击刷新重试");
-        else if (data.value("total").toInt() > 100) error = QStringLiteral("管理器目录超过 100 项，请整理目录后重试");
-        else for (const auto &value : data.value("content").toArray()) {
-            const auto item = value.toObject(); const QString name = item.value("name").toString();
-            if (!item.value("is_dir").toBool() && name.endsWith(".apk", Qt::CaseInsensitive) && OpenList::safeComponent(name)) list << Root::manager(name);
+        else if (bytes.size() > 1024 * 1024 || parseError.error != QJsonParseError::NoError || !object.value("data").isObject() ||
+                 data.value("total").toInt(-1) < 0 || (!data.value("content").isArray() &&
+                 !(data.value("content").isNull() && data.value("total").toInt() == 0)))
+            error = QStringLiteral("云端目录数据无效，点击刷新重试");
+        else if (data.value("total").toInt() > 1000) error = QStringLiteral("管理器目录超过 1000 项，请整理目录后重试");
+        else {
+            const auto content = data.value("content").toArray();
+            if (content.size() > 100) { emit catalogReady({}, QStringLiteral("云端目录分页数据无效，点击刷新重试")); return; }
+            for (const auto &value : content) {
+                const auto item = value.toObject(); const QString name = item.value("name").toString();
+                if (!item.value("is_dir").toBool() && name.endsWith(".apk", Qt::CaseInsensitive) && OpenList::safeComponent(name) &&
+                    std::none_of(m_catalogItems.cbegin(), m_catalogItems.cend(), [&name](const Root::Manager &item) { return item.name == name; }))
+                    m_catalogItems << Root::manager(name);
+            }
+            if (page * 100 < data.value("total").toInt()) {
+                if (content.isEmpty()) error = QStringLiteral("云端目录分页不完整，点击刷新重试");
+                else { requestCatalogPage(page + 1, false); return; }
+            }
         }
-        std::stable_sort(list.begin(), list.end(), [](const Root::Manager &a, const Root::Manager &b) { return a.supported() && !b.supported(); });
-        if (list.isEmpty() && error.isEmpty()) error = QStringLiteral("云端目录内没有 APK");
-        emit catalogReady(list, error);
+        if (!error.isEmpty()) { m_catalogItems.clear(); emit catalogReady({}, error); return; }
+        std::stable_sort(m_catalogItems.begin(), m_catalogItems.end(), [](const Root::Manager &a, const Root::Manager &b) { return a.supported() && !b.supported(); });
+        emit catalogReady(m_catalogItems, {});
     });
 }
 bool RootService::begin(bool inspection)

@@ -2,17 +2,20 @@
 #include "rootservice.h"
 #include "deviceoperationlease.h"
 #include "uihelper.h"
+#include <QAbstractItemView>
 #include <QComboBox>
 #include <QDesktopServices>
 #include <QDir>
 #include <QEvent>
 #include <QHBoxLayout>
+#include <QHideEvent>
 #include <QLabel>
 #include <QLineEdit>
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QShowEvent>
+#include <QSignalBlocker>
 #include <QStackedWidget>
 #include <QStandardItemModel>
 #include <QVBoxLayout>
@@ -21,6 +24,8 @@ RootWindow::RootWindow(QWidget *parent) : QWidget(parent), m_service(new RootSer
 {
     setObjectName("rootPage");
     setupUI(); applyTheme();
+    m_catalogTimer.setInterval(15000);
+    connect(&m_catalogTimer, &QTimer::timeout, this, [this] { refreshCatalog(true); });
     connect(m_service, &RootService::deviceChanged, this, &RootWindow::updateDevice);
     connect(DeviceManager::instance(), &DeviceManager::deviceListChanged, this, &RootWindow::updateDevice);
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, this, &RootWindow::updateActions);
@@ -37,19 +42,20 @@ RootWindow::RootWindow(QWidget *parent) : QWidget(parent), m_service(new RootSer
         m_superKey.clear(); m_key->clear(); updateActions();
     });
     connect(m_service, &RootService::catalogReady, this, [this](const QList<Root::Manager> &items, const QString &error) {
+        const bool silent = m_catalogSilent;
         m_catalogLoading = false;
-        const QString selected = m_managers->currentData().toString();
-        m_catalog = items; m_managers->clear();
-        for (const auto &item : items) {
-            m_managers->addItem(item.supported() ? item.title : item.name + QStringLiteral("（未适配）"), item.name);
-            const int row = m_managers->count() - 1;
-            m_managers->setItemData(row, item.reason.isEmpty() ? item.name : item.reason, Qt::ToolTipRole);
-            if (!item.supported()) qobject_cast<QStandardItemModel *>(m_managers->model())->item(row)->setEnabled(false);
+        m_catalogSilent = false;
+        if (!error.isEmpty()) {
+            m_refresh->setToolTip(error + QStringLiteral("\n已保留当前列表，稍后自动重试或点击刷新。"));
+            if (!silent && !m_service->busy()) { m_status->setText(error); m_status->setToolTip(error); }
+            updateActions();
+            return;
         }
-        const int restore = m_managers->findData(selected);
-        if (restore >= 0) m_managers->setCurrentIndex(restore);
-        else for (int row = 0; row < items.size(); ++row) if (items[row].supported()) { m_managers->setCurrentIndex(row); break; }
-        if (!error.isEmpty()) { m_status->setText(error); m_logs->appendPlainText(error); }
+        QString hint = QStringLiteral("页面显示时每 15 秒自动检查云端；点击立即刷新。");
+        if (!m_service->catalogHint().isEmpty()) hint += '\n' + m_service->catalogHint();
+        m_refresh->setToolTip(hint);
+        m_pendingCatalog = items;
+        m_catalogPending = true;
         updateActions();
     });
     updateDevice(); updateActions();
@@ -85,9 +91,10 @@ void RootWindow::setupUI()
 
     auto *managerGroup = new QVBoxLayout; managerGroup->setSpacing(4);
     auto *managerLabelRow = new QHBoxLayout; managerLabelRow->addWidget(small(m_main, QStringLiteral("Root 管理器"))); managerLabelRow->addStretch();
-    m_refresh = new QPushButton(QStringLiteral("刷新云端"), m_main); m_refresh->setObjectName("rootTextButton"); m_refresh->setFixedHeight(20); managerLabelRow->addWidget(m_refresh); managerGroup->addLayout(managerLabelRow);
+    m_refresh = new QPushButton(QStringLiteral("刷新云端"), m_main); m_refresh->setObjectName("rootTextButton"); m_refresh->setFixedHeight(20); m_refresh->setToolTip(QStringLiteral("页面显示时每 15 秒自动检查云端；点击立即刷新。")); managerLabelRow->addWidget(m_refresh); managerGroup->addLayout(managerLabelRow);
     auto *managerRow = new QHBoxLayout; managerRow->setSpacing(5);
     m_managers = new QComboBox(m_main); m_managers->setMinimumWidth(0); m_managers->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon); m_managers->setFixedHeight(33);
+    m_managers->view()->installEventFilter(this);
     m_managers->setAccessibleName(QStringLiteral("选择 Root 管理器")); managerRow->addWidget(m_managers, 1);
     m_keyButton = new QPushButton(m_main); m_keyButton->setText(QStringLiteral("密钥")); m_keyButton->setFixedSize(39, 33); m_keyButton->setToolTip("APatch SuperKey"); managerRow->addWidget(m_keyButton); managerGroup->addLayout(managerRow);
     m_filename = small(m_main, QStringLiteral("A秋白工作室 / Root管理器"), 10); m_filename->setObjectName("rootMuted"); m_filename->setFixedHeight(15); managerGroup->addWidget(m_filename); layout->addLayout(managerGroup);
@@ -166,12 +173,25 @@ void RootWindow::updateDevice()
 void RootWindow::updateActions()
 {
     const bool busy = m_service->busy();
+    if (isVisible() && !busy) {
+        if (!m_catalogTimer.isActive()) m_catalogTimer.start();
+        // Reapplying widget visibility/enabled state can close a native combo
+        // popup. Defer all idle control updates until the user closes it.
+        if (catalogPopupOpen()) return;
+        if (m_catalogPending) {
+            const auto items = m_pendingCatalog;
+            m_catalogPending = false;
+            m_pendingCatalog.clear();
+            applyCatalog(items);
+        }
+    } else m_catalogTimer.stop();
     const int row = m_managers->currentIndex();
     const bool valid = row >= 0 && row < m_catalog.size() && m_catalog[row].supported();
     const bool apatch = valid && m_catalog[row].family == Root::Family::APatch;
     m_keyButton->setVisible(apatch); m_keyButton->setEnabled(!busy);
-    m_managers->setEnabled(!busy && !m_catalogLoading); m_url->setEnabled(!busy); m_refresh->setEnabled(!busy && !m_catalogLoading);
-    m_refresh->setText(m_catalogLoading ? QStringLiteral("加载中…") : QStringLiteral("刷新云端"));
+    const bool blockingCatalog = m_catalogLoading && !m_catalogSilent;
+    m_managers->setEnabled(!busy && !blockingCatalog); m_url->setEnabled(!busy); m_refresh->setEnabled(!busy && !blockingCatalog);
+    m_refresh->setText(blockingCatalog ? QStringLiteral("加载中…") : QStringLiteral("刷新云端"));
     m_detect->setEnabled(!busy && !DeviceOperationLease::busyFor(m_service) && DeviceManager::instance()->currentMode() == DeviceManager::ADB);
     const QUrl source(m_url->text().trimmed());
     const bool online = !DeviceManager::instance()->operableDeviceSerial().isEmpty();
@@ -183,19 +203,62 @@ void RootWindow::updateActions()
     if (valid) {
         const QString name = m_catalog[row].name;
         m_filename->setText(m_filename->fontMetrics().elidedText(name, Qt::ElideMiddle, 260)); m_filename->setToolTip(name);
-    }
+    } else { m_filename->setText(QStringLiteral("A秋白工作室 / Root管理器")); m_filename->setToolTip({}); }
 }
 bool RootWindow::dismissOverlay()
 {
     if (m_pages->currentWidget() == m_main) return false;
     m_pages->setCurrentWidget(m_main); return true;
 }
-void RootWindow::loadCatalog() { if (m_service->busy()) return; m_catalogLoading = true; updateActions(); m_service->refreshCatalog(); }
+void RootWindow::loadCatalog() { refreshCatalog(false); }
+bool RootWindow::catalogPopupOpen() const { return m_managers->view()->isVisible(); }
+void RootWindow::refreshCatalog(bool silent)
+{
+    if (!isVisible() || m_service->busy() || catalogPopupOpen()) return;
+    if (m_catalogLoading) {
+        if (!silent && m_catalogSilent) { m_catalogSilent = false; updateActions(); }
+        return;
+    }
+    m_catalogLoading = true;
+    m_catalogSilent = silent;
+    updateActions();
+    m_service->refreshCatalog();
+}
+void RootWindow::applyCatalog(const QList<Root::Manager> &items)
+{
+    bool same = items.size() == m_catalog.size();
+    for (int i = 0; same && i < items.size(); ++i) {
+        const auto &a = items[i]; const auto &b = m_catalog[i];
+        same = a.name == b.name && a.title == b.title && a.tag == b.tag && a.reason == b.reason && a.family == b.family;
+    }
+    if (same) return;
+    const QString selected = m_managers->currentData().toString();
+    const QSignalBlocker blocker(m_managers);
+    m_catalog = items;
+    m_managers->clear();
+    for (const auto &item : items) {
+        m_managers->addItem(item.supported() ? item.title : item.title + QStringLiteral("（未适配）"), item.name);
+        const int row = m_managers->count() - 1;
+        m_managers->setItemData(row, item.reason.isEmpty() ? item.name : item.reason, Qt::ToolTipRole);
+        if (!item.supported()) qobject_cast<QStandardItemModel *>(m_managers->model())->item(row)->setEnabled(false);
+    }
+    const int restore = m_managers->findData(selected);
+    if (restore >= 0) m_managers->setCurrentIndex(restore);
+    else for (int row = 0; row < items.size(); ++row) if (items[row].supported()) { m_managers->setCurrentIndex(row); break; }
+}
 void RootWindow::showEvent(QShowEvent *event)
 {
     QWidget::showEvent(event);
-    if (m_catalog.isEmpty() && !m_catalogLoading) loadCatalog();
+    updateActions();
+    refreshCatalog(!m_catalog.isEmpty());
     if (!m_service->busy() && DeviceManager::instance()->currentMode() == DeviceManager::ADB && m_service->device().kernel.isEmpty()) m_service->inspect();
+}
+void RootWindow::hideEvent(QHideEvent *event) { m_catalogTimer.stop(); QWidget::hideEvent(event); }
+bool RootWindow::eventFilter(QObject *watched, QEvent *event)
+{
+    if (event->type() == QEvent::Hide)
+        QTimer::singleShot(0, this, &RootWindow::updateActions);
+    return QWidget::eventFilter(watched, event);
 }
 void RootWindow::changeEvent(QEvent *event) { QWidget::changeEvent(event); if (event->type() == QEvent::PaletteChange) applyTheme(); }
 void RootWindow::applyTheme()

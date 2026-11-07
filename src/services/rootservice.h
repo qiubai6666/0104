@@ -17,6 +17,7 @@ public:
     Root::Device device() const;
     QString outputDirectory() const { return m_result.directory; }
     void refreshCatalog();
+    QString catalogHint() const { return m_catalogHint; }
     void inspect();
     void start(const QUrl &source, const Root::Manager &manager, const QString &superKey);
     void cancel();
@@ -30,6 +31,7 @@ signals:
 private:
     friend class RootTests;
     using Done = std::function<void(bool, const QString &)>;
+    void requestCatalogPage(int page, bool forceRefresh);
     bool begin(bool inspection);
     void identify(std::function<void()> next);
     void prepare();
@@ -45,6 +47,9 @@ private:
     void flushWorkerMessages();
     QNetworkAccessManager m_network;
     QPointer<QNetworkReply> m_listing;
+    QUrl m_catalogUrl = QUrl("http://62.234.117.45:5244/api/fs/list");
+    QList<Root::Manager> m_catalogItems;
+    QString m_catalogHint;
     QFutureWatcher<Root::Prepared> m_watcher;
     std::shared_ptr<Root::TaskState> m_task;
     QTimer m_progressTimer;

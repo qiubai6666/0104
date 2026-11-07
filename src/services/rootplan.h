@@ -8,7 +8,7 @@
 namespace Root {
 enum class Family { Unsupported, Magisk, KernelSU, SukiSU, APatch };
 struct Manager {
-    QString name, title, tag, reason;
+    QString name, title, tag, reason, version, versionCode, channel;
     Family family = Family::Unsupported;
     bool supported() const { return family != Family::Unsupported && reason.isEmpty(); }
 };
