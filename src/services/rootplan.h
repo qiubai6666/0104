@@ -3,12 +3,16 @@
 
 #include <QByteArray>
 #include <QMap>
+#include <QJsonObject>
 #include <QStringList>
 
 namespace Root {
 enum class Family { Unsupported, Magisk, KernelSU, SukiSU, APatch };
 struct Manager {
     QString name, title, tag, reason, version, versionCode, channel, path, releaseAsset;
+    QJsonObject resourceSet;
+    bool automatic = false;
+    QString automaticType;
     Family family = Family::Unsupported;
     bool supported() const { return family != Family::Unsupported && reason.isEmpty(); }
 };

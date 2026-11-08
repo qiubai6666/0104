@@ -1,0 +1,5 @@
+<RCC>
+    <qresource prefix="/root-resources">
+        <file alias="trust.json">../../assets/root-resource-trust.json</file>
+    </qresource>
+</RCC>

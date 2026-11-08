@@ -19,7 +19,8 @@ struct PrepareOptions {
     QUrl source;
     Device device;
     Manager manager;
-    QString directory, sevenZip;
+    QString directory, sevenZip, cacheDirectory;
+    QUrl cloudApi = QUrl("http://62.234.117.45:5244");
 };
 struct Prepared {
     QString error, directory, partition, original, patched, apk;

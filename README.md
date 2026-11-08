@@ -20,6 +20,7 @@
 ├── build-protected-release.ps1 # 普通/保护 Release 构建与验证
 ├── scripts/
 │   ├── SingleExe.Common.ps1    # 清单、许可、签名/依赖验证和 SFX 公共函数
+│   ├── root-resource-sync/     # 现有服务器的 Root 资源同步与一次性部署配置
 │   └── check-workspace.ps1     # 只读目录自检：白名单、资源引用、未跟踪文件
 ├── resources.qrc               # 需要编进 exe 的工具资源清单
 ├── resources.pri               # 主程序/测试共用资源配置；默认不压缩，可选 zlib
@@ -52,6 +53,7 @@
 ├── third_party/                # zstd、7zip-sfx 等第三方构建输入
 ├── docs/
 │   ├── protected-release.md    # 离线保护 Release 的构建与审计说明
+│   ├── root-resource-sync.md   # 复用 OpenList/网盘的简化自动追更部署
 │   └── assets/icon-reference.jpg # 单 EXE 图标来源图，不参与构建
 ├── build/                      # 构建输出：build/<task-id>/，只保留最近一次验证构建
 ├── OrangeToolsApp/             # 部署后的完整程序目录，Git 忽略

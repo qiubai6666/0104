@@ -1,0 +1,21 @@
+[Unit]
+Description=Synchronize compatible root managers and patch resources
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=orange-root-sync
+Group=orange-root-sync
+Environment=PYTHONDONTWRITEBYTECODE=1
+EnvironmentFile=/etc/orange-root-sync/credentials.env
+ExecStart=/usr/bin/python3 /opt/orange-root-sync/sync.py sync --config /etc/orange-root-sync/config.json
+WorkingDirectory=/var/lib/orange-root-sync
+UMask=0077
+TimeoutStartSec=6h
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/var/lib/orange-root-sync /srv/orange-root-resources
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
