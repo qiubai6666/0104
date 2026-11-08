@@ -1,5 +1,4 @@
 #include "rootservice.h"
-#include "rootcatalog.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
@@ -51,11 +50,6 @@ bool unsupportedVariable(const QString &text) {
 }
 RootService::RootService(QObject *parent) : QObject(parent)
 {
-    connect(&m_autoCatalog, &RootCatalogClient::ready, this, [this](const QJsonObject &catalog, const QString &) {
-        m_verifiedCatalog = catalog;
-        m_autoCatalogDone = true;
-        finishCombinedCatalog();
-    });
     DeviceManager::instance()->ensureMonitoring();
     connect(DeviceManager::instance(), &DeviceManager::deviceSelectionChanged, this, &RootService::deviceChanged);
     connect(DeviceManager::instance(), &DeviceManager::deviceSnapshotUpdated, this, &RootService::deviceChanged);
@@ -87,15 +81,11 @@ Root::Device RootService::device() const
 }
 void RootService::refreshCatalog()
 {
-    if (m_listing || m_busy || !m_manualCatalogDone || !m_autoCatalogDone) return;
+    if (m_listing || m_busy) return;
     ++m_catalogGeneration;
     m_catalogItems.clear(); m_catalogHint.clear();
     m_catalogFolders.clear(); m_catalogFolderIndex = -1;
     m_catalogEntryCount = 0; m_catalogDirectoryTotal = -1; m_catalogCanRefresh = true;
-    m_manualCatalogDone = false;
-    m_autoCatalogDone = false;
-    m_manualCatalogError.clear();
-    m_autoCatalog.refresh();
     requestCatalogPage({}, 1, true);
 }
 void RootService::requestCatalogPage(const QString &folder, int page, bool forceRefresh)
@@ -188,29 +178,11 @@ void RootService::finishCatalog(const QString &error)
     m_catalogEntryCount = 0; m_catalogDirectoryTotal = -1;
     if (!error.isEmpty()) {
         m_catalogItems.clear();
-        m_manualCatalogError = QStringLiteral("Root 管理器目录 %1：%2").arg(folder, error);
-        m_manualCatalogDone = true;
-        finishCombinedCatalog();
+        emit catalogReady({}, QStringLiteral("Root 管理器目录 %1：%2").arg(folder, error));
         return;
     }
     std::stable_sort(m_catalogItems.begin(), m_catalogItems.end(), [](const Root::Manager &a, const Root::Manager &b) { return a.supported() && !b.supported(); });
-    m_lastManualCatalog = m_catalogItems;
-    m_manualCatalogDone = true;
-    finishCombinedCatalog();
-}
-void RootService::finishCombinedCatalog()
-{
-    if (!m_manualCatalogDone || !m_autoCatalogDone) return;
-    const auto automatic = Root::Catalog::managers(m_verifiedCatalog, device().kmi);
-    if (!m_manualCatalogError.isEmpty() && automatic.isEmpty()) {
-        emit catalogReady({}, m_manualCatalogError); return;
-    }
-    if (!m_autoCatalog.hint().isEmpty()) {
-        if (!m_catalogHint.isEmpty()) m_catalogHint += '\n';
-        m_catalogHint += m_autoCatalog.hint();
-    }
-    if (!m_manualCatalogError.isEmpty()) m_catalogHint += '\n' + m_manualCatalogError;
-    emit catalogReady(automatic + m_lastManualCatalog, {});
+    emit catalogReady(m_catalogItems, {});
 }
 bool RootService::begin(bool inspection)
 {
@@ -248,20 +220,12 @@ void RootService::start(const QUrl &source, const Root::Manager &manager)
     if (m_busy) return;
     if (!validUrl(source)) { emit finished(false, QStringLiteral("请粘贴 HTTP(S) ROM ZIP 或 payload.bin 直链")); return; }
     if (!manager.supported()) { emit finished(false, manager.reason); return; }
-    if (!manager.resourceSet.isEmpty() || manager.automatic) {
-        QString error;
-        if (!Root::Catalog::validatePayload(m_verifiedCatalog, 0, &error)) {
-            emit finished(false, QStringLiteral("自动资源清单不可用，请刷新后重试：") + error); return;
-        }
-    }
     if (!begin(false)) return;
     m_result = {};
     m_options.source = source; m_options.manager = manager;
-    m_taskCatalog = m_verifiedCatalog;
     m_options.sevenZip = QDir(ResourceExtractor::getResourcePath()).filePath("bin/7zip/7z.exe");
-    const QString root = m_rootDirectory.isEmpty() ? QDir(OpenList::defaultDownloadRoot()).filePath("Root") : m_rootDirectory;
+    const QString root = QDir(OpenList::defaultDownloadRoot()).filePath("Root");
     if (!OpenList::safeDirectory(root, true)) { finish(QStringLiteral("Root 备份目录不可用或包含链接")); return; }
-    m_options.cacheDirectory = QDir(root).filePath("tools-cache");
     m_options.directory = QDir(root).filePath(QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss-") + QUuid::createUuid().toString(QUuid::Id128).left(8));
     m_result.directory = m_options.directory;
     const auto generation = m_generation;
@@ -298,20 +262,6 @@ void RootService::identify(std::function<void()> next)
 }
 void RootService::prepare()
 {
-    if (m_options.manager.automatic) {
-        QString error;
-        const auto selected = Root::Catalog::selectSet(m_taskCatalog, m_options.manager.automaticType, m_options.device.kmi, {}, &error);
-        if (selected.isEmpty()) { finish(error); return; }
-        m_options.manager.resourceSet = selected;
-        const auto managerFile = selected.value("files").toObject().value("manager").toObject();
-        m_options.manager.name = managerFile.value("name").toString();
-        m_options.manager.path = managerFile.value("cloudPath").toString();
-        m_options.manager.version = selected.value("version").toString();
-        m_options.manager.versionCode = selected.value("versionCode").toString();
-        m_options.manager.channel = selected.value("channel").toString();
-        update(9, QStringLiteral("使用 %1 · %2（%3）").arg(m_options.manager.automaticType,
-            m_options.manager.version, m_options.manager.channel));
-    }
     m_preparing = true;
     m_progressTimer.start();
     const auto options = m_options; const auto state = m_task;

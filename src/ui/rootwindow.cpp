@@ -21,9 +21,7 @@
 #include <QVBoxLayout>
 
 namespace {
-QString catalogKey(const Root::Manager &manager) {
-    return manager.automatic ? "auto:" + manager.automaticType : manager.path.isEmpty() ? manager.name : manager.path;
-}
+QString catalogKey(const Root::Manager &manager) { return manager.path.isEmpty() ? manager.name : manager.path; }
 const QString catalogLabel = QStringLiteral("root管理器 / 按文件夹识别类型");
 }
 
@@ -61,10 +59,6 @@ RootWindow::RootWindow(QWidget *parent) : QWidget(parent), m_service(new RootSer
         QString hint = QStringLiteral("页面显示时每 15 秒自动检查云端；点击立即刷新。");
         if (!m_service->catalogHint().isEmpty()) hint += '\n' + m_service->catalogHint();
         m_refresh->setToolTip(hint);
-        if (!silent && !m_service->busy() && m_service->catalogHint().contains(QStringLiteral("尚未配置"))) {
-            m_status->setText(QStringLiteral("自动追更尚未配置 · 可继续使用现有云端列表"));
-            m_status->setToolTip(m_service->catalogHint());
-        }
         m_pendingCatalog = items;
         m_catalogPending = true;
         updateActions();
@@ -195,7 +189,7 @@ void RootWindow::updateActions()
     m_cancel->setVisible(busy); m_cancel->setEnabled(!m_service->critical());
     if (valid) {
         const auto &manager = m_catalog[row];
-        const QString label = manager.automatic ? manager.name : manager.path.isEmpty() ? manager.name : manager.path.section('/', -2);
+        const QString label = manager.path.isEmpty() ? manager.name : manager.path.section('/', -2);
         m_filename->setText(m_filename->fontMetrics().elidedText(label, Qt::ElideMiddle, 260)); m_filename->setToolTip(catalogKey(manager));
     } else { m_filename->setText(catalogLabel); m_filename->setToolTip({}); }
 }
@@ -224,8 +218,7 @@ void RootWindow::applyCatalog(const QList<Root::Manager> &items)
     for (int i = 0; same && i < items.size(); ++i) {
         const auto &a = items[i]; const auto &b = m_catalog[i];
         same = a.name == b.name && a.path == b.path && a.title == b.title && a.tag == b.tag &&
-            a.releaseAsset == b.releaseAsset && a.reason == b.reason && a.family == b.family &&
-            a.automatic == b.automatic && a.automaticType == b.automaticType && a.resourceSet == b.resourceSet;
+            a.releaseAsset == b.releaseAsset && a.reason == b.reason && a.family == b.family;
     }
     if (same) return;
     const QString selected = m_managers->currentData().toString();

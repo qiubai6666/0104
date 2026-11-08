@@ -9,7 +9,6 @@
 #include <QJsonObject>
 #include <QLabel>
 #include <QLineEdit>
-#include <QLockFile>
 #include <QNetworkProxy>
 #include <QPlainTextEdit>
 #include <QPointer>
@@ -28,10 +27,6 @@
 #include <functional>
 #include <utility>
 #include "rootplan.h"
-#include "rootresourcecache.h"
-#include "rootcatalogclient.h"
-#include "rootcatalog.h"
-#include "rootcatalogtestsupport.h"
 #include "rootservice.h"
 #include "rootwindow.h"
 #include "resourceextractor.h"
@@ -139,8 +134,6 @@ struct CatalogServer {
     QTcpServer server;
     QList<QJsonObject> replies, requests;
     bool holdReply = false;
-    QByteArray fileResponse;
-    int fileRequests = 0;
     std::function<void()> pendingReply;
     std::function<QJsonObject(const QJsonObject &)> responseFor;
     CatalogServer() {
@@ -152,12 +145,6 @@ struct CatalogServer {
                     bytes->append(socket->readAll());
                     const int boundary = bytes->indexOf("\r\n\r\n");
                     if (boundary < 0) return;
-                    if (bytes->startsWith("GET ")) {
-                        socket->setProperty("replied", true); ++fileRequests;
-                        socket->write("HTTP/1.1 200 OK\r\nContent-Length: " + QByteArray::number(fileResponse.size()) +
-                            "\r\nConnection: close\r\n\r\n" + fileResponse);
-                        socket->disconnectFromHost(); return;
-                    }
                     const auto length = QRegularExpression("Content-Length: *([0-9]+)", QRegularExpression::CaseInsensitiveOption)
                         .match(QString::fromLatin1(bytes->left(boundary)));
                     if (!length.hasMatch() || bytes->size() < boundary + 4 + length.captured(1).toInt()) return;
@@ -181,25 +168,6 @@ struct CatalogServer {
     bool listen() { return server.listen(QHostAddress::LocalHost); }
     QUrl url() const { return QUrl("http://127.0.0.1:" + QString::number(server.serverPort()) + "/api/fs/list"); }
 };
-QJsonObject resourceCatalog(qint64 sequence, const QString &id = "release-one", const QString &family = "magisk")
-{
-    const auto file = [&](const QString &name) {
-        return QJsonObject{{"name", name}, {"sha256", QString(64, 'a')}, {"size", 3},
-            {"cloudPath", QStringLiteral("/A秋白工作室/Root管理器/auto-resources/") + family + '/' + id + '/' + QString(64, 'a') + '/' + name}};
-    };
-    QJsonObject files{{"manager", file("manager.apk")}, {"magiskboot", file("magiskboot.zip")}};
-    QJsonObject modules;
-    if (family == "kernelsu") {
-        files.insert("ksud", file("ksud.exe")); files.insert("init", file("ksuinit"));
-        modules.insert(mockDevice().kmi, file("kernelsu.ko"));
-    }
-    const QString now = QDateTime::currentDateTimeUtc().addSecs(-60).toString(Qt::ISODate);
-    const QJsonObject set{{"id", id}, {"family", family}, {"version", "test-version"}, {"versionCode", "32704"},
-        {"channel", "dev"}, {"publishedAt", now}, {"source", QJsonObject{{"repo", family == "kernelsu" ? "tiann/KernelSU" : "topjohnwu/Magisk"}}},
-        {"files", files}, {"modules", modules}};
-    return {{"schema", 1}, {"sequence", sequence}, {"publishedAt", now},
-        {"expiresAt", QDateTime::currentDateTimeUtc().addSecs(3600).toString(Qt::ISODate)}, {"sets", QJsonArray{set}}};
-}
 }
 QString ResourceExtractor::getResourcePath() { return ResourceDirectory(); }
 QString ResourceExtractor::getAdbPath() { return ResourceDirectory() + "/adb.exe"; }
@@ -224,17 +192,6 @@ private slots:
     void catalogResponses_data();
     void catalogResponses();
     void catalogUiRefresh();
-    void catalogUnconfigured();
-    void signedCatalogDownloadAndFallback();
-    void signedCatalogRejectsReplay();
-    void expiredCatalogNotUsed();
-    void automaticTaskSnapshot();
-    void automaticSelectionIdentity();
-    void resourceCacheReuseAndRepair();
-    void resourceCacheRejectsIncomplete();
-    void resourceCacheCancellation();
-    void resourceCacheLockCancellation();
-    void resourceCacheRejectsLinks();
     void kernelKmi();
     void kernelVersionParsing_data();
     void kernelVersionParsing();
@@ -623,220 +580,6 @@ void RootTests::catalogUiRefresh()
     window.hide(); QVERIFY(!window.m_catalogTimer.isActive());
     window.show(); QVERIFY(window.m_catalogTimer.isActive());
     QTRY_VERIFY_WITH_TIMEOUT(!window.m_catalogLoading, 5000);
-}
-void RootTests::catalogUnconfigured()
-{
-    RootCatalogClient client;
-    client.m_keys = QJsonObject{{"keys", QJsonArray{}}};
-    client.m_cacheDirectory = fixture + "/disabled-catalog";
-    QSignalSpy ready(&client, &RootCatalogClient::ready);
-    client.refresh();
-    QCOMPARE(ready.size(), 1);
-    QVERIFY(!client.configured());
-    QVERIFY(ready.first().at(1).toString().contains(QStringLiteral("尚未配置")));
-    QVERIFY(!QFileInfo::exists(client.m_cacheDirectory));
-    QVERIFY(!client.busy());
-}
-void RootTests::signedCatalogDownloadAndFallback()
-{
-    RootCatalogTestSigner signer; QVERIFY(signer.valid());
-    CatalogServer server; QVERIFY(server.listen());
-    server.fileResponse = signer.envelope(resourceCatalog(2));
-    server.responseFor = [&](const QJsonObject &) -> QJsonObject {
-        return {{"code", 200}, {"data", QJsonObject{{"name", "catalog-v1.json"}, {"is_dir", false},
-            {"raw_url", server.url().resolved(QUrl("/catalog-v1.json")).toString()}}}};
-    };
-    RootCatalogClient client; client.m_keys = signer.keys(); client.m_api = server.url().resolved(QUrl("/"));
-    client.m_network.setProxy(QNetworkProxy::NoProxy); client.m_cacheDirectory = fixture + "/catalog";
-    QSignalSpy ready(&client, &RootCatalogClient::ready);
-    client.refresh(); QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 5000);
-    QVERIFY2(ready.last().at(1).toString().isEmpty(), qPrintable(ready.last().at(1).toString()));
-    QCOMPARE(client.catalog().value("sequence").toInteger(), 2);
-    QCOMPARE(read(client.cacheFile()), server.fileResponse);
-    // A bad fresh response preserves the last verified snapshot and its file.
-    const QByteArray saved = server.fileResponse;
-    server.fileResponse = "{invalid unsigned catalogue}";
-    client.refresh(); QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 2, 5000);
-    QVERIFY(!ready.last().at(1).toString().isEmpty());
-    QCOMPARE(client.catalog().value("sequence").toInteger(), 2); QCOMPARE(read(client.cacheFile()), saved);
-    QVERIFY(client.hint().contains(QStringLiteral("未确认最新")));
-    RootCatalogClient restarted; restarted.m_keys = signer.keys(); restarted.m_cacheDirectory = client.m_cacheDirectory;
-    restarted.loadCache(); QCOMPARE(restarted.catalog(), client.catalog()); QCOMPARE(restarted.m_highestSequence, 2);
-}
-void RootTests::signedCatalogRejectsReplay()
-{
-    RootCatalogTestSigner signer; QVERIFY(signer.valid());
-    CatalogServer server; QVERIFY(server.listen());
-    server.responseFor = [&](const QJsonObject &) -> QJsonObject {
-        return {{"code", 200}, {"data", QJsonObject{{"name", "catalog-v1.json"}, {"is_dir", false},
-            {"raw_url", server.url().resolved(QUrl("/catalog-v1.json")).toString()}}}};
-    };
-    RootCatalogClient client; client.m_keys = signer.keys(); client.m_api = server.url().resolved(QUrl("/"));
-    client.m_network.setProxy(QNetworkProxy::NoProxy); client.m_cacheDirectory = fixture + "/catalog";
-    QSignalSpy ready(&client, &RootCatalogClient::ready);
-    server.fileResponse = signer.envelope(resourceCatalog(10));
-    client.refresh(); QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 5000);
-    QVERIFY(ready.last().at(1).toString().isEmpty());
-    const auto original = client.catalog();
-    server.fileResponse = signer.envelope(resourceCatalog(9));
-    client.refresh(); QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 2, 5000);
-    QVERIFY(!ready.last().at(1).toString().isEmpty()); QCOMPARE(client.catalog(), original);
-    server.fileResponse = signer.envelope(resourceCatalog(10, "replacement"));
-    client.refresh(); QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 3, 5000);
-    QVERIFY(ready.last().at(1).toString().contains(QStringLiteral("同一序号"))); QCOMPARE(client.catalog(), original);
-}
-void RootTests::expiredCatalogNotUsed()
-{
-    RootCatalogTestSigner signer; QVERIFY(signer.valid());
-    auto catalog = resourceCatalog(20);
-    catalog.insert("publishedAt", QDateTime::currentDateTimeUtc().addSecs(-7200).toString(Qt::ISODate));
-    catalog.insert("expiresAt", QDateTime::currentDateTimeUtc().addSecs(-3600).toString(Qt::ISODate));
-    auto sets = catalog.value("sets").toArray(); auto set = sets.first().toObject();
-    set.insert("publishedAt", catalog.value("publishedAt")); sets[0] = set; catalog.insert("sets", sets);
-    RootCatalogClient client; client.m_keys = signer.keys(); client.m_cacheDirectory = fixture + "/catalog";
-    QVERIFY(QDir().mkpath(client.m_cacheDirectory)); QVERIFY(put(client.cacheFile(), signer.envelope(catalog)));
-    client.loadCache(); QVERIFY(client.catalog().isEmpty()); QCOMPARE(client.m_highestSequence, 20);
-    client.m_catalog = catalog; client.complete("offline"); QVERIFY(client.catalog().isEmpty());
-    RootService service; service.m_verifiedCatalog = catalog;
-    const auto managers = Root::Catalog::managers(catalog, mockDevice().kmi);
-    QVERIFY(!managers.isEmpty()); QSignalSpy done(&service, &RootService::finished);
-    service.start(QUrl("http://127.0.0.1/rom.zip"), managers.first());
-    QCOMPARE(done.size(), 1); QVERIFY(!done.first().first().toBool()); QVERIFY(!service.busy());
-}
-void RootTests::automaticTaskSnapshot()
-{
-    QVERIFY(put(fixture + "/mode", "adb"));
-    RootService service; service.m_verifiedCatalog = resourceCatalog(1, "initial", "kernelsu");
-    service.m_rootDirectory = fixture + "/backups";
-    QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 10000);
-    // The ROM intentionally lacks a target; preparation must stop before any
-    // executable download or flashing, while exposing the pinned resource ID.
-    ProxyScope proxy;
-    ImageRangeServer rom(storedZip({{"readme.txt", "not a ROM"}})); QVERIFY(rom.listen());
-    const auto managers = Root::Catalog::managers(service.m_verifiedCatalog, mockDevice().kmi);
-    QVERIFY(!managers.isEmpty()); QSignalSpy done(&service, &RootService::finished);
-    service.start(rom.url(), managers.first());
-    QVERIFY(service.busy());
-    service.m_verifiedCatalog = resourceCatalog(2, "updated-during-identification", "kernelsu");
-    QTRY_COMPARE_WITH_TIMEOUT(done.size(), 1, 10000);
-    QVERIFY(!done.first().first().toBool());
-    QCOMPARE(service.m_taskCatalog.value("sequence").toInteger(), 1);
-    QCOMPARE(service.m_options.manager.resourceSet.value("id").toString(), QString("initial"));
-    QVERIFY(!read(fixture + "/commands").contains("flash "));
-}
-void RootTests::automaticSelectionIdentity()
-{
-    RootWindow window;
-    auto current = Root::manager("KernelSU_v3.3.1_32680-release.apk");
-    current.automatic = true; current.automaticType = "kernelsu";
-    current.title = "KernelSU auto 32680";
-    current.resourceSet = QJsonObject{{"id", "old"}};
-    auto manual = Root::manager("alpha.apk");
-    window.applyCatalog({current, manual});
-    QCOMPARE(window.m_managers->currentData().toString(), QString("auto:kernelsu"));
-    current.name = "KernelSU_v3.3.1_32704-release.apk";
-    current.path = "/different/new/path.apk"; current.title = "KernelSU auto 32704";
-    current.resourceSet = QJsonObject{{"id", "new"}};
-    window.applyCatalog({current, manual});
-    QCOMPARE(window.m_managers->currentData().toString(), QString("auto:kernelsu"));
-    QCOMPARE(window.m_catalog[window.m_managers->currentIndex()].resourceSet.value("id").toString(), QString("new"));
-    window.m_managers->setCurrentIndex(1);
-    current.title = "KernelSU auto next";
-    window.applyCatalog({current, manual});
-    QCOMPARE(window.m_managers->currentData().toString(), QString("alpha.apk"));
-}
-void RootTests::resourceCacheReuseAndRepair()
-{
-    const QByteArray bytes("verified-resource-original");
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    const Root::CacheSpec spec{"ksud.exe", hash, bytes.size()};
-    const QString cache = fixture + "/cache";
-    const auto state = std::make_shared<Root::TaskState>();
-    int downloads = 0;
-    const auto fetch = [&](const QString &path) { ++downloads; if (!put(path, bytes)) throw QString("fixture write failed"); };
-    const QString first = fixture + "/first/ksud.exe", second = fixture + "/second/ksud.exe";
-    try {
-        QCOMPARE(Root::cacheResource(spec, cache, first, state, fetch), first);
-        QCOMPARE(read(first), bytes); QCOMPARE(downloads, 1);
-        // A patcher may change its private copy; the next task gets originals.
-        QVERIFY(put(first, "modified-by-patcher"));
-        Root::cacheResource(spec, cache, second, state, fetch);
-        QCOMPARE(read(second), bytes); QCOMPARE(downloads, 1);
-        QVERIFY(put(cache + '/' + QString::fromLatin1(hash), "corrupt"));
-        Root::cacheResource(spec, cache, second, state, fetch);
-        QCOMPARE(downloads, 2); QCOMPARE(read(second), bytes);
-        QCOMPARE(read(cache + '/' + QString::fromLatin1(hash)), bytes);
-    } catch (const QString &error) { QFAIL(qPrintable(error)); }
-}
-void RootTests::resourceCacheRejectsIncomplete()
-{
-    const QByteArray bytes("complete-resource");
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    const Root::CacheSpec spec{"module.ko", hash, bytes.size()};
-    const auto state = std::make_shared<Root::TaskState>();
-    const QString cache = fixture + "/cache", output = fixture + "/module.ko";
-    bool refused = false;
-    try { Root::cacheResource(spec, cache, output, state, [](const QString &path) { put(path, "short"); }); }
-    catch (const QString &) { refused = true; }
-    QVERIFY(refused); QVERIFY(!QFileInfo::exists(output));
-    QVERIFY(!QFileInfo::exists(cache + '/' + QString::fromLatin1(hash)));
-    QCOMPARE(QDir(cache).entryList(QDir::Files | QDir::Hidden | QDir::NoDotAndDotDot).size(), 0);
-    try { Root::cacheResource(spec, cache, output, state, [&](const QString &path) { put(path, bytes); }); }
-    catch (const QString &error) { QFAIL(qPrintable(error)); }
-    QCOMPARE(read(output), bytes);
-}
-void RootTests::resourceCacheCancellation()
-{
-    const QByteArray bytes("cancelled-resource");
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    const Root::CacheSpec spec{"ksuinit", hash, bytes.size()};
-    const auto state = std::make_shared<Root::TaskState>();
-    const QString cache = fixture + "/cache", output = fixture + "/ksuinit";
-    bool refused = false;
-    try {
-        Root::cacheResource(spec, cache, output, state, [&](const QString &path) { put(path, bytes); state->cancel.store(true); });
-    } catch (const QString &error) { refused = error.contains(QStringLiteral("取消")); }
-    QVERIFY(refused); QVERIFY(!QFileInfo::exists(output));
-    QVERIFY(!QFileInfo::exists(cache + '/' + QString::fromLatin1(hash)));
-}
-void RootTests::resourceCacheLockCancellation()
-{
-    const QByteArray bytes("locked-resource");
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    const Root::CacheSpec spec{"ksud.exe", hash, bytes.size()};
-    const auto state = std::make_shared<Root::TaskState>();
-    const QString cache = fixture + "/cache"; QVERIFY(QDir().mkpath(cache));
-    QLockFile held(cache + '/' + QString::fromLatin1(hash) + ".lock"); QVERIFY(held.tryLock());
-    auto cancellation = QtConcurrent::run([state] { QThread::msleep(100); state->cancel.store(true); });
-    bool fetched = false, refused = false;
-    try { Root::cacheResource(spec, cache, fixture + "/ksud.exe", state, [&](const QString &) { fetched = true; }); }
-    catch (const QString &error) { refused = error.contains(QStringLiteral("取消")); }
-    cancellation.waitForFinished();
-    QVERIFY(refused); QVERIFY(!fetched); QVERIFY(held.isLocked());
-    QVERIFY(!QFileInfo::exists(fixture + "/ksud.exe"));
-}
-void RootTests::resourceCacheRejectsLinks()
-{
-#ifdef Q_OS_WIN
-    const QByteArray bytes("linked-resource");
-    const auto hash = QCryptographicHash::hash(bytes, QCryptographicHash::Sha256).toHex();
-    const Root::CacheSpec spec{"ksud.exe", hash, bytes.size()};
-    const auto state = std::make_shared<Root::TaskState>();
-    const QString cache = fixture + "/cache"; QVERIFY(QDir().mkpath(cache));
-    const QString target = fixture + "/preserved-user-file";
-    const QString link = cache + '/' + QString::fromLatin1(hash);
-    QVERIFY(put(target, bytes));
-    if (!CreateSymbolicLinkW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()),
-            reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(target).utf16()), 2))
-        QSKIP("Windows file symlink creation is unavailable for this account");
-    bool fetched = false, refused = false;
-    try { Root::cacheResource(spec, cache, fixture + "/ksud.exe", state, [&](const QString &) { fetched = true; }); }
-    catch (const QString &) { refused = true; }
-    QVERIFY(refused); QVERIFY(!fetched); QCOMPARE(read(target), bytes);
-    QVERIFY(QFileInfo(link).isSymLink());
-#else
-    QSKIP("Windows reparse-point check");
-#endif
 }
 void RootTests::kernelKmi()
 {
