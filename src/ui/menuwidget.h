@@ -16,7 +16,6 @@ class QTimer;
 class DevicePicker;
 class ElidedLabel;
 class RepairWindow;
-class RootWindow;
 class PayloadWindow;
 class DeviceCheckWindow;
 class ConfigWindow;
@@ -91,7 +90,6 @@ private:
     void showDeviceToast(const QString &text, bool warning = false);
 
     RepairWindow *ensureRepairWindow();
-    RootWindow *ensureRootWindow();
     PayloadWindow *ensurePayloadWindow();
     DeviceCheckWindow *ensureDeviceCheckWindow();
     ConfigWindow *ensureConfigWindow();
@@ -128,7 +126,6 @@ private:
     QTimer *screenCastSpinnerTimer;
     int screenCastSpinnerAngle = 0;
     RepairWindow *repairWindow;
-    RootWindow *rootWindow = nullptr;
     PayloadWindow *payloadWindow;
     DeviceCheckWindow *deviceCheckWindow;
     ConfigWindow *configWindow;

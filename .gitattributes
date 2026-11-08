@@ -4,9 +4,6 @@
 # Keep the pinned upstream codec and its provenance hashes reproducible.
 /third_party/zstd/** text eol=lf
 
-# The synchronization installer and systemd units run on Debian after Windows checkout.
-/scripts/root-resource-sync/** text eol=lf
-
 # The shared platform-tools files are also checksum-preserved build inputs.
 /qiubai/*.exe -text
 /qiubai/*.dll -text
