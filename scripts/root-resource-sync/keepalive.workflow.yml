@@ -1,0 +1,31 @@
+# This workflow belongs ONLY to the independent synchronization repository.
+name: Keep hourly synchronization active
+on:
+  schedule:
+    - cron: '23 4 1 * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: root-resource-keepalive
+  cancel-in-progress: false
+jobs:
+  heartbeat:
+    if: vars.SYNC_ENABLED == 'true' && github.repository == vars.SYNC_REPOSITORY
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Record monthly scheduler activity
+        env:
+          SYNC_REPOSITORY: ${{ vars.SYNC_REPOSITORY }}
+        run: |
+          test "$GITHUB_REPOSITORY" = "$SYNC_REPOSITORY"
+          mkdir -p state
+          date -u +%Y-%m > state/scheduler-month.txt
+          git config user.name 'root-resource-sync[bot]'
+          git config user.email 'root-resource-sync[bot]@users.noreply.github.com'
+          git add -- state/scheduler-month.txt
+          if ! git diff --cached --quiet; then
+            git commit -m 'chore: record monthly resource scheduler activity'
+            git push origin "HEAD:$GITHUB_REF_NAME"
+          fi

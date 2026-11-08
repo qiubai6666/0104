@@ -1,0 +1,21 @@
+{
+  "catalogUrl": "http://62.234.117.45:5244/d/root-resources/catalog-v1.json",
+  "openlistUrl": "http://62.234.117.45:5244",
+  "cloudRoot": "/A秋白工作室/Root管理器/auto-resources",
+  "trustFile": "trust.json",
+  "keyId": "root-resources-2026",
+  "expireDays": 7,
+  "openlistVersion": "v4.2.9",
+  "openlistAsset": "openlist-linux-amd64.tar.gz",
+  "openlistSha256": "",
+  "ssh": {
+    "host": "62.234.117.45",
+    "port": 22,
+    "user": "root-resource-sync",
+    "directory": "/srv/root-resources"
+  },
+  "sukisuEngine": {
+    "url": "https://github.com/tiann/KernelSU/releases/download/v3.3.1/ksud-x86_64-pc-windows-gnu.exe",
+    "sha256": "c259b0111a4fc6ab21f0f1a6d56b66cf87b377e3f87325340c8221fff904b88f"
+  }
+}

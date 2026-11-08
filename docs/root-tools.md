@@ -4,6 +4,8 @@
 
 ## 自动步骤
 
+已配置签名公钥和同步服务时，列表会增加每类管理器的「自动（最新兼容）」以及可手选的已发布版本。客户端通过签名清单选择配套 APK、Windows 工具和对应 KMI 的模块；自动项在读取设备后确定版本，一次任务固定使用该资源快照。包括官方开发测试版，不能把「最新兼容」理解为所有新构建均已适配。部署方法见 [Root 资源自动同步](root-resource-sync.md)。当前仓库的公钥列表默认留空，尚未配置时页面明确提示并继续使用原来的类型文件夹。
+
 1. 锁定设备选择器中的序列号，独占设备通道，等待后台查询退出。
 2. 在 ADB 中读取 `uname -r`、ABI、产品代号、系统指纹和可读的 boot/init_boot 分区名称；槽位信息仅用于备份记录，不参与刷写目标选择或拦截。仅支持 arm64。Fastboot 无法读取内核，必须先在此页识别同一序列号的 ADB 设备；记录仅保存在本次程序会话中。
 3. 按设备实际内核版本确定唯一修补目标：内核大于等于 5.15 时选 init_boot，小于等于 5.10 时选 boot；APatch 始终选 boot。5.11–5.14 或无法识别的内核不自动选择分区（APatch 除外）。交叉检查设备分区表后，通过 HTTP Range 只提取目标镜像，不再同时提取 boot 和 init_boot。支持完整 Payload、存储方式嵌入 Payload 的 ZIP，以及根目录/`images/` 下直接包含镜像的 ZIP。安装包缺少目标、目标为空或重复、目标包含增量操作、不支持 Range、校验失败时停止，不回退为另一分区，也不自动下载整包。
@@ -45,7 +47,7 @@ root管理器/
 
 KernelSU 管理器不再按 APK 版本号或版本代码拦截，`32704` 可直接选择；上传后列表刷新即可使用，也可在 `KernelSu` 文件夹保留原名或重命名。下载时检查 APK ZIP 结构与 `AndroidManifest.xml`，不再要求与官方 `32680` APK 的 SHA-256 一致。明显属于其他类型或未适配分支的文件仍会显示未适配。SukiSU 继续只接受下表中的官方版本，重命名后仍会在下载时比较官方 APK 的 SHA-256。云端完整路径决定下载身份，避免同名文件串用。
 
-KernelSU 管理器 APK 与镜像中的 LKM 资源分别选择：APK 来自所选云端文件，模块和 ksuinit 固定使用 KernelSU `v3.3.1` 发布，并按设备 KMI 下载模块。更新云端 APK 会更新后续安装的管理器，不会自动更新 LKM、ksuinit 或 Windows 修补工具。每次开始会重新生成修补镜像；已保存的旧镜像不会改变。允许选择新版 APK 不代表已验证它与固定 LKM 的所有功能兼容。
+手动云端条目保持兼容：KernelSU 管理器 APK 来自所选云端文件，模块和 ksuinit 固定使用 KernelSU `v3.3.1` 发布，并按设备 KMI 下载模块。只上传 APK 不会自动更新这类条目的 LKM、ksuinit 或 Windows 修补工具。签名清单中的自动发布条目则使用清单指定的完整配套版本；KSU、SukiSU 的 APK、模块与初始化文件按发布或构建绑定，Windows 引擎记录独立来源。每次开始会重新生成修补镜像，已保存的旧镜像不会改变。
 
 ## 已适配的管理器
 
@@ -61,7 +63,7 @@ KernelSU 管理器 APK 与镜像中的 LKM 资源分别选择：APK 来自所选
 
 ## 工具来源和许可
 
-工具首次使用时下载到本次任务的暂存目录，校验固定 SHA-256 后执行，结束后清除。源码仓库和主程序没有新增这些第三方二进制，未直接复制 VioletToolBox 的 GPL 实现。
+原始工具下载物按 SHA-256 缓存于 `下载根/Root/tools-cache/`，命中也重新校验，复制到本次任务暂存目录后执行；暂存副本结束后清除，缓存保留。自动发布条目优先使用国内网盘直链；公开官方备用源必须取得相同大小和哈希的文件。旧手动条目的 Windows 工具仍使用下表固定来源，首次下载后也会缓存。源码仓库和主程序没有新增这些第三方二进制，未直接复制 VioletToolBox 的 GPL 实现。
 
 | 工具 | 下载来源 | 下载文件 SHA-256 |
 | --- | --- | --- |
@@ -69,7 +71,7 @@ KernelSU 管理器 APK 与镜像中的 LKM 资源分别选择：APK 来自所选
 | ksud Windows GNU x64 | [KernelSU v3.3.1](https://github.com/tiann/KernelSU/releases/tag/v3.3.1)，[GPL 源代码](https://github.com/tiann/KernelSU/tree/v3.3.1/userspace/ksud) | `c259b0111a4fc6ab21f0f1a6d56b66cf87b377e3f87325340c8221fff904b88f` |
 | kptools Windows/MSYS2 | [KernelPatch 0.13.9](https://github.com/bmax121/KernelPatch/releases/tag/0.13.9)，[GPL 源代码和许可](https://github.com/bmax121/KernelPatch/tree/0.13.9)；归档包含匹配 MSYS DLL | `a65fbd0acb34a2e1e775184a50275437496669ce48cd1541b954d9336a194bd6` |
 
-SukiSU 模块及 ksuinit 来自 [SukiSU-Ultra v4.3.0-r2](https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/tag/v4.3.0-r2)。下载工具的固定版本发生替换时会校验失败，需要维护者验证来源、更新固定摘要后重新发布程序。
+上表和 SukiSU [v4.3.0-r2](https://github.com/SukiSU-Ultra/SukiSU-Ultra/releases/tag/v4.3.0-r2) 是旧手动条目的固定资源。自动发布条目的实际版本、来源和哈希记录在签名清单与备份 `manifest.json` 中，不受旧 SukiSU 文件名白名单限制。自动同步只发布通过验证的完整资源，接口或格式变化时保留旧版；APatch 在运行时仍检查 kpimg、Windows 工具和清单声明的 KernelPatch 版本一致。
 
 ## 保存和验证
 

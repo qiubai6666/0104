@@ -20,6 +20,7 @@
 ├── build-protected-release.ps1 # 普通/保护 Release 构建与验证
 ├── scripts/
 │   ├── SingleExe.Common.ps1    # 清单、许可、签名/依赖验证和 SFX 公共函数
+│   ├── root-resource-sync/    # 独立追更仓库的同步器、验证器与工作流模板
 │   └── check-workspace.ps1     # 只读目录自检：白名单、资源引用、未跟踪文件
 ├── resources.qrc               # 需要编进 exe 的工具资源清单
 ├── resources.pri               # 主程序/测试共用资源配置；默认不压缩，可选 zlib
@@ -76,6 +77,7 @@
 | `src/ui/devicecheckwindow.cpp/.h` | 显示 ADB/Fastboot 状态；重启/切换模式；打开命令行；刷写 boot/init_boot | `flashPartition()` → `waitForFastbootMode()` → `performFlash()` |
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
 | `src/ui/rootwindow.cpp/.h`、`src/services/root*.cpp/.h` | 紧凑自动 Root：云端 APK、设备识别、远程提取、Windows 修补与按状态刷入 | `RootService` 串联设备命令；`Root::prepare` 负责脱机准备；支持范围和校验规则见 [自动 Root](docs/root-tools.md) |
+| `src/services/rootcatalog*.cpp/.h`、`rootresourcecache.cpp/.h` | 自动追更的签名清单、配套资源选择与 SHA-256 持久缓存 | 客户端不保存上传凭据；云端配置见 [Root 资源自动同步](docs/root-resource-sync.md)；未配置签名公钥时继续使用现有手动云端列表 |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
 | `src/ui/configwindow.cpp/.h` | 读取下载配置；按编号隔离下载/解压/启动工具；校验文件头、显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`extractZipAndOpen()`、`openExecutable()` |
 | `src/services/imagecompare.cpp/.h` | 逐字节比较两个镜像并计算双方 SHA-256；支持进度、取消与读取后大小复核 | `compare()`；大小不同也会完整读取双方 |

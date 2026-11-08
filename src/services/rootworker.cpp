@@ -1,4 +1,5 @@
 #include "rootworker.h"
+#include "rootresourcecache.h"
 #include "ougapackage.h"
 #include "ougapayloadextractor.h"
 #include "ougaziparchive.h"
@@ -10,9 +11,11 @@
 #include <QFile>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QJsonArray>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QProcess>
+#include <QRegularExpression>
 #include <QSaveFile>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -41,18 +44,36 @@ void requireArm64Elf(const QString &path)
         uchar(elf[18]) == 0xb7 && elf[19] == 0, QStringLiteral("修补资源不是有效的 ARM64 ELF"));
 }
 
-// A bounded streaming download, with explicit redirects and cancellation. Only
-// the configured visitor API can use HTTP; binary redirects must remain HTTPS.
+bool secureDownload(const QUrl &url) {
+    return url.isValid() && url.scheme() == "https" && !url.host().isEmpty() && url.userInfo().isEmpty();
+}
+QUrl visitorGet(const QUrl &base) { return base.resolved(QUrl(QStringLiteral("/api/fs/get"))); }
+
+// Only the explicit visitor JSON request may use HTTP. File responses and every
+// binary redirect remain HTTPS, including a mirror's temporary CDN address.
 QByteArray transferOnce(const QUrl &initial, const QByteArray &post, const QString &file,
-                    const std::shared_ptr<Root::TaskState> &state)
+                    const std::shared_ptr<Root::TaskState> &state,
+                    const QUrl &apiBase = QUrl(api), const QJsonObject &headers = {},
+                    const QString &forbiddenHost = {})
 {
     QNetworkAccessManager network;
     QUrl url = initial;
     for (int redirect = 0; redirect <= 5; ++redirect) {
         check(state);
-        require(OpenListService::https(url) && url.userInfo().isEmpty(), QStringLiteral("下载地址不安全"));
+        const bool jsonRequest = !post.isEmpty() && file.isEmpty() && url == visitorGet(apiBase) &&
+            (url.scheme() == "http" || url.scheme() == "https") && !url.host().isEmpty() && url.userInfo().isEmpty();
+        require(jsonRequest || secureDownload(url), QStringLiteral("下载地址不安全"));
+        require(file.isEmpty() || forbiddenHost.isEmpty() || url.host().compare(forbiddenHost, Qt::CaseInsensitive) != 0,
+                QStringLiteral("云端返回服务器代理地址，未占用服务器带宽下载"));
         QNetworkRequest request(url);
         request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/124.0.0.0 Safari/537.36");
+        // A storage driver may require its resolution UA. Do not forward
+        // arbitrary credentials, cookies or host headers from visitor metadata.
+        const auto agentValue = headers.value("User-Agent");
+        const QString userAgent = agentValue.isArray() && agentValue.toArray().size() == 1 ?
+            agentValue.toArray().first().toString() : agentValue.toString();
+        if (!userAgent.isEmpty() && userAgent.size() <= 512 && !userAgent.contains('\r') && !userAgent.contains('\n'))
+            request.setHeader(QNetworkRequest::UserAgentHeader, userAgent);
         request.setRawHeader("Accept-Encoding", "identity");
         request.setTransferTimeout(30000);
         request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
@@ -106,10 +127,12 @@ QByteArray transferOnce(const QUrl &initial, const QByteArray &post, const QStri
     throw QStringLiteral("下载重定向次数过多");
 }
 QByteArray transfer(const QUrl &url, const QByteArray &post, const QString &file,
-                    const std::shared_ptr<Root::TaskState> &state)
+                    const std::shared_ptr<Root::TaskState> &state,
+                    const QUrl &apiBase = QUrl(api), const QJsonObject &headers = {},
+                    const QString &forbiddenHost = {})
 {
     for (int attempt = 0; ; ++attempt) {
-        try { return transferOnce(url, post, file, state); }
+        try { return transferOnce(url, post, file, state, apiBase, headers, forbiddenHost); }
         catch (const QString &) {
             check(state);
             if (attempt >= 2) throw;
@@ -117,16 +140,66 @@ QByteArray transfer(const QUrl &url, const QByteArray &post, const QString &file
         }
     }
 }
-QJsonObject apiGet(const Root::Manager &manager, const std::shared_ptr<Root::TaskState> &state)
+QJsonObject cloudGet(const QString &path, const QString &name, const QUrl &base,
+                    const std::shared_ptr<Root::TaskState> &state)
 {
-    const QString path = Root::managerPath(manager);
-    require(!path.isEmpty(), QStringLiteral("管理器云端路径无效"));
     const QByteArray post = QJsonDocument(QJsonObject{{"path", path}, {"password", ""}}).toJson(QJsonDocument::Compact);
-    const auto document = QJsonDocument::fromJson(transfer(QUrl(api + "/api/fs/get"), post, {}, state)).object();
-    require(document.value("code").toInt() == 200, QStringLiteral("云端 APK 下载信息不可用"));
+    const auto document = QJsonDocument::fromJson(transfer(visitorGet(base), post, {}, state, base)).object();
+    require(document.value("code").toInt() == 200, QStringLiteral("云端资源下载信息不可用"));
     const auto data = document.value("data").toObject();
-    require(data.value("name").toString() == manager.name && !data.value("is_dir").toBool(), QStringLiteral("云端文件发生变化"));
+    require(data.value("name").toString() == name && !data.value("is_dir").toBool(), QStringLiteral("云端文件发生变化"));
     return data;
+}
+QJsonObject apiGet(const Root::PrepareOptions &o, const std::shared_ptr<Root::TaskState> &state)
+{
+    const QString path = Root::managerPath(o.manager);
+    require(!path.isEmpty(), QStringLiteral("管理器云端路径无效"));
+    return cloudGet(path, o.manager.name, o.cloudApi, state);
+}
+Root::CacheSpec assetSpec(const QJsonObject &asset)
+{
+    const auto size = asset.value("size");
+    const double number = size.toDouble(-1);
+    const QString path = asset.value("cloudPath").toString();
+    require(number > 0 && number <= 128ll * 1024 * 1024 && number == double(qint64(number)) &&
+            path.startsWith(QStringLiteral("/A秋白工作室/Root管理器/auto-resources/")), QStringLiteral("已签名资源描述无效"));
+    const QStringList parts = path.mid(1).split('/');
+    for (const QString &part : parts) require(OpenList::safeComponent(part), QStringLiteral("已签名资源路径无效"));
+    Root::CacheSpec spec{asset.value("name").toString(), asset.value("sha256").toString().toLatin1(), qint64(number)};
+    static const QRegularExpression hashFormat(QStringLiteral("^[0-9a-f]{64}$"));
+    require(OpenList::safeComponent(spec.name) && hashFormat.match(QString::fromLatin1(spec.sha256)).hasMatch() &&
+            path.section('/', -1) == spec.name, QStringLiteral("已签名资源文件名或摘要无效"));
+    return spec;
+}
+bool officialDownload(const QUrl &url)
+{
+    if (!secureDownload(url) || url.host().compare("github.com", Qt::CaseInsensitive)) return false;
+    const QString path = url.path();
+    for (const QString &repository : {QStringLiteral("tiann/KernelSU"), QStringLiteral("SukiSU-Ultra/SukiSU-Ultra"),
+        QStringLiteral("bmax121/KernelPatch"), QStringLiteral("bmax121/APatch"), QStringLiteral("topjohnwu/Magisk"),
+        QStringLiteral("PinNaCode/magiskboot_build")})
+        if (path.startsWith('/' + repository + QStringLiteral("/releases/download/"), Qt::CaseInsensitive)) return true;
+    return false;
+}
+QString resource(const Root::PrepareOptions &o, const QJsonObject &asset, const QString &destination,
+                 const QString &cache, const std::shared_ptr<Root::TaskState> &state)
+{
+    const auto spec = assetSpec(asset);
+    return Root::cacheResource(spec, cache, destination, state, [&](const QString &temporary) {
+        try {
+            const auto metadata = cloudGet(asset.value("cloudPath").toString(), spec.name, o.cloudApi, state);
+            transfer(QUrl(metadata.value("raw_url").toString()), {}, temporary, state, o.cloudApi,
+                     metadata.value("header").toObject(), o.cloudApi.host());
+            require(QFileInfo(temporary).size() == spec.size && digest(temporary) == spec.sha256, QStringLiteral("网盘资源校验失败"));
+        } catch (const QString &) {
+            check(state);
+            const QUrl fallback(asset.value("officialUrl").toString());
+            require(officialDownload(fallback), QStringLiteral("网盘资源不可用，暂无相同文件的公开官方备用源"));
+            { QMutexLocker guard(&state->mutex); if (state->messages.size() < 200) state->messages << QStringLiteral("网盘不可用，尝试同一资源的官方备用源"); }
+            transfer(fallback, {}, temporary, state);
+            require(QFileInfo(temporary).size() == spec.size && digest(temporary) == spec.sha256, QStringLiteral("官方备用资源校验失败"));
+        }
+    });
 }
 QString command(const QString &tool, const QStringList &args, const QString &work,
                 const std::shared_ptr<Root::TaskState> &state, int *exit = nullptr)
@@ -178,24 +251,92 @@ QString unzip(const QString &file, const QString &output, const QStringList &nam
     require(error.isEmpty(), error);
     return output;
 }
-Root::PatchTools prepareTools(const Root::PrepareOptions &o, const QString &work,
-                             const std::shared_ptr<Root::TaskState> &state)
+QString fixedResource(const Root::CacheSpec &spec, const QUrl &url, const QString &destination,
+                      const QString &cache, const std::shared_ptr<Root::TaskState> &state)
+{
+    return Root::cacheResource(spec, cache, destination, state, [&](const QString &temporary) {
+        transfer(url, {}, temporary, state);
+    });
+}
+void extractKernelPatchTools(const Root::PrepareOptions &o, const QString &archive, const QString &output,
+                             const QString &work, const std::shared_ptr<Root::TaskState> &state)
+{
+    const QString listing = command(o.sevenZip, {"l", "-slt", "-ba", archive}, work, state);
+    int count = 0;
+    quint64 expanded = 0;
+    for (const QString &line : listing.split('\n')) {
+        const QString entry = line.trimmed();
+        if (entry.startsWith("Path = ")) {
+            const QString path = entry.mid(7).replace('\\', '/');
+            require(!path.isEmpty() && !path.startsWith('/') && ++count <= 512,
+                    QStringLiteral("KernelPatch 工具归档路径无效"));
+            for (const QString &part : path.split('/'))
+                require(OpenList::safeComponent(part), QStringLiteral("KernelPatch 工具归档路径无效"));
+        } else if (entry.startsWith("Size = ")) {
+            bool ok = false;
+            const quint64 size = entry.mid(7).toULongLong(&ok);
+            require(ok && size <= 32ull * 1024 * 1024 && expanded <= 128ull * 1024 * 1024 - size,
+                    QStringLiteral("KernelPatch 工具归档超过大小限制"));
+            expanded += size;
+        } else if (entry.startsWith("Symbolic Link = ") || entry.startsWith("Hard Link = "))
+            require(entry.mid(entry.indexOf('=') + 1).trimmed().isEmpty(), QStringLiteral("KernelPatch 工具归档包含链接"));
+    }
+    require(count > 0 && OpenList::safeDirectory(output, true), QStringLiteral("KernelPatch 工具归档无效"));
+    command(o.sevenZip, {"x", archive, "-o" + output, "-y"}, work, state);
+    require(OpenList::safeDirectory(output + "/win", false), QStringLiteral("KernelPatch 工具目录包含链接或缺失"));
+}
+void validateResourceSet(const Root::PrepareOptions &o)
+{
+    const auto set = o.manager.resourceSet;
+    if (set.isEmpty()) return;
+    const QString expected = o.manager.family == Root::Family::Magisk ? "magisk" :
+        o.manager.family == Root::Family::KernelSU ? "kernelsu" : o.manager.family == Root::Family::SukiSU ? "sukisu" : "apatch";
+    require(set.value("family").toString() == expected && !set.value("id").toString().isEmpty(), QStringLiteral("管理器与修补资源类型不一致"));
+    const auto files = set.value("files").toObject();
+    QStringList required{"manager", "magiskboot"};
+    if (o.manager.family == Root::Family::APatch) required << "kptools";
+    if (o.manager.family == Root::Family::KernelSU || o.manager.family == Root::Family::SukiSU) required << "ksud" << "init";
+    for (const QString &role : required) {
+        require(files.value(role).isObject(), QStringLiteral("修补资源缺少 %1").arg(role));
+        assetSpec(files.value(role).toObject());
+    }
+    require(files.value("manager").toObject().value("name").toString() == o.manager.name &&
+            o.manager.name.endsWith(".apk", Qt::CaseInsensitive), QStringLiteral("管理器资源身份发生变化"));
+    if (o.manager.family == Root::Family::KernelSU || o.manager.family == Root::Family::SukiSU) {
+        require(!o.device.kmi.isEmpty() && set.value("modules").toObject().value(o.device.kmi).isObject(),
+                QStringLiteral("此资源版本没有匹配 %1 的内核模块").arg(o.device.kmi));
+        assetSpec(set.value("modules").toObject().value(o.device.kmi).toObject());
+    }
+}
+Root::PatchTools prepareTools(const Root::PrepareOptions &o, const QString &work, const QString &cache,
+                             QJsonObject *manifest, const std::shared_ptr<Root::TaskState> &state)
 {
     Root::PatchTools tools;
+    const auto files = o.manager.resourceSet.value("files").toObject();
+    const bool tracked = !o.manager.resourceSet.isEmpty();
     const QString zip = work + "/magiskboot.zip";
-    transfer(QUrl("https://github.com/PinNaCode/magiskboot_build/releases/download/last-ci/magiskboot-e159716-release-windows-mingw-w64-ucrt-x86_64-standalone.zip"), {}, zip, state);
-    require(digest(zip) == "c46497e35823cf1336a0b3b3b224fd7e08b084476544ba8a8c2515b9de664808", QStringLiteral("magiskboot 工具校验失败"));
+    if (tracked) resource(o, files.value("magiskboot").toObject(), zip, cache, state);
+    else fixedResource({QStringLiteral("magiskboot.zip"), "c46497e35823cf1336a0b3b3b224fd7e08b084476544ba8a8c2515b9de664808", -1},
+        QUrl("https://github.com/PinNaCode/magiskboot_build/releases/download/last-ci/magiskboot-e159716-release-windows-mingw-w64-ucrt-x86_64-standalone.zip"), zip, cache, state);
+    manifest->insert("magiskboot", QJsonObject{{"sha256", QString::fromLatin1(digest(zip))},
+        {"resource", tracked ? files.value("magiskboot") : QJsonValue(QStringLiteral("PinNaCode/magiskboot_build@last-ci:e159716"))}});
     unzip(zip, work + "/tools", {"magiskboot.exe"}, state);
     tools.magiskboot = work + "/tools/magiskboot.exe";
     if (o.manager.family == Root::Family::KernelSU || o.manager.family == Root::Family::SukiSU) {
         tools.ksud = work + "/tools/ksud.exe";
-        transfer(QUrl(ksuRelease + "ksud-x86_64-pc-windows-gnu.exe"), {}, tools.ksud, state);
-        require(digest(tools.ksud) == "c259b0111a4fc6ab21f0f1a6d56b66cf87b377e3f87325340c8221fff904b88f", QStringLiteral("ksud 工具校验失败"));
+        if (tracked) resource(o, files.value("ksud").toObject(), tools.ksud, cache, state);
+        else fixedResource({QStringLiteral("ksud.exe"), "c259b0111a4fc6ab21f0f1a6d56b66cf87b377e3f87325340c8221fff904b88f", -1},
+            QUrl(ksuRelease + "ksud-x86_64-pc-windows-gnu.exe"), tools.ksud, cache, state);
+        manifest->insert("ksud", QJsonObject{{"sha256", QString::fromLatin1(digest(tools.ksud))},
+            {"resource", tracked ? files.value("ksud") : QJsonValue(QStringLiteral("tiann/KernelSU@v3.3.1"))}});
     } else if (o.manager.family == Root::Family::APatch) {
         const QString archive = work + "/kptools.7z";
-        transfer(QUrl("https://github.com/bmax121/KernelPatch/releases/download/0.13.9/kptools-msys2-win.7z"), {}, archive, state);
-        require(digest(archive) == "a65fbd0acb34a2e1e775184a50275437496669ce48cd1541b954d9336a194bd6", QStringLiteral("kptools 工具校验失败"));
-        command(o.sevenZip, {"x", archive, "-o" + work + "/tools/kp", "-y"}, work, state);
+        if (tracked) resource(o, files.value("kptools").toObject(), archive, cache, state);
+        else fixedResource({QStringLiteral("kptools.7z"), "a65fbd0acb34a2e1e775184a50275437496669ce48cd1541b954d9336a194bd6", -1},
+            QUrl("https://github.com/bmax121/KernelPatch/releases/download/0.13.9/kptools-msys2-win.7z"), archive, cache, state);
+        manifest->insert("kptools", QJsonObject{{"sha256", QString::fromLatin1(digest(archive))},
+            {"resource", tracked ? files.value("kptools") : QJsonValue(QStringLiteral("bmax121/KernelPatch@0.13.9"))}});
+        extractKernelPatchTools(o, archive, work + "/tools/kp", work, state);
         tools.kptools = work + "/tools/kp/win/kptools.exe";
     }
     return tools;
@@ -363,12 +504,15 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
     Prepared result; result.directory = o.directory;
     try {
         require(o.manager.supported(), o.manager.reason);
-        require(!managerPath(o.manager).isEmpty(), QStringLiteral("管理器云端路径无效"));
+        const bool tracked = !o.manager.resourceSet.isEmpty();
+        require(tracked || !managerPath(o.manager).isEmpty(), QStringLiteral("管理器云端路径无效"));
         require(o.device.abi == "arm64-v8a", QStringLiteral("目前仅适配 arm64-v8a 设备"));
-        require(QDir().mkpath(o.directory), QStringLiteral("无法创建备份目录"));
+        validateResourceSet(o);
+        require(OpenList::safeDirectory(o.directory, true), QStringLiteral("无法创建备份目录或路径包含链接"));
         QTemporaryDir staging(o.directory + "/.work-XXXXXX");
         require(staging.isValid(), QStringLiteral("无法创建工作目录"));
         const QString work = staging.path();
+        const QString cache = o.cacheDirectory.isEmpty() ? work + QStringLiteral("/tools-cache") : o.cacheDirectory;
         state->report(10, QStringLiteral("解析 ROM 并检查版本"));
         const QString imagesDirectory = o.directory + "/original";
         require(QDir().mkpath(imagesDirectory), QStringLiteral("无法创建镜像备份目录"));
@@ -380,38 +524,63 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         BootHeader header; imageHeader(result.original, &header);
         require(header.ramdiskSize || o.manager.family == Family::APatch, QStringLiteral("所选镜像不包含 ramdisk"));
         require(result.partition != "init_boot" || (!header.kernelSize && header.version == 4), QStringLiteral("init_boot 镜像布局无效"));
-        state->report(46, QStringLiteral("下载并校验 Windows 修补工具"));
-        const PatchTools tools = prepareTools(o, work, state);
-        if (result.partition == "boot")
-            validateKernel(o, tools, result.original, work + "/kernel-check", state);
-        state->report(50, QStringLiteral("从秋白目录下载管理器 APK"));
-        const auto metadata = apiGet(o.manager, state);
+        state->report(46, tracked ? QStringLiteral("获取并校验配套管理器 APK") : QStringLiteral("从秋白目录下载管理器 APK"));
         result.apk = o.directory + '/' + o.manager.name;
-        transfer(QUrl(metadata.value("raw_url").toString()), {}, result.apk, state);
-        const QString hash = OpenListService::sha256(metadata);
-        require(hash.isEmpty() || hash.toLatin1() == digest(result.apk), QStringLiteral("APK SHA-256 与云端元数据不一致"));
+        require(!QFileInfo::exists(result.apk), QStringLiteral("管理器输出文件已存在"));
+        if (tracked) resource(o, o.manager.resourceSet.value("files").toObject().value("manager").toObject(), result.apk, cache, state);
+        else {
+            const auto metadata = apiGet(o, state);
+            transfer(QUrl(metadata.value("raw_url").toString()), {}, result.apk, state, o.cloudApi,
+                     metadata.value("header").toObject(), o.cloudApi.host());
+            const QString hash = OpenListService::sha256(metadata);
+            require(hash.isEmpty() || hash.toLatin1() == digest(result.apk), QStringLiteral("APK SHA-256 与云端元数据不一致"));
+        }
         const QString apk = work + "/apk";
-        QJsonObject lkm;
+        QJsonObject lkm, toolManifest;
         if (o.manager.family == Family::Magisk)
             unzip(result.apk, apk, {"assets/boot_patch.sh", "assets/stub.apk", "lib/arm64-v8a/libmagiskinit.so", "lib/arm64-v8a/libmagisk.so", "lib/arm64-v8a/libinit-ld.so"}, state);
         else if (o.manager.family == Family::APatch)
             unzip(result.apk, apk, {"assets/kpimg"}, state);
         else {
-            LkmRelease release;
-            require(lkmRelease(o.manager, &release, &error), error);
             unzip(result.apk, apk, {"AndroidManifest.xml"}, state);
             require(QFileInfo(apk + "/AndroidManifest.xml").size() > 0, QStringLiteral("APK 的 AndroidManifest.xml 为空"));
-            if (!release.managerAsset.isEmpty()) {
-                const QString official = work + "/official.apk";
-                transfer(QUrl(release.baseUrl + release.managerAsset), {}, official, state);
-                require(digest(result.apk) == digest(official), QStringLiteral("云端 APK 与对应官方发布版本不同，未混用模块"));
+        }
+        // APatch's kpimg is now available before choosing its version-bound
+        // Windows tool. A signed plan fixes the whole resource set per task.
+        state->report(50, QStringLiteral("获取并校验 Windows 修补工具（优先缓存与国内网盘）"));
+        const PatchTools tools = prepareTools(o, work, cache, &toolManifest, state);
+        if (o.manager.family == Family::APatch) {
+            const QString toolVersion = command(tools.kptools, {"-v"}, work, state).trimmed();
+            const QString kpVersion = command(tools.kptools, {"-v", "-k", apk + "/assets/kpimg"}, work, state).trimmed();
+            require(!toolVersion.isEmpty() && toolVersion == kpVersion, QStringLiteral("APK 的 KernelPatch 版本与 Windows 工具不匹配"));
+            const QString declared = o.manager.resourceSet.value("kpVersion").toString();
+            require(declared.isEmpty() || declared == kpVersion, QStringLiteral("APK 的 KernelPatch 版本与已签名资源清单不符"));
+            toolManifest.insert("kernelPatchVersion", kpVersion);
+        }
+        if (result.partition == "boot")
+            validateKernel(o, tools, result.original, work + "/kernel-check", state);
+        if (o.manager.family == Family::KernelSU || o.manager.family == Family::SukiSU) {
+            QString payloadTag;
+            if (tracked) {
+                const auto set = o.manager.resourceSet;
+                payloadTag = set.value("id").toString();
+                state->report(54, QStringLiteral("使用配套 LKM 修补资源：%1").arg(payloadTag));
+                resource(o, set.value("modules").toObject().value(o.device.kmi).toObject(), apk + "/kernelsu.ko", cache, state);
+                resource(o, set.value("files").toObject().value("init").toObject(), apk + "/ksuinit", cache, state);
+            } else {
+                LkmRelease release;
+                require(lkmRelease(o.manager, &release, &error), error);
+                if (!release.managerAsset.isEmpty()) {
+                    const QString official = work + "/official.apk";
+                    transfer(QUrl(release.baseUrl + release.managerAsset), {}, official, state);
+                    require(digest(result.apk) == digest(official), QStringLiteral("云端 APK 与对应官方发布版本不同，未混用模块"));
+                }
+                payloadTag = release.tag;
+                state->report(54, QStringLiteral("使用 %1 %2 LKM 修补资源").arg(o.manager.family == Family::KernelSU ? "KernelSU" : "SukiSU", release.tag));
+                transfer(QUrl(release.baseUrl + "lkm-aarch64-" + o.device.kmi + "_kernelsu.ko"), {}, apk + "/kernelsu.ko", state);
+                transfer(QUrl(release.baseUrl + "ksuinit-aarch64"), {}, apk + "/ksuinit", state);
             }
-            state->report(54, QStringLiteral("使用 %1 %2 LKM 修补资源").arg(o.manager.family == Family::KernelSU ? "KernelSU" : "SukiSU", release.tag));
-            require(QDir().mkpath(apk), QStringLiteral("无法创建模块目录"));
-            // Keep the module and init on the same patch-payload release.
-            transfer(QUrl(release.baseUrl + "lkm-aarch64-" + o.device.kmi + "_kernelsu.ko"), {}, apk + "/kernelsu.ko", state);
-            transfer(QUrl(release.baseUrl + "ksuinit-aarch64"), {}, apk + "/ksuinit", state);
-            lkm = {{"tag", release.tag}, {"moduleSha256", QString::fromLatin1(digest(apk + "/kernelsu.ko"))},
+            lkm = {{"tag", payloadTag}, {"moduleSha256", QString::fromLatin1(digest(apk + "/kernelsu.ko"))},
                    {"initSha256", QString::fromLatin1(digest(apk + "/ksuinit"))}};
         }
         state->report(58, QStringLiteral("在电脑上脱机修补 %1").arg(result.partition));
@@ -419,11 +588,17 @@ Root::Prepared Root::prepare(const PrepareOptions &o, const std::shared_ptr<Task
         result.patched = o.directory + '/' + result.partition + "-patched.img";
         require(QFile::copy(patched, result.patched), QStringLiteral("无法保存修补镜像"));
         result.originalHash = digest(result.original); result.patchedHash = digest(result.patched); result.apkHash = digest(result.apk);
+        const QString actualManagerPath = tracked ?
+            o.manager.resourceSet.value("files").toObject().value("manager").toObject().value("cloudPath").toString() : managerPath(o.manager);
         QJsonObject manifest{{"serial", o.device.serial}, {"kernel", o.device.kernel}, {"kmi", o.device.kmi},
             {"fingerprint", o.device.fingerprint}, {"partition", result.partition}, {"slot", o.device.slot},
-            {"manager", o.manager.name}, {"managerPath", managerPath(o.manager)}, {"originalSha256", QString::fromLatin1(result.originalHash)},
+            {"manager", o.manager.name}, {"managerPath", actualManagerPath}, {"originalSha256", QString::fromLatin1(result.originalHash)},
             {"patchedSha256", QString::fromLatin1(result.patchedHash)}, {"apkSha256", QString::fromLatin1(result.apkHash)}};
         if (!lkm.isEmpty()) manifest.insert("lkm", lkm);
+        manifest.insert("tools", toolManifest);
+        manifest.insert("managerVersion", o.manager.version);
+        manifest.insert("managerVersionCode", o.manager.versionCode);
+        if (tracked) manifest.insert("resourceSet", o.manager.resourceSet);
         save(o.directory + "/manifest.json", QJsonDocument(manifest).toJson());
         state->report(66, QStringLiteral("原镜像和修补镜像已保存，准备检查 Fastboot"));
     } catch (const QString &error) { result.error = OpenList::redact(error); }
