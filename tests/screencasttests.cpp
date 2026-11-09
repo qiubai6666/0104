@@ -1,6 +1,7 @@
 #include <QtTest>
 #include <QApplication>
 #include <QCryptographicHash>
+#include <QDesktopServices>
 #include <QDir>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -413,8 +414,13 @@ private slots:
             drawer->show();
             drawer->layout()->activate();
             UIHelper::positionDrawer(drawer, menu.geometry());
-            const int drawerHeight = drawer == &device ? 406 : int(UIHelper::DrawerHeight);
-            QCOMPARE(drawer->size(), QSize(UIHelper::DrawerWidth, drawerHeight));
+            if (drawer == &config) {
+                QCOMPARE(drawer->width(), int(UIHelper::DrawerWidth));
+                QVERIFY(drawer->height() >= int(UIHelper::DrawerHeight));
+            } else {
+                const int drawerHeight = drawer == &device ? 406 : int(UIHelper::DrawerHeight);
+                QCOMPARE(drawer->size(), QSize(UIHelper::DrawerWidth, drawerHeight));
+            }
             QVERIFY(drawer->height() < menu.height());
             QVERIFY(drawer->y() > menu.y());
             QVERIFY(drawer->geometry().bottom() < menu.geometry().bottom());
@@ -426,6 +432,15 @@ private slots:
                 QVERIFY2(drawer->rect().contains(bounds), qPrintable(button->text()));
             }
         }
+        auto *directory = config.findChild<QPushButton *>(QStringLiteral("drawerAction10"));
+        auto *geek = config.findChild<QPushButton *>(QStringLiteral("drawerAction6"));
+        auto *compare = config.findChild<QPushButton *>(QStringLiteral("drawerAction9"));
+        QVERIFY(directory && geek && compare);
+        QCOMPARE(directory->text(), QStringLiteral("打开程序所在目录"));
+        QCOMPARE(directory->geometry().left(), geek->geometry().left());
+        QCOMPARE(directory->geometry().right(), compare->geometry().right());
+        QVERIFY(directory->geometry().top() > compare->geometry().bottom());
+        QVERIFY(directory->fontMetrics().horizontalAdvance(directory->text()) + 16 <= directory->width());
         DeviceManager::instance()->stopMonitoring();
         DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "TEST1234");
         DeviceManager::DeviceSnapshot deviceInfo;
@@ -1652,12 +1667,12 @@ private slots:
         page->m_stopButton->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
     }
-    void configPageShowsMirrorCompareEntry() {
+    void configPageShowsMirrorCompareAndDirectoryEntries() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
         MenuWidget menu;
         menu.setAttribute(Qt::WA_DontShowOnScreen);
         ConfigWindow page(&menu);
-        page.resize(UIHelper::DrawerWidth, UIHelper::ControlCenterHeight);
+        page.resize(UIHelper::DrawerWidth, UIHelper::ControlCenterHeight - menu.header->height());
         QCoreApplication::sendPostedEvents(nullptr, QEvent::LayoutRequest);
         page.layout()->activate();
 
@@ -1665,7 +1680,8 @@ private slots:
         auto *disk = page.findChild<QPushButton *>(QStringLiteral("drawerAction7"));
         auto *ndm = page.findChild<QPushButton *>(QStringLiteral("drawerAction8"));
         auto *compare = page.findChild<QPushButton *>(QStringLiteral("drawerAction9"));
-        QVERIFY(geek && disk && ndm && compare);
+        auto *directory = page.findChild<QPushButton *>(QStringLiteral("drawerAction10"));
+        QVERIFY(geek && disk && ndm && compare && directory);
         QCOMPARE(compare->text(), QStringLiteral("镜像对比"));
         QVERIFY(!compare->icon().isNull());
         QCOMPARE(geek->y(), disk->y());
@@ -1673,8 +1689,50 @@ private slots:
         QVERIFY(ndm->y() > geek->y());
         QVERIFY(compare->width() < page.width() / 2);
         QVERIFY(qAbs(compare->width() - ndm->width()) <= 1);
+        QCOMPARE(directory->text(), QStringLiteral("打开程序所在目录"));
+        QVERIFY(!directory->icon().isNull());
+        QCOMPARE(directory->geometry().left(), geek->geometry().left());
+        QCOMPARE(directory->geometry().right(), compare->geometry().right());
+        QVERIFY(directory->geometry().top() > compare->geometry().bottom());
+        QVERIFY(directory->fontMetrics().horizontalAdvance(directory->text())
+                + directory->iconSize().width() + 24 <= directory->width());
+        for (auto *button : page.findChildren<QPushButton *>()) {
+            const QRect bounds(button->mapTo(&page, QPoint()), button->size());
+            QVERIFY2(page.rect().contains(bounds), qPrintable(button->text()));
+        }
         QVERIFY2(page.layout()->minimumSize().height() <= page.height(),
                  "config page layout overflows");
+    }
+    void configDirectoryEntryOpensApplicationDirectory() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        struct RestoreDesktopEnvironment {
+            QString currentDirectory = QDir::currentPath();
+            ~RestoreDesktopEnvironment() {
+                QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+                QDir::setCurrent(currentDirectory);
+            }
+        } restoreEnvironment;
+        openedFileUrls.clear();
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), this, "captureOpenedFileUrl");
+        QVERIFY(QDir::setCurrent(fixturePath));
+        QVERIFY(QDir::currentPath() != QCoreApplication::applicationDirPath());
+
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.buttons[MenuWidget::Configuration]->click();
+        QVERIFY(menu.configWindow);
+        auto *directory = menu.configWindow->findChild<QPushButton *>(QStringLiteral("drawerAction10"));
+        QVERIFY(directory);
+        QVERIFY(directory->isVisible());
+        QVERIFY(directory->isEnabled());
+        directory->click();
+
+        QCOMPARE(openedFileUrls.size(), 1);
+        QVERIFY(openedFileUrls.first().isLocalFile());
+        QCOMPARE(openedFileUrls.first().toLocalFile(), QCoreApplication::applicationDirPath());
+        QVERIFY(openedFileUrls.first().toLocalFile() != QDir::currentPath());
     }
     void mirrorCompareDialogOpensCentered() {
         MirrorCompareDialog dialog;
@@ -1817,6 +1875,8 @@ private slots:
         QVERIFY(dialog.grab().save(dir + "/dialog-error.png"));
         dialog.close();
     }
+public slots:
+    void captureOpenedFileUrl(const QUrl &url) { openedFileUrls.append(url); }
 private:
     bool saveSnapshot(QWidget *widget, const QString &name) const {
         const QString dir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
@@ -1856,6 +1916,7 @@ private:
         return commands;
     }
     std::unique_ptr<QTemporaryDir> fixture;
+    QList<QUrl> openedFileUrls;
 };
 
 // Fake tool executables never access a phone, network or shared ADB server.

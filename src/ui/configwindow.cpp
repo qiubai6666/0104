@@ -119,22 +119,26 @@ void ConfigWindow::setupUI()
         originalButtonTexts[id] = displayName;
     }
 
-    // 后4个按钮固定
+    // 其余按钮固定
     buttonTexts.append("GeekFlashTool");
     buttonTexts.append("123网盘");
     buttonTexts.append("打开NDM");
     buttonTexts.append("镜像对比");
+    buttonTexts.append("打开程序所在目录");
 
     buttons = UIHelper::createDrawerButtons(this, mainLayout,
         QStringLiteral("配置与工具"), QStringLiteral(""), buttonTexts,
         6, QStringLiteral("下载资源"), QStringLiteral("外部工具"),
         parentWidget() == nullptr,
         QStringList{"hard-drive", "smartphone", "cpu", "shield", "wrench", "zap",
-                    "wrench", "cloud", "external", "git-compare"});
+                    "wrench", "cloud", "external", "git-compare", "folder"},
+        DownloadOptionCount + 4);
     for (QPushButton *button : buttons) {
         connect(button, &QPushButton::clicked, this, &ConfigWindow::onButtonClicked);
     }
-
+    if (!parentWidget()) {
+        setFixedHeight(qMax(int(UIHelper::DrawerHeight), mainLayout->minimumSize().height()));
+    }
 }
 
 void ConfigWindow::setPosition(int mainMenuX, int mainMenuY, int mainMenuHeight)
@@ -161,6 +165,8 @@ void ConfigWindow::onButtonClicked()
         openNDM();
     } else if (index == DownloadOptionCount + 3) {
         openMirrorCompare();
+    } else if (index == DownloadOptionCount + 4) {
+        openApplicationDirectory();
     }
 }
 
@@ -209,6 +215,15 @@ void ConfigWindow::openMirrorCompare()
 {
     MirrorCompareDialog dialog(this);
     dialog.exec();
+}
+
+void ConfigWindow::openApplicationDirectory()
+{
+    const QString directory = QCoreApplication::applicationDirPath();
+    if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory))) {
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
+            QStringLiteral("无法打开程序所在目录：\n%1").arg(QDir::toNativeSeparators(directory)), this);
+    }
 }
 
 void ConfigWindow::downloadConfig()
