@@ -10,7 +10,10 @@ param(
 )
 . (Join-Path $PSScriptRoot 'scripts\Protection.Build.ps1')
 . (Join-Path $PSScriptRoot 'scripts\ReleaseInputs.ps1')
+. (Join-Path $PSScriptRoot 'scripts\release-regressions.ps1')
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Use PowerShell 7 (pwsh.exe)' }
+$regressionRegistry = @(Get-ReleaseRegressionRegistry)
+Assert-ReleaseRegressionRegistry -ProjectRoot $PSScriptRoot -Registry $regressionRegistry
 if (-not $QtBinPath) { $QtBinPath = Split-Path -Parent (Get-Command qmake.exe -ErrorAction Stop).Source }
 if (-not $CompilerBinPath) { $CompilerBinPath = Split-Path -Parent (Get-Command g++.exe -ErrorAction Stop).Source }
 $QtBinPath = (Resolve-Path -LiteralPath $QtBinPath).Path
@@ -25,6 +28,7 @@ Write-Host "Protection evidence/private symbols (do not distribute): $stage"
 $source = Join-Path $stage 'source'
 [IO.Directory]::CreateDirectory($source) | Out-Null
 Copy-ReleaseSourceSnapshot $PSScriptRoot $source ${function:Assert-NoLinks}
+Assert-ReleaseRegressionRegistry -ProjectRoot $source -Registry $regressionRegistry
 $sourceManifest = @(Get-ReleaseManifest $source)
 $sourceManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'source-manifest.json') -Encoding utf8NoBOM
 $saved = @{}
@@ -33,6 +37,7 @@ try {
     $env:PATH = "$CompilerBinPath;$QtBinPath;$(Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin');$env:PATH"
     $env:TEMP = $stage; $env:TMP = $stage
     & (Join-Path $PSScriptRoot 'tests\test-protection-scripts.ps1') -StageRoot (Join-Path $stage 'script-tests')
+    & (Join-Path $PSScriptRoot 'tests\test-release-regressions.ps1') -StageRoot (Join-Path $stage 'regression-registry')
     $results = @()
     $deployments = @{}
     foreach ($protected in @($false,$true)) {
@@ -45,27 +50,25 @@ try {
         if ($protected) {
             $protection.ProtectionManifestPath = Finalize-ProtectedExecutable $exe $app $CompilerBinPath (Join-Path $work 'private-symbols') $source
         }
-        foreach ($spec in @(@('encodedstringtests','EncodedStringTests'),@('readabilitytests','ReadabilityTests'))) {
-            $build = Join-Path $work $spec[0]
-            Build-ProtectionProject (Join-Path $source ('tests\'+$spec[0]+'.pro')) $build $QtBinPath $CompilerBinPath $protected $Jobs
-            Invoke-ProtectionRegression (Join-Path $build ('release\'+$spec[1]+'.exe')) $build $source @()
+        foreach ($spec in $regressionRegistry | Where-Object Phase -eq 'Startup') {
+            $build = Join-Path $work ([IO.Path]::GetFileNameWithoutExtension($spec.Project))
+            Build-ProtectionProject (Join-Path $source ('tests\'+$spec.Project)) $build $QtBinPath $CompilerBinPath $protected $Jobs
+            Invoke-ProtectionRegression (Join-Path $build ('release\'+$spec.Target+'.exe')) $build $source $spec.Arguments $spec
         }
+        $deployment = $regressionRegistry | Where-Object Phase -eq 'Deployment'
         $smokeBuild = Join-Path $work 'smoke'
-        Build-ProtectionProject (Join-Path $source 'tests\deploymentsmoke.pro') $smokeBuild $QtBinPath $CompilerBinPath $protected $Jobs
-        $smoke = Join-Path $smokeBuild 'release\DeploymentSmoke.exe'
+        Build-ProtectionProject (Join-Path $source ('tests\'+$deployment.Project)) $smokeBuild $QtBinPath $CompilerBinPath $protected $Jobs
+        $smoke = Join-Path $smokeBuild ('release\'+$deployment.Target+'.exe')
         $runtime = Join-Path $work 'deployment'
         & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $exe -QtBinPath $QtBinPath -OutputDirectory $runtime `
             -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @protection *> (Join-Path $work 'deploy.log')
         Add-ReleaseLicenses $source $runtime $QtLicensePath $QtDocsPath $CompilerBinPath
         Assert-ReleasePayload $runtime
         Test-ReleaseDeployment $runtime $QtBinPath $CompilerBinPath $smoke (Join-Path $source 'qiubai\icon.png') (Join-Path $work 'check')
-        foreach ($spec in @(@('processmanagertests','ProcessManagerTests'),@('deviceoperationtests','DeviceOperationTests'),
-            @('deviceinformationtests','DeviceInformationTests'),@('screencasttests','ScreenCastTests'),
-            @('ougadependencytests','OugaDependencyTests'),@('ougatests','OugaTests'),@('ouganetworktests','OugaNetworkTests'),@('xiaomitests','XiaomiTests'))) {
-            $build = Join-Path $work ('regressions\'+$spec[0])
-            Build-ProtectionProject (Join-Path $source ('tests\'+$spec[0]+'.pro')) $build $QtBinPath $CompilerBinPath $protected $Jobs
-            $arguments = if ($spec[1] -eq 'OugaTests') { @('-platform','windows') } else { @() }
-            Invoke-ProtectionRegression (Join-Path $build ('release\'+$spec[1]+'.exe')) $build $source $arguments
+        foreach ($spec in $regressionRegistry | Where-Object Phase -eq 'Regression') {
+            $build = Join-Path $work ('regressions\'+[IO.Path]::GetFileNameWithoutExtension($spec.Project))
+            Build-ProtectionProject (Join-Path $source ('tests\'+$spec.Project)) $build $QtBinPath $CompilerBinPath $protected $Jobs
+            Invoke-ProtectionRegression (Join-Path $build ('release\'+$spec.Target+'.exe')) $build $source $spec.Arguments $spec
         }
         $deployments[$label] = @{ Exe=$exe; Runtime=$runtime; Smoke=$smoke; Protection=$protection }
         $results += [pscustomobject]@{ Configuration=$label; Bytes=(Get-Item -LiteralPath $exe).Length;

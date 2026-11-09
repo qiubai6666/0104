@@ -20,6 +20,7 @@
 ├── build-protected-release.ps1 # 普通/保护 Release 构建与验证
 ├── scripts/
 │   ├── SingleExe.Common.ps1    # 清单、许可、签名/依赖验证和 SFX 公共函数
+│   ├── release-regressions.ps1 # 普通/保护发布共用的测试登记、阶段和排除理由
 │   └── check-workspace.ps1     # 只读目录自检：白名单、资源引用、未跟踪文件
 ├── resources.qrc               # 需要编进 exe 的工具资源清单
 ├── resources.pri               # 主程序/测试共用资源配置；默认不压缩，可选 zlib
@@ -510,6 +511,12 @@ try {
 
 ## 5. 回归测试
 
+`release.ps1` 与 `build-protected-release.ps1` 共用 `scripts/release-regressions.ps1`：登记全部 `tests/*.pro`，按普通回归、启动链和部署探针分阶段执行。新增工程漏登记、登记目标与 `.pro` 不符、重复或失效条目会在构建前报错。Ouga、OpenList、投屏与可视刷写使用 Windows 平台，平台环境同时传递给测试子进程，其余按清单参数运行；预览文件和隔离用户目录写入各自构建目录。`tests/test-release-regressions.ps1` 验证登记完整性、函数选择和成功/失败后的环境恢复。
+
+发布回归维持零失败、零意外跳过。OpenList 的真实云端 `liveGuestListing` 与依赖符号链接权限的 `linkedDirectoryRejected` 明确排除并记录理由，其余函数从编译后的测试程序枚举执行；内置 7-Zip 集成测试仍执行，不启用真实云端访问。权限相关用例可在具备条件的环境单独运行。
+
+`tests/configdownloadtests.cpp` 验证有界下载、原子替换、取消与无效内容保留原文件，以及后台任务去重、界面线程响应、订阅者销毁和退出等待；配置页的异步查找、解压及重复点击由设备操作测试中的假工具验证。
+
 `tests/readabilitytests.cpp` 验证 Orange Tools 应用名、公共菜单按钮的顺序/布局/样式、密码框外观、默认密码、空密码、错误后重试及三次错误退出，以及授权后沿用原密码框的后台准备、成功/失败收尾、重复提交与关闭拦截；另逐项读取资源清单，将内嵌资源的长度和 SHA-256 与原始文件比对，确认不同资源配置下内容保持一致。主程序和测试使用同一份 `resources.pri`，默认均不压缩内嵌资源。测试仅在内存中读取/解压资源，或释放到显式隔离的项目 TEMP，不提取到运行目录、不启动主程序、不调用设备工具、不访问网络。
 
 `tests/imagecomparetests.cpp` 覆盖镜像对比的纯逻辑：完全一致、同大小不同内容、1 MiB 块边界上的差异偏移、大小不同但前缀相同、空文件、同一路径、缺失文件/目录与取消，并核对哈希与 `QCryptographicHash` 的独立计算结果一致。`tests/screencasttests.cpp` 另验证配置页 2×2 入口布局、对话框的对比结果与错误提示，以及拖拽只接受单个本地文件。
@@ -613,7 +620,7 @@ try {
 | 设备连接检测和公共设备信息 | `DeviceManager`；保持监控引用成对申请/释放 |
 | 投屏参数 / 文件拖拽 | `DeviceInfoWindow::startScrcpy()` / `transferNextFile()` |
 | 新修复或安装步骤 | `RepairWindow`；给阶段命名，处理成功/失败，并恢复禁用按钮 |
-| 下载地址 / 下载文件类型 | `ConfigWindow`；配置描述使用 `DownloadConfig`，下载过程仍由 reply 对应的状态表管理；目录按编号隔离 |
+| 下载地址 / 下载文件类型 | `ConfigWindow` 管理编号和界面状态；`ConfigIoService` 在工作线程执行下载、写盘、缓存查找与目录准备；目录按编号隔离 |
 | 外部程序启动方式 | `ExternalLauncher`；普通 GUI 先走 `ProcessManager`，控制台/UAC 程序用 Shell 启动，失败原因由 Win32 错误映射 |
 | 加一个功能窗口 | 在 `src/ui/` 添加 .cpp/.h，在 `OrangeTools.pro` 注册，然后在主菜单接入；不要忘记关闭和最小化流程 |
 | 更新内嵌工具 | 更新 `qiubai/`、`resources.qrc`；关键工具名变化时同步更新 `IntegrityChecker::getCriticalFiles()`；重新编译 |
@@ -634,9 +641,11 @@ try {
 处理流程：
 
 1. 每个编号独立保存到 `%LOCALAPPDATA%/qiubai/config-tools/<编号>/`，不使用共享目录，也不会覆盖根目录的内置 `adb.exe`、`fastboot.exe` 等工具。
-2. 按文件头校验下载内容：`exe` 必须为 `MZ`，`zip` 接受 ZIP（`PK`）或 7z 魔数；缓存的无效文件会被删除并自动重新下载。
+2. 按文件头校验下载内容：`exe` 必须为 `MZ`，`zip` 接受 ZIP（`PK`）或 7z 魔数；缓存无效时重新下载，只有新文件完整下载且校验通过后才原子替换。失败或取消保留旧文件，但不会启动无效缓存。
 3. `exe` 校验通过后直接启动；`zip` 由随包分发的内置 `7z.exe`/`7z.dll` 解压到 `config-tools/<编号>/app/`（不再使用 PowerShell），再按配置的文件名在该目录内查找并启动。
 4. 启动方式按目标程序类型自动选择：普通 GUI 程序走受管进程（退出 Orange Tools 时结束）；需要管理员权限（UAC）或控制台子系统的程序由 Windows Shell 启动，效果等同资源管理器双击。UAC 取消、权限被拒、文件损坏或缺少运行库等情况会显示具体原因，而不是笼统的“无法启动”。
+
+网络对象、64 KiB 分块写盘、提交文件、递归查找和解压目录准备均在后台任务中执行，界面只更新进度与结果。启动预热与配置窗口对同一配置文件共用一次下载；同一编号从查找到解压完成持续禁用，避免重复任务。销毁订阅窗口会取消无人使用的任务；退出先拒绝新任务、取消并等待所有后台线程结束，再停止受管进程并继续既有目录清理流程，避免清理后后台重新写入。
 
 配置约束与边界：
 

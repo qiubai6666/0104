@@ -15,7 +15,10 @@ param(
 )
 . (Join-Path $PSScriptRoot 'scripts\Protection.Common.ps1')
 . (Join-Path $PSScriptRoot 'scripts\ReleaseInputs.ps1')
+. (Join-Path $PSScriptRoot 'scripts\release-regressions.ps1')
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Run this entry with PowerShell 7 (pwsh.exe).' }
+$regressionRegistry = @(Get-ReleaseRegressionRegistry)
+Assert-ReleaseRegressionRegistry -ProjectRoot $PSScriptRoot -Registry $regressionRegistry
 if (-not $QtBinPath) { $QtBinPath = Split-Path -Parent (Get-Command qmake.exe -ErrorAction Stop).Source }
 if (-not $CompilerBinPath) { $CompilerBinPath = Split-Path -Parent (Get-Command g++.exe -ErrorAction Stop).Source }
 if (-not $SevenZipPath) { $SevenZipPath = (Get-Command 7z.exe -ErrorAction Stop).Source }
@@ -49,6 +52,7 @@ $source = Join-Path $stage 'source'
 [IO.Directory]::CreateDirectory($source) | Out-Null
 # Snapshot only formal inputs. Never package the historical OrangeToolsApp directory.
 Copy-ReleaseSourceSnapshot $PSScriptRoot $source ${function:Assert-NoLinks}
+Assert-ReleaseRegressionRegistry -ProjectRoot $source -Registry $regressionRegistry
 $sourceManifest = @(Get-ReleaseManifest $source)
 $sourceManifest | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'source-manifest.json') -Encoding utf8NoBOM
 # Keep test paths short for legacy bundled offline tools; record the task-owned root.
@@ -60,8 +64,9 @@ $oldTmp = $env:TMP
 $oldPlatform = [Environment]::GetEnvironmentVariable('QT_QPA_PLATFORM','Process')
 $buildTemp = Join-Path $stage 'build-temp'
 [IO.Directory]::CreateDirectory($buildTemp) | Out-Null
-function Invoke-QtRegression([string]$Executable, [string]$Build, [string[]]$ExtraArguments) {
-    $names = @('LOCALAPPDATA','APPDATA','USERPROFILE','QT_QPA_PLATFORM','ORANGE_TEST_ARTIFACTS','ORANGE_TEST_LPMAKE','ORANGE_BUNDLED_TOOL_ROOT','ORANGE_DEPENDENCY_MOCK','ORANGE_UI_SNAPSHOT_DIR')
+function Invoke-QtRegression([string]$Executable, [string]$Build, [string[]]$ExtraArguments, $RegistryEntry = $null) {
+    $names = @('LOCALAPPDATA','APPDATA','USERPROFILE','QT_QPA_PLATFORM','ORANGE_TEST_ARTIFACTS','ORANGE_TEST_LPMAKE','ORANGE_BUNDLED_TOOL_ROOT','ORANGE_DEPENDENCY_MOCK','ORANGE_UI_SNAPSHOT_DIR',
+               'MIRROR_COMPARE_PREVIEW','MENU_ICON_PREVIEW','OPENLIST_SCREENSHOT','OPENLIST_7ZIP','OPENLIST_LIVE_READ')
     $asciiHome = $null
     $saved = @{}
     foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
@@ -76,10 +81,19 @@ function Invoke-QtRegression([string]$Executable, [string]$Build, [string[]]$Ext
         $snapshots = Join-Path $Build 'ui-snapshots'
         [IO.Directory]::CreateDirectory($snapshots) | Out-Null
         $env:ORANGE_UI_SNAPSHOT_DIR = $snapshots
-        $env:QT_QPA_PLATFORM = 'offscreen'
+        $env:MIRROR_COMPARE_PREVIEW = $snapshots
+        $env:MENU_ICON_PREVIEW = Join-Path $snapshots 'menu-icons.png'
+        $env:OPENLIST_SCREENSHOT = Join-Path $snapshots 'openlist.png'
+        $env:OPENLIST_7ZIP = Join-Path $source 'qiubai\bin\7zip\7z.exe'
+        [Environment]::SetEnvironmentVariable('OPENLIST_LIVE_READ',$null,'Process')
+        # Native-window helper processes inherit this environment without the
+        # parent test executable's command-line platform argument.
+        $platformArguments = if ($RegistryEntry) { @($RegistryEntry.Arguments) } else { @($ExtraArguments) }
+        $env:QT_QPA_PLATFORM = Get-ReleaseRegressionPlatform -Arguments @($platformArguments)
         $env:ORANGE_TEST_LPMAKE = Join-Path $source 'qiubai\bin\lpmake\lpmake.exe'
         $env:ORANGE_BUNDLED_TOOL_ROOT = Join-Path $source 'qiubai'
         [Environment]::SetEnvironmentVariable('ORANGE_DEPENDENCY_MOCK',$null,'Process')
+        if ($RegistryEntry) { $ExtraArguments = @(Get-ReleaseRegressionArguments -Executable $Executable -Build $Build -RegistryEntry $RegistryEntry) }
         $report = Join-Path $Build 'qt-tests.txt'
         Invoke-ReleaseTool $Executable (@('-o',($report+',txt')) + $ExtraArguments) (Join-Path $Build 'tests.log')
         $result = Get-Content -LiteralPath $report -Raw
@@ -107,6 +121,7 @@ try {
     $env:TEMP = $buildTemp
     $env:TMP = $buildTemp
     & (Join-Path $PSScriptRoot 'tests\test-release-scripts.ps1') -StageRoot (Join-Path $buildTemp 'script-safety')
+    & (Join-Path $PSScriptRoot 'tests\test-release-regressions.ps1') -StageRoot (Join-Path $buildTemp 'regression-registry')
     if ($Format -eq 'SingleExe') {
         & (Join-Path $PSScriptRoot 'tests\test-single-exe.ps1') -CompilerBinPath $CompilerBinPath -SevenZipPath $SevenZipPath -SfxPath $SfxPath -StageRoot (Join-Path $buildTemp 'sfx-probe')
     }
@@ -124,12 +139,14 @@ try {
         if ($ProtectedRelease) {
             $protection.ProtectionManifestPath = Finalize-ProtectedExecutable $main $appBuild $CompilerBinPath (Join-Path $work 'private-symbols') $source
         }
+        $startup = $regressionRegistry | Where-Object Phase -eq 'Startup'
         $testBuild = Join-Path $work 'readability'
-        Build-ReleaseProject (Join-Path $source 'tests\readabilitytests.pro') $testBuild $config
-        Invoke-QtRegression (Join-Path $testBuild 'release\ReadabilityTests.exe') $testBuild @('-platform','offscreen')
+        Build-ReleaseProject (Join-Path $source ('tests\'+$startup.Project)) $testBuild $config
+        Invoke-QtRegression (Join-Path $testBuild ('release\'+$startup.Target+'.exe')) $testBuild $startup.Arguments $startup
+        $deployment = $regressionRegistry | Where-Object Phase -eq 'Deployment'
         $smokeBuild = Join-Path $work 'smoke'
-        Build-ReleaseProject (Join-Path $source 'tests\deploymentsmoke.pro') $smokeBuild $config
-        $smoke = Join-Path $smokeBuild 'release\DeploymentSmoke.exe'
+        Build-ReleaseProject (Join-Path $source ('tests\'+$deployment.Project)) $smokeBuild $config
+        $smoke = Join-Path $smokeBuild ('release\'+$deployment.Target+'.exe')
         $deploy = Join-Path $work 'deployment'
         & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $main -QtBinPath $QtBinPath -OutputDirectory $deploy -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @protection *> (Join-Path $work 'deploy.log')
         Add-ReleaseLicenses $PSScriptRoot $deploy $QtLicensePath $QtDocsPath $CompilerBinPath
@@ -137,15 +154,11 @@ try {
         $builds[$variant] = [pscustomobject]@{ Main=$main; Deployment=$deploy; Smoke=$smoke; Protection=$protection }
     }
     # Existing regressions use inert tools/fixtures or loopback servers, never real devices or external services.
-    foreach ($spec in @(@('processmanagertests','ProcessManagerTests'),@('resourceextractortests','ResourceExtractorTests'),
-                        @('deviceoperationtests','DeviceOperationTests'),
-                        @('ougadependencytests','OugaDependencyTests'),@('ougatests','OugaTests'),@('ouganetworktests','OugaNetworkTests'),@('xiaomitests','XiaomiTests'))) {
-        Write-Host "Running regression: $($spec[1])"
-        $build = Join-Path $stage ('regression\'+$spec[0])
-        Build-ReleaseProject (Join-Path $source ('tests\'+$spec[0]+'.pro')) $build 'uncompressed_resources'
-        # This suite asserts HWND minimize/taskbar behavior and native Windows layout metrics.
-        $testArguments = if ($spec[1] -eq 'OugaTests') { @('-platform','windows') } else { @() }
-        Invoke-QtRegression (Join-Path $build ('release\'+$spec[1]+'.exe')) $build $testArguments
+    foreach ($spec in $regressionRegistry | Where-Object Phase -eq 'Regression') {
+        Write-Host "Running regression: $($spec.Target)"
+        $build = Join-Path $stage ('regression\'+[IO.Path]::GetFileNameWithoutExtension($spec.Project))
+        Build-ReleaseProject (Join-Path $source ('tests\'+$spec.Project)) $build 'uncompressed_resources'
+        Invoke-QtRegression (Join-Path $build ('release\'+$spec.Target+'.exe')) $build $spec.Arguments $spec
     }
     $candidates = @()
     if ($Format -eq 'SingleExe') {

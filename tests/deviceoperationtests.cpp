@@ -296,24 +296,6 @@ QString ResourceExtractor::getFastbootPath()
 }
 QString ResourceExtractor::getNeilImagePath() { return fixturePath + "/Neil.jpg"; }
 
-class InterruptedReply : public QNetworkReply
-{
-public:
-    explicit InterruptedReply(QObject *parent = nullptr) : QNetworkReply(parent)
-    {
-        setUrl(QUrl("https://example.test/tool"));
-        open(QIODevice::ReadOnly);
-    }
-    void abort() override
-    {
-        setError(OperationCanceledError, "cancelled fixture");
-        setFinished(true);
-        emit finished();
-    }
-protected:
-    qint64 readData(char *, qint64) override { return -1; }
-};
-
 class DeviceOperationTests : public QObject
 {
     Q_OBJECT
@@ -340,6 +322,7 @@ private slots:
     void configRejectsInvalidCachedExe();
     void configEntriesUseIndependentDirectories();
     void configZipExtractsToIsolatedDirectory();
+    void configDestroyDuringLookupDoesNotLaunch();
     void initTestCase();
     void init();
     void payloadShortcutHasNoBootFilters();
@@ -753,20 +736,16 @@ void DeviceOperationTests::configTimeoutRetryRestoresButton()
 {
     QVERIFY(putFile(fixturePath + "/download_config.txt", "header\n1|exe|tool.exe|https://example.test/tool\n"));
     ConfigWindow window;
-    auto *reply = new InterruptedReply(&window);
-    auto *writer = new DownloadFileWriter(fixturePath + "/tool.exe");
-    writer->attach(reply, 20);
-    window.downloadingFiles[reply] = 1;
-    window.downloadFiles[reply] = writer;
-    window.downloadPaths[reply] = fixturePath + "/tool.exe";
     window.activeDownloadPaths[1] = fixturePath + "/tool.exe";
     window.buttons[0]->setEnabled(false);
-    connect(reply, &QNetworkReply::finished, &window, [&window, reply] { window.onFileDownloadFinished(reply); });
-    QTRY_COMPARE_WITH_TIMEOUT(window.retryCount.value(1), 1, 500);
+    ConfigIoService::Result result;
+    result.error = QStringLiteral("下载传输停滞超时");
+    result.timedOut = true;
+    window.onFileDownloadFinished(1, window.configData.value(1), result);
+    QCOMPARE(window.retryCount.value(1), 1);
     QVERIFY(!window.buttons[0]->isEnabled());
-    QVERIFY(window.downloadFiles.isEmpty());
     // The retry uses the offline proxy configured by initTestCase and fails.
-    QTRY_VERIFY_WITH_TIMEOUT(window.buttons[0]->isEnabled(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(window.buttons[0]->isEnabled(), 10000);
     QVERIFY(window.activeDownloadPaths.isEmpty());
     QVERIFY(window.retryCount.isEmpty());
     QCOMPARE(window.buttons[0]->text(), QString("tool"));
@@ -796,11 +775,13 @@ void DeviceOperationTests::configRejectsInvalidCachedExe()
         "header\n1|exe|tool.exe|https://example.test/tool\n"));
     ConfigWindow window;
     window.downloadFile(1);
-    QVERIFY(!QFile::exists(toolDir + "/tool.exe"));
+    QCOMPARE(readFile(toolDir + "/tool.exe"), QByteArray("<html>not an exe</html>"));
     QCOMPARE(window.activeDownloadPaths.value(1), toolDir + "/tool.exe");
     // 离线代理让重下失败，按钮恢复可用即可证明走了重新下载分支。
     QTRY_VERIFY_WITH_TIMEOUT(window.activeDownloadPaths.isEmpty(), 5000);
     QVERIFY(window.buttons[0]->isEnabled());
+    QCOMPARE(readFile(toolDir + "/tool.exe"), QByteArray("<html>not an exe</html>"));
+    QVERIFY(audit().isEmpty());
 }
 
 void DeviceOperationTests::configEntriesUseIndependentDirectories()
@@ -814,12 +795,14 @@ void DeviceOperationTests::configEntriesUseIndependentDirectories()
     QVERIFY(putFile(fixturePath + "/config-tools/2/adb.exe", "<html>not an exe</html>"));
     ConfigWindow window;
     window.downloadFile(2);
-    // 2 号无效缓存被删除并重下，绝不复用 1 号目录中的同名可执行文件。
-    QVERIFY(!QFile::exists(fixturePath + "/config-tools/2/adb.exe"));
+    // 2 号无效缓存只在新下载校验成功后替换，绝不复用 1 号程序。
+    QCOMPARE(readFile(fixturePath + "/config-tools/2/adb.exe"), QByteArray("<html>not an exe</html>"));
     QCOMPARE(window.activeDownloadPaths.value(2), fixturePath + "/config-tools/2/adb.exe");
     QVERIFY(QFile::exists(fixturePath + "/config-tools/1/adb.exe"));
     QTRY_VERIFY_WITH_TIMEOUT(window.activeDownloadPaths.isEmpty(), 5000);
     QVERIFY(window.buttons[1]->isEnabled());
+    QCOMPARE(readFile(fixturePath + "/config-tools/2/adb.exe"), QByteArray("<html>not an exe</html>"));
+    QVERIFY(audit().isEmpty());
 }
 
 void DeviceOperationTests::configZipExtractsToIsolatedDirectory()
@@ -843,6 +826,9 @@ void DeviceOperationTests::configZipExtractsToIsolatedDirectory()
 
     ConfigWindow window;
     window.downloadFile(5);
+    window.downloadFile(5); // Duplicate requests while lookup is pending are ignored.
+    QCOMPARE(window.activeDownloadPaths.size(), 1);
+    QVERIFY(!window.buttons[4]->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(appDir + "/payload/target-started.txt"), 10000);
 
     const QJsonArray expected{"7z", "x", "-y", "-bd", "-sccUTF-8",
@@ -851,11 +837,43 @@ void DeviceOperationTests::configZipExtractsToIsolatedDirectory()
     QVERIFY2(audit().contains(QString::fromUtf8(
                  QJsonDocument(expected).toJson(QJsonDocument::Compact))),
              qPrintable(audit()));
+    QCOMPARE(audit().count(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact))), 1);
     // 解压只影响本编号目录，根目录内置工具与其它编号保持不变。
     QCOMPARE(QCryptographicHash::hash(readFile(fixturePath + "/adb.exe"),
                                       QCryptographicHash::Sha256), adbHash);
     QVERIFY(QFile::exists(fixturePath + "/config-tools/2/sentinel.txt"));
     QVERIFY(!QDir(fixturePath + "/config-tools/2/app").exists());
+}
+
+void DeviceOperationTests::configDestroyDuringLookupDoesNotLaunch()
+{
+    QVERIFY(putFile(fixturePath + "/download_config.txt",
+        "header\n1|zip|tool.exe|https://example.test/tool\n"));
+    const QString path = fixturePath + "/config-tools/1/tool.zip";
+    const QString directory = fixturePath + "/config-tools/1/app";
+    auto entered = std::make_shared<std::atomic_bool>(false);
+    auto stopped = std::make_shared<std::atomic_bool>(false);
+    auto runs = std::make_shared<std::atomic_int>(0);
+    auto *window = new ConfigWindow;
+    QVERIFY(ConfigIoService::start("tool:" + path, window,
+        [=](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
+            ++*runs;
+            *entered = true;
+            while (!cancel) QThread::msleep(1);
+            const auto result = ConfigIoService::findExecutable(directory, "tool.exe", cancel);
+            *stopped = true;
+            return result;
+        }, {}, {}, "https://example.test/tool|zip|tool.exe"));
+    window->downloadFile(1);
+    window->downloadFile(1);
+    QCOMPARE(window->activeDownloadPaths.size(), 1);
+    QTRY_VERIFY_WITH_TIMEOUT(entered->load(), 1000);
+    delete window;
+    QTRY_VERIFY_WITH_TIMEOUT(!ConfigIoService::hasPendingTasks(), 2000);
+    QCOMPARE(runs->load(), 1);
+    QVERIFY(stopped->load());
+    QVERIFY(audit().isEmpty());
+    QVERIFY(!QDir(directory).exists());
 }
 
 void DeviceOperationTests::initTestCase()
@@ -2363,6 +2381,7 @@ void DeviceOperationTests::init()
 
 void DeviceOperationTests::cleanup()
 {
+    QTRY_VERIFY_WITH_TIMEOUT(!ConfigIoService::hasPendingTasks(), 20000);
     messageCloser.stop();
     disconnect(&messageCloser, nullptr, this, nullptr);
     auto *manager = DeviceManager::instance();

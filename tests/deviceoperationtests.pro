@@ -57,3 +57,6 @@ include($$PWD/../src/ui/mirrorcompare.pri)
 # Device-check flash pipeline, independent of widget presentation.
 SOURCES += $$PWD/../src/services/device-flash-controller.cpp
 HEADERS += $$PWD/../src/services/device-flash-controller.h $$PWD/../src/services/device-reboot-support.h
+
+SOURCES += $$PWD/../src/services/config-io-service.cpp
+HEADERS += $$PWD/../src/services/config-io-service.h

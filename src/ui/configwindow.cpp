@@ -10,13 +10,11 @@
 #include <QScreen>
 #include <QGuiApplication>
 #include <QFile>
-#include <QSaveFile>
-#include <QNetworkRequest>
+#include <QTextStream>
 #include <QUrl>
 #include <QDesktopServices>
 #include <QFileInfo>
 #include <QDir>
-#include <QDirIterator>
 #include <QTimer>
 
 namespace {
@@ -55,16 +53,6 @@ ConfigWindow::ConfigWindow(QWidget *parent)
     // 设置窗口标题
     setWindowTitle("配置");
 
-    // 创建网络管理器
-    networkManager = new QNetworkAccessManager(this);
-    connect(networkManager, &QNetworkAccessManager::finished, this, &ConfigWindow::onDownloadFinished);
-
-    // 创建文件下载管理器
-    fileDownloadManager = new QNetworkAccessManager(this);
-    // Finish QNAM's reply bookkeeping before opening a nested message-box loop.
-    connect(fileDownloadManager, &QNetworkAccessManager::finished, this,
-            &ConfigWindow::onFileDownloadFinished, Qt::QueuedConnection);
-
     // 先检查配置文件是否存在
     QString qiubaiPath = ResourceExtractor::getResourcePath();
     QString configPath = qiubaiPath + "/download_config.txt";
@@ -81,15 +69,7 @@ ConfigWindow::ConfigWindow(QWidget *parent)
 
 ConfigWindow::~ConfigWindow()
 {
-    // Abort while writers still exist; suppress UI callbacks during destruction.
-    for (QNetworkAccessManager *manager : {networkManager, fileDownloadManager}) {
-        disconnect(manager, nullptr, this, nullptr);
-        const auto replies = manager->findChildren<QNetworkReply *>();
-        for (QNetworkReply *reply : replies) {
-            disconnect(reply, nullptr, this, nullptr);
-            reply->abort();
-        }
-    }
+    // The service cancels this window subscription on QObject destruction.
     if (extractProcess) {
         extractProcess->kill();
         extractProcess->deleteLater();
@@ -229,20 +209,16 @@ void ConfigWindow::openApplicationDirectory()
 void ConfigWindow::downloadConfig()
 {
     const QString configPath = ResourceExtractor::getResourcePath() + "/download_config.txt";
-    if (QFile::exists(configPath) || !configDownloadFiles.isEmpty()) return;
-    auto *writer = new DownloadFileWriter(configPath, this);
-    if (!writer->isOpen()) {
-        qWarning() << "无法创建配置临时文件:" << writer->errorString();
-        delete writer;
-        return;
-    }
-    QNetworkRequest request(configFileUrl());
-    request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-    QNetworkReply *reply = networkManager->get(request);
-    configDownloadFiles[reply] = writer;
-    writer->attach(reply);
+    if (QFile::exists(configPath) || loadingConfig || !ConfigIoService::accepting()) return;
+    loadingConfig = true;
+    if (!ConfigIoService::start("config:" + configPath, this,
+        [configPath](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
+            return ConfigIoService::download(QUrl(configFileUrl()), configPath, {}, cancel, progress);
+        }, [this](const ConfigIoService::Result &result) {
+            loadingConfig = false;
+            if (result.error.isEmpty()) { loadConfigFile(); refreshConfigButtonLabels(); }
+            else if (!result.cancelled) qWarning() << "配置文件下载失败:" << result.error;
+        })) loadingConfig = false;
 }
 
 void ConfigWindow::loadConfigFile()
@@ -315,31 +291,18 @@ void ConfigWindow::refreshConfigButtonLabels()
 void ConfigWindow::preloadConfigFile()
 {
     const QString configPath = ResourceExtractor::getResourcePath() + "/download_config.txt";
-    if (QFile::exists(configPath)) return;
-    auto *manager = new QNetworkAccessManager(qApp);
-    auto *writer = new DownloadFileWriter(configPath, manager);
-    if (!writer->isOpen()) {
-        qWarning() << "配置预热无法创建临时文件:" << writer->errorString();
-        manager->deleteLater();
-        return;
-    }
-    QNetworkRequest request(configFileUrl());
-    request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-    QNetworkReply *reply = manager->get(request);
-    writer->attach(reply);
-    connect(reply, &QNetworkReply::finished, reply, [manager, reply, writer] {
-        const QString error = writer->finish();
-        if (!error.isEmpty()) qWarning() << "配置预热下载失败:" << error;
-        reply->deleteLater();
-        manager->deleteLater();
-    });
+    if (QFile::exists(configPath) || !ConfigIoService::accepting()) return;
+    ConfigIoService::start("config:" + configPath, qApp,
+        [configPath](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
+            return ConfigIoService::download(QUrl(configFileUrl()), configPath, {}, cancel, progress);
+        }, [](const ConfigIoService::Result &result) {
+            if (!result.error.isEmpty() && !result.cancelled) qWarning() << "配置预热下载失败:" << result.error;
+        });
 }
 
 void ConfigWindow::downloadFile(int id, bool retry)
 {
-    if (!retry && activeDownloadPaths.contains(id)) return;
+    if (!ConfigIoService::accepting() || (!retry && activeDownloadPaths.contains(id))) return;
     if (!configData.contains(id)) {
         restoreDownloadButton(id);
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
@@ -364,65 +327,22 @@ void ConfigWindow::downloadFile(int id, bool retry)
     const QString toolDir = toolDirectory(id);
     const QString filePath = toolDir + "/" + actualFileName;
 
-    if (QFile::exists(filePath)) {
-        if (entry.fileType == "exe") {
-            if (hasExpectedSignature(filePath, "exe")) {
-                restoreDownloadButton(id);
-                openExecutable(filePath);
-                return;
-            }
-            qWarning() << "缓存的程序文件无效，重新下载:" << filePath;
-            QFile::remove(filePath);
-        } else {
-            // 已解压过的工具优先复用，避免重复解压；压缩包损坏不影响已解压结果。
-            const QString extracted = findFileRecursively(extractionDirectory(id), entry.fileName);
-            if (!extracted.isEmpty()) {
-                restoreDownloadButton(id);
-                openExecutable(extracted);
-                return;
-            }
-            if (hasExpectedSignature(filePath, "zip")) {
-                restoreDownloadButton(id);
-                extractZipAndOpen(id, filePath, entry.fileName);
-                return;
-            }
-            qWarning() << "缓存的压缩包无效，重新下载:" << filePath;
-            QFile::remove(filePath);
-        }
-    }
-
-    if (!QDir().mkpath(toolDir)) {
-        restoreDownloadButton(id);
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QString("无法创建工具目录：%1").arg(toolDir), this);
-        return;
-    }
-    auto *writer = new DownloadFileWriter(filePath, this);
-    if (!writer->isOpen()) {
-        const QString error = writer->errorString();
-        delete writer;
-        restoreDownloadButton(id);
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "无法创建下载临时文件：" + error, this);
-        return;
-    }
-    QNetworkRequest request(url);
-    request.setHeader(QNetworkRequest::UserAgentHeader, "Mozilla/5.0");
-    request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
-    request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
-    request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferNetwork);
-    QNetworkReply *reply = fileDownloadManager->get(request);
-    downloadingFiles[reply] = id;
-    downloadFiles[reply] = writer;
-    downloadPaths[reply] = filePath;
     activeDownloadPaths[id] = filePath;
-    writer->attach(reply);
-    connect(reply, &QNetworkReply::downloadProgress, this, &ConfigWindow::onDownloadProgress);
     if (id >= 1 && id <= buttons.size()) {
-        buttons[id - 1]->setText("0%");
+        buttons[id - 1]->setText("检查中...");
         buttons[id - 1]->setEnabled(false);
     }
+    const QString outputDir = extractionDirectory(id);
+    if (!ConfigIoService::start("tool:" + filePath, this,
+        [url, filePath, outputDir, entry](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
+            return ConfigIoService::resolveTool(url, filePath, entry.fileType, outputDir, entry.fileName, cancel, progress);
+        }, [this, id, entry](const ConfigIoService::Result &result) {
+            onFileDownloadFinished(id, entry, result);
+        }, [this, id](qint64 done, qint64 total) { onDownloadProgress(id, done, total); },
+        entry.url + "|" + entry.fileType + "|" + entry.fileName)) {
+        restoreDownloadButton(id);
+    }
 }
-
 void ConfigWindow::restoreDownloadButton(int id)
 {
     activeDownloadPaths.remove(id);
@@ -433,68 +353,38 @@ void ConfigWindow::restoreDownloadButton(int id)
     }
 }
 
-void ConfigWindow::onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal)
+void ConfigWindow::onDownloadProgress(int id, qint64 bytesReceived, qint64 bytesTotal)
 {
-    QNetworkReply *reply = qobject_cast<QNetworkReply*>(sender());
-    if (!reply || !downloadingFiles.contains(reply)) {
-        return;
-    }
-
-    int id = downloadingFiles[reply];
-
-    if (bytesTotal > 0) {
-        int progress = (bytesReceived * 100) / bytesTotal;
-
-        // 更新按钮文本显示进度
-        if (id >= 1 && id <= DownloadOptionCount) {
-            buttons[id - 1]->setText(QString("%1%").arg(progress));
-        }
-    } else {
-        // 如果服务器没有返回总大小，显示已下载的字节数
-        if (id >= 1 && id <= DownloadOptionCount) {
-            double mb = bytesReceived / (1024.0 * 1024.0);
-            buttons[id - 1]->setText(QString("%1MB").arg(mb, 0, 'f', 1));
-        }
-    }
+    if (!ConfigIoService::accepting() || !activeDownloadPaths.contains(id) || id < 1 || id > buttons.size()) return;
+    const QString value = bytesTotal > 0
+        ? QString("%1%").arg(qBound(0, int(100.0 * bytesReceived / bytesTotal), 100))
+        : QString("%1MB").arg(bytesReceived / (1024.0 * 1024.0), 0, 'f', 1);
+    if (buttons[id - 1]->text() != value) buttons[id - 1]->setText(value);
 }
 
-void ConfigWindow::onFileDownloadFinished(QNetworkReply *reply)
+void ConfigWindow::onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result)
 {
-    if (!downloadingFiles.contains(reply)) {
-        reply->deleteLater();
-        return;
-    }
-    const int id = downloadingFiles.take(reply);
-    const QString path = downloadPaths.take(reply);
-    DownloadFileWriter *writer = downloadFiles.take(reply);
-    const QString error = writer ? writer->finish() : QStringLiteral("下载临时文件不存在");
-    const bool retry = writer && writer->timedOut() && retryCount.value(id, 0) < 3;
-    const qint64 written = writer ? writer->bytesWritten() : 0;
-    // finish() already closes the temporary file. Defer object destruction in
-    // case a timeout is still unwinding through the writer's abort callback.
-    if (writer) writer->deleteLater();
-    reply->deleteLater();
-    if (retry) {
+    if (!ConfigIoService::accepting()) return;
+    if (result.timedOut && retryCount.value(id, 0) < 3) {
         ++retryCount[id];
         buttons[id - 1]->setText("重试中...");
-        QTimer::singleShot(1000, this, [this, id] { downloadFile(id, true); });
+        QTimer::singleShot(1000, this, [this, id] {
+            if (ConfigIoService::accepting()) downloadFile(id, true);
+        });
         return;
     }
-    restoreDownloadButton(id);
-    if (!error.isEmpty()) {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "下载失败", "文件下载失败：" + error, this);
+    if (!result.error.isEmpty()) {
+        restoreDownloadButton(id);
+        if (!result.cancelled) UIHelper::showCenteredMessageBox(QMessageBox::Warning, "下载失败",
+            "文件下载失败：" + result.error, this);
         return;
     }
-    qDebug() << "文件保存完成:" << path << "写入字节:" << written;
-    const DownloadConfig entry = configData.value(id);
-    if (!hasExpectedSignature(path, entry.fileType)) {
-        QFile::remove(path);
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "下载内容无效",
-            QString("下载的文件不是有效的%1，可能被网络拦截或链接已失效。\n请检查远程配置后重试。")
-                .arg(entry.fileType == "exe" ? QStringLiteral("程序") : QStringLiteral("压缩包")), this);
-        return;
+    if (result.needsExtraction) {
+        extractZipAndOpen(id, result.path, entry.fileName);
+    } else {
+        restoreDownloadButton(id);
+        openExecutable(result.path);
     }
-    handleDownloadedFile(id, path, entry);
 }
 
 QString ConfigWindow::toolDirectory(int id)
@@ -509,43 +399,20 @@ QString ConfigWindow::extractionDirectory(int id)
 
 bool ConfigWindow::hasExpectedSignature(const QString &path, const QString &fileType)
 {
-    QFile file(path);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;
-    }
-    const QByteArray head = file.read(8);
-    if (fileType == "exe") {
-        return head.startsWith(QByteArrayLiteral("MZ"));
-    }
-    if (fileType == "zip") {
-        return head.startsWith(QByteArrayLiteral("PK"))
-            || head.startsWith(QByteArray::fromHex("377abcaf271c"));
-    }
-    return false;
-}
-
-void ConfigWindow::handleDownloadedFile(int id, const QString &path, const DownloadConfig &entry)
-{
-    if (entry.fileType == "exe") {
-        openExecutable(path);
-        return;
-    }
-    const QString extracted = findFileRecursively(extractionDirectory(id), entry.fileName);
-    if (!extracted.isEmpty()) {
-        openExecutable(extracted);
-        return;
-    }
-    extractZipAndOpen(id, path, entry.fileName);
+    return ConfigIoService::hasExpectedSignature(path, fileType);
 }
 
 void ConfigWindow::extractZipAndOpen(int id, const QString &zipPath, const QString &exeName)
 {
-    if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
+    if (!ConfigIoService::accepting()) return;
+    if (DeviceOperationLease::busyFor(this)) { restoreDownloadButton(id); UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
     if (!isSafeFileName(exeName)) {
+        restoreDownloadButton(id);
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "解压配置中的目标文件名无效。", this);
         return;
     }
-    if (extractProcess && extractProcess->state() != QProcess::NotRunning) {
+    if (pendingToolId || (extractProcess && extractProcess->state() != QProcess::NotRunning)) {
+        restoreDownloadButton(id);
         UIHelper::showCenteredMessageBox(QMessageBox::Information, "正在解压",
             "上一个压缩包仍在解压，请稍后再试。", this);
         return;
@@ -553,46 +420,50 @@ void ConfigWindow::extractZipAndOpen(int id, const QString &zipPath, const QStri
 
     const QString sevenZip = OugaProcessRunner::bundledToolPath(ResourceExtractor::getResourcePath(), "7z");
     if (sevenZip.isEmpty()) {
+        restoreDownloadButton(id);
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "缺少解压组件",
             "找不到内置的 7z.exe/7z.dll，请重新安装或部署完整程序。", this);
         return;
     }
 
     const QString outputDir = extractionDirectory(id);
-    QDir output(outputDir);
-    if (output.exists() && !output.removeRecursively()) {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法准备解压目录",
-            QString("无法清理旧文件，请先关闭正在运行的工具后重试。\n%1").arg(outputDir), this);
-        return;
-    }
-    if (!QDir().mkpath(outputDir)) {
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QString("无法创建解压目录：%1").arg(outputDir), this);
-        return;
-    }
-
     pendingToolId = id;
     pendingToolDir = outputDir;
     pendingExeName = exeName;
-
-    if (extractProcess) {
-        extractProcess->deleteLater();
+    activeDownloadPaths[id] = zipPath;
+    buttons[id - 1]->setEnabled(false);
+    buttons[id - 1]->setText("准备解压...");
+    if (!ConfigIoService::start("prepare:" + outputDir, this,
+        [outputDir](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
+            return ConfigIoService::prepareDirectory(outputDir, cancel);
+        }, [this, id, sevenZip, outputDir, zipPath](const ConfigIoService::Result &result) {
+            if (!ConfigIoService::accepting()) return;
+            if (!result.error.isEmpty() || DeviceOperationLease::busyFor(this)) {
+                pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
+                restoreDownloadButton(id);
+                if (!result.cancelled) UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法准备解压",
+                    result.error.isEmpty() ? QStringLiteral("设备通道已被占用，请稍后重试。") : result.error, this);
+                return;
+            }
+            if (extractProcess) extractProcess->deleteLater();
+            extractProcess = ProcessManager::createProcess(this);
+            extractProcess->setProcessChannelMode(QProcess::MergedChannels);
+            connect(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                    this, &ConfigWindow::onExtractFinished);
+            connect(extractProcess, &QProcess::errorOccurred, this, &ConfigWindow::onExtractError);
+            extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
+            buttons[id - 1]->setText("解压中...");
+            extractProcess->start(sevenZip, QStringList()
+                << "x" << "-y" << "-bd" << "-sccUTF-8"
+                << "-o" + QDir::toNativeSeparators(outputDir)
+                << "--" << QDir::toNativeSeparators(zipPath));
+        })) {
+        pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
+        restoreDownloadButton(id);
     }
-    extractProcess = ProcessManager::createProcess(this);
-    extractProcess->setProcessChannelMode(QProcess::MergedChannels);
-    connect(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-            this, &ConfigWindow::onExtractFinished);
-    connect(extractProcess, &QProcess::errorOccurred,
-            this, &ConfigWindow::onExtractError);
-
-    extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
-    extractProcess->start(sevenZip, QStringList()
-        << "x" << "-y" << "-bd" << "-sccUTF-8"
-        << "-o" + QDir::toNativeSeparators(outputDir)
-        << "--" << QDir::toNativeSeparators(zipPath));
 }
 
-void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus)
+void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
     QProcess *process = extractProcess;
     if (!process) {
@@ -603,13 +474,12 @@ void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus)
     const int id = pendingToolId;
     const QString outputDir = pendingToolDir;
     const QString exeName = pendingExeName;
-    pendingToolId = 0;
-    pendingToolDir.clear();
-    pendingExeName.clear();
     extractProcess = nullptr;
     process->deleteLater();
-
-    if (exitCode != 0 && exitCode != 1) {
+    if (!ConfigIoService::accepting()) return;
+    if (exitStatus != QProcess::NormalExit || (exitCode != 0 && exitCode != 1)) {
+        pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
+        restoreDownloadButton(id);
         QString detail = output;
         if (detail.size() > 800) {
             detail = detail.right(800);
@@ -622,25 +492,25 @@ void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus)
         return;
     }
 
-    const QString found = findFileRecursively(outputDir, exeName);
-    if (!found.isEmpty()) {
-        qDebug() << "解压完成，找到文件:" << found;
-        openExecutable(found);
-        return;
+    buttons[id - 1]->setText("查找程序...");
+    if (!ConfigIoService::start("find:" + outputDir + ":" + exeName, this,
+        [outputDir, exeName](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
+            return ConfigIoService::findExecutable(outputDir, exeName, cancel);
+        }, [this, id, outputDir, exeName](const ConfigIoService::Result &result) {
+            pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
+            restoreDownloadButton(id);
+            if (result.cancelled || !ConfigIoService::accepting()) return;
+            if (!result.path.isEmpty()) { openExecutable(result.path); return; }
+            const QString hint = result.programs.isEmpty()
+                ? QStringLiteral("压缩包内未发现 .exe 文件。")
+                : QStringLiteral("压缩包内找到：%1").arg(result.programs.join("、"));
+            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压后找不到文件",
+                QString("配置项 %1 期望文件：%2\n解压目录：%3\n%4")
+                    .arg(id).arg(exeName).arg(outputDir).arg(hint), this);
+        })) {
+        pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
+        restoreDownloadButton(id);
     }
-
-    QStringList programs;
-    QDirIterator it(outputDir, QStringList{QStringLiteral("*.exe")},
-                    QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-    while (it.hasNext() && programs.size() < 5) {
-        programs.append(QFileInfo(it.next()).fileName());
-    }
-    const QString hint = programs.isEmpty()
-        ? QStringLiteral("压缩包内未发现 .exe 文件。")
-        : QStringLiteral("压缩包内找到：%1").arg(programs.join("、"));
-    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压后找不到文件",
-        QString("配置项 %1 期望文件：%2\n解压目录：%3\n%4")
-            .arg(id).arg(exeName).arg(outputDir).arg(hint), this);
 }
 
 void ConfigWindow::onExtractError(QProcess::ProcessError error)
@@ -659,38 +529,23 @@ void ConfigWindow::onExtractError(QProcess::ProcessError error)
     }
 
     const QString errorMsg = process->errorString().trimmed();
+    const int id = pendingToolId;
     disconnect(process, nullptr, this, nullptr);
     pendingToolId = 0;
     pendingToolDir.clear();
     pendingExeName.clear();
     extractProcess = nullptr;
     process->deleteLater();
+    restoreDownloadButton(id);
+    if (!ConfigIoService::accepting()) return;
     UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法解压",
         QString("无法启动内置解压组件：%1").arg(errorMsg), this);
 }
 
-QString ConfigWindow::findFileRecursively(const QString &dirPath, const QString &fileName) const
-{
-    if (dirPath.isEmpty() || fileName.isEmpty() || !QDir(dirPath).exists()) {
-        return QString();
-    }
-    QString best;
-    QDirIterator it(dirPath, QDir::Files | QDir::NoSymLinks, QDirIterator::Subdirectories);
-    while (it.hasNext()) {
-        const QString path = it.next();
-        if (it.fileInfo().fileName().compare(fileName, Qt::CaseInsensitive) != 0) {
-            continue;
-        }
-        // 绝对路径前缀相同，字符更短即层级更浅，优先选择最外层同名文件。
-        if (best.isEmpty() || path.size() < best.size()) {
-            best = path;
-        }
-    }
-    return best;
-}
 
 void ConfigWindow::openExecutable(const QString &exePath)
 {
+    if (!ConfigIoService::accepting()) return;
     if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
     if (!QFile::exists(exePath)) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
@@ -706,7 +561,7 @@ void ConfigWindow::openExecutable(const QString &exePath)
     if (ExternalLauncher::executableKind(exePath) == ExternalLauncher::Kind::Gui) {
         ProcessManager::startProcessAsync(exePath, {}, workingDir, this,
             [this, exePath, workingDir, fileName](QProcess *process, const QString &) {
-                if (process) return;
+                if (process || !ConfigIoService::accepting()) return;
                 if (DeviceOperationLease::busyFor(this)) return;
                 const QString error = ExternalLauncher::launch(exePath, workingDir);
                 if (!error.isEmpty()) UIHelper::showCenteredMessageBox(QMessageBox::Warning,
@@ -723,17 +578,4 @@ void ConfigWindow::openExecutable(const QString &exePath)
     }
     UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法启动程序",
         QString("无法启动程序：%1\n%2").arg(fileName).arg(error), this);
-}
-
-void ConfigWindow::onDownloadFinished(QNetworkReply *reply)
-{
-    DownloadFileWriter *writer = configDownloadFiles.take(reply);
-    const QString error = writer ? writer->finish() : QStringLiteral("下载临时文件不存在");
-    if (error.isEmpty()) {
-        loadConfigFile();
-        refreshConfigButtonLabels();
-    } else {
-        qWarning() << "配置文件下载失败:" << error;
-    }
-    reply->deleteLater();
 }

@@ -17,8 +17,9 @@ function Build-ProtectionProject([string]$Project, [string]$Build, [string]$QtBi
             ConvertTo-Json | Set-Content -LiteralPath (Join-Path $Build 'build-metrics.json') -Encoding utf8NoBOM
     } finally { Pop-Location }
 }
-function Invoke-ProtectionRegression([string]$Executable, [string]$Build, [string]$SourceRoot, [string[]]$ExtraArguments) {
-    $names = @('LOCALAPPDATA','APPDATA','USERPROFILE','QT_QPA_PLATFORM','ORANGE_TEST_ARTIFACTS','ORANGE_TEST_LPMAKE','ORANGE_BUNDLED_TOOL_ROOT','ORANGE_DEPENDENCY_MOCK','ORANGE_UI_SNAPSHOT_DIR')
+function Invoke-ProtectionRegression([string]$Executable, [string]$Build, [string]$SourceRoot, [string[]]$ExtraArguments, $RegistryEntry = $null) {
+    $names = @('LOCALAPPDATA','APPDATA','USERPROFILE','QT_QPA_PLATFORM','ORANGE_TEST_ARTIFACTS','ORANGE_TEST_LPMAKE','ORANGE_BUNDLED_TOOL_ROOT','ORANGE_DEPENDENCY_MOCK','ORANGE_UI_SNAPSHOT_DIR',
+               'MIRROR_COMPARE_PREVIEW','MENU_ICON_PREVIEW','OPENLIST_SCREENSHOT','OPENLIST_7ZIP','OPENLIST_LIVE_READ')
     $asciiHome = $null
     $saved = @{}
     foreach ($name in $names) { $saved[$name] = [Environment]::GetEnvironmentVariable($name,'Process') }
@@ -34,10 +35,18 @@ function Invoke-ProtectionRegression([string]$Executable, [string]$Build, [strin
         $snapshots = Join-Path $Build 'ui-snapshots'
         [IO.Directory]::CreateDirectory($snapshots) | Out-Null
         $env:ORANGE_UI_SNAPSHOT_DIR = $snapshots
-        $env:QT_QPA_PLATFORM = 'offscreen'
+        $env:MIRROR_COMPARE_PREVIEW = $snapshots
+        $env:MENU_ICON_PREVIEW = Join-Path $snapshots 'menu-icons.png'
+        $env:OPENLIST_SCREENSHOT = Join-Path $snapshots 'openlist.png'
+        $env:OPENLIST_7ZIP = Join-Path $SourceRoot 'qiubai\bin\7zip\7z.exe'
+        [Environment]::SetEnvironmentVariable('OPENLIST_LIVE_READ',$null,'Process')
+        # Native-window helpers must inherit the same platform as their parent.
+        $platformArguments = if ($RegistryEntry) { @($RegistryEntry.Arguments) } else { @($ExtraArguments) }
+        $env:QT_QPA_PLATFORM = Get-ReleaseRegressionPlatform -Arguments @($platformArguments)
         $env:ORANGE_TEST_LPMAKE = Join-Path $SourceRoot 'qiubai\bin\lpmake\lpmake.exe'
         $env:ORANGE_BUNDLED_TOOL_ROOT = Join-Path $SourceRoot 'qiubai'
         [Environment]::SetEnvironmentVariable('ORANGE_DEPENDENCY_MOCK',$null,'Process')
+        if ($RegistryEntry) { $ExtraArguments = @(Get-ReleaseRegressionArguments -Executable $Executable -Build $Build -RegistryEntry $RegistryEntry) }
         $report = Join-Path $Build 'qt-tests.txt'
         Invoke-ReleaseTool $Executable (@('-o',($report+',txt')) + $ExtraArguments) (Join-Path $Build 'tests.log')
         $result = Get-Content -LiteralPath $report -Raw

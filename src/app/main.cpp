@@ -16,6 +16,7 @@
 #include "integritychecker.h"
 #include "version.h"
 #include "apptheme.h"
+#include "config-io-service.h"
 
 namespace {
 // Complete process cleanup while the application event loop is still running.
@@ -30,10 +31,13 @@ protected:
             return false;
         if (!closing) {
             closing = true;
+            for (QWidget *window : QApplication::topLevelWidgets()) window->setEnabled(false);
             DeviceManager::instance()->stopMonitoring();
-            ProcessManager::stopAllProcessesAsync(this, [this] {
-                ready = true;
-                QCoreApplication::quit();
+            ConfigIoService::shutdown(this, [this] {
+                ProcessManager::stopAllProcessesAsync(this, [this] {
+                    ready = true;
+                    QCoreApplication::quit();
+                });
             });
         }
         event->ignore();

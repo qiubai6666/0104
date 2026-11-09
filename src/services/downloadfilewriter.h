@@ -4,6 +4,7 @@
 #include <QNetworkReply>
 #include <QSaveFile>
 #include <QTimer>
+#include <functional>
 
 // A bounded-memory download sink. QSaveFile never falls back to overwriting the
 // destination directly: incomplete transfers leave any existing file intact.
@@ -21,6 +22,15 @@ public:
     QString errorString() const { return failure; }
     qint64 bytesWritten() const { return written; }
     bool timedOut() const { return timeout; }
+    void setCancellationCheck(std::function<bool()> check) { cancelled = std::move(check); }
+    static bool matchesSignature(const QByteArray &head, const QString &type)
+    {
+        if (type.isEmpty()) return true;
+        if (type == "exe") return head.startsWith(QByteArrayLiteral("MZ"));
+        if (type == "zip") return head.startsWith(QByteArrayLiteral("PK"))
+            || head.startsWith(QByteArray::fromHex("377abcaf271c"));
+        return false;
+    }
 
     void attach(QNetworkReply *networkReply, int timeoutMs = 15000)
     {
@@ -38,7 +48,7 @@ public:
         watchdog.start();
     }
 
-    QString finish()
+    QString finish(const QString &expectedType = {})
     {
         watchdog.stop();
         if (failure.isEmpty() && reply->error() == QNetworkReply::NoError) drain();
@@ -46,6 +56,9 @@ public:
         if (failure.isEmpty() && reply->error() != QNetworkReply::NoError)
             failure = reply->errorString();
         if (failure.isEmpty() && written == 0) failure = QStringLiteral("下载的文件为空");
+        if (failure.isEmpty() && !matchesSignature(prefix, expectedType))
+            failure = QStringLiteral("下载内容不是有效的程序或压缩包，请检查链接。");
+        if (cancelled && cancelled()) failure = QStringLiteral("下载已取消");
         if (!failure.isEmpty()) {
             file.cancelWriting();
             // commit() closes and discards a cancelled QSaveFile immediately.
@@ -68,8 +81,10 @@ private:
     void drain()
     {
         while (failure.isEmpty() && reply->bytesAvailable() > 0) {
+            if (cancelled && cancelled()) { fail(QStringLiteral("下载已取消")); return; }
             const QByteArray chunk = reply->read(64 * 1024);
             if (chunk.isEmpty()) break;
+            if (prefix.size() < 8) prefix += chunk.left(8 - prefix.size());
             if (file.write(chunk) != chunk.size()) {
                 fail(file.errorString());
                 return;
@@ -85,6 +100,8 @@ private:
     QString failure;
     qint64 written = 0;
     bool timeout = false;
+    QByteArray prefix;
+    std::function<bool()> cancelled;
 };
 
 #endif

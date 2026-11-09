@@ -8,10 +8,8 @@
 #include <QMessageBox>
 #include <QProcess>
 #include <QCoreApplication>
-#include <QNetworkAccessManager>
-#include <QNetworkReply>
 #include <QFile>
-#include "downloadfilewriter.h"
+#include "config-io-service.h"
 #include <QMap>
 #include <QTimer>
 
@@ -29,9 +27,6 @@ public:
 
 private slots:
     void onButtonClicked();
-    void onDownloadFinished(QNetworkReply *reply);
-    void onFileDownloadFinished(QNetworkReply *reply);
-    void onDownloadProgress(qint64 bytesReceived, qint64 bytesTotal);
 
 private:
     friend class DeviceOperationTests;
@@ -54,33 +49,28 @@ private:
     void refreshConfigButtonLabels();
     void downloadFile(int id, bool retry = false);
     void restoreDownloadButton(int id);
-    void handleDownloadedFile(int id, const QString &path, const DownloadConfig &entry);
+    void onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result);
+    void onDownloadProgress(int id, qint64 bytesReceived, qint64 bytesTotal);
     void extractZipAndOpen(int id, const QString &zipPath, const QString &exeName);
     void openExecutable(const QString &exePath);
     static QString toolDirectory(int id);
     static QString extractionDirectory(int id);
     static bool isSafeFileName(const QString &fileName);
     static bool hasExpectedSignature(const QString &path, const QString &fileType);
-    QString findFileRecursively(const QString &dirPath, const QString &fileName) const;
     void onExtractFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onExtractError(QProcess::ProcessError error);
 
     QVBoxLayout *mainLayout;
     QVector<QPushButton*> buttons;
-    QNetworkAccessManager *networkManager;
-    QNetworkAccessManager *fileDownloadManager;
     QMap<int, DownloadConfig> configData;  // 配置编号 -> 下载描述
-    QMap<QNetworkReply*, int> downloadingFiles;  // reply -> id
     QMap<int, QString> originalButtonTexts;  // id -> 原始按钮文本
-    QMap<QNetworkReply*, DownloadFileWriter*> downloadFiles;  // reply -> 同目录临时文件
-    QMap<QNetworkReply*, QString> downloadPaths;  // reply -> 正式目标路径
-    QMap<QNetworkReply*, DownloadFileWriter*> configDownloadFiles;  // 配置文件临时文件
     QMap<int, QString> activeDownloadPaths;  // 含等待重试的任务，防止目标冲突
     QMap<int, int> retryCount;  // id -> 重试次数
     QProcess *extractProcess;
     int pendingToolId;
     QString pendingToolDir;
     QString pendingExeName;
+    bool loadingConfig = false;
 };
 
 #endif // CONFIGWINDOW_H

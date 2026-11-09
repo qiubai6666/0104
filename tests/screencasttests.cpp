@@ -12,6 +12,7 @@
 #include <QJsonDocument>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QNetworkProxy>
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
@@ -115,6 +116,8 @@ class ScreenCastTests : public QObject {
     Q_OBJECT
 private slots:
     void initTestCase() {
+        // UI tests exercise fake tools; background list preload stays offline.
+        QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 1));
         QCoreApplication::setOrganizationName("OrangeToolsTests");
         QCoreApplication::setApplicationName("ScreenCastTests");
         QSettings::setDefaultFormat(QSettings::IniFormat);
@@ -136,6 +139,8 @@ private slots:
         for (const QString name : {"adb", "fastboot", "scrcpy"})
             QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), fixturePath + "/" + name + ".exe"));
         QVERIFY(writeFile(fixturePath + "/devices.txt", ""));
+        // Keep configuration preload local for every UI regression.
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
         QSettings().clear();
         auto *manager = DeviceManager::instance();
         manager->stopMonitoring();

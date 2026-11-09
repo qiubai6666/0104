@@ -1,0 +1,49 @@
+#ifndef CONFIG_IO_SERVICE_H
+#define CONFIG_IO_SERVICE_H
+
+#include <QObject>
+#include <QStringList>
+#include <QUrl>
+#include <atomic>
+#include <functional>
+
+// Scheduling and callbacks belong to the application thread. Work owns all of
+// its files/network objects and runs on a worker thread until it has closed them.
+class ConfigIoService
+{
+public:
+    struct Result {
+        QString path;
+        QString error;
+        QStringList programs;
+        qint64 bytes = 0;
+        bool timedOut = false;
+        bool cancelled = false;
+        bool needsExtraction = false;
+    };
+    using Cancel = std::atomic_bool;
+    using Progress = std::function<void(qint64, qint64)>;
+    using Work = std::function<Result(const Cancel &, const Progress &)>;
+    using Completed = std::function<void(const Result &)>;
+
+    // Matching keys share one operation. Destroying an owner removes only its
+    // subscription; an operation with no remaining subscribers is cancelled.
+    static bool start(const QString &key, QObject *owner, Work work,
+                      Completed completed, Progress progress = {}, const QString &identity = {});
+    static bool accepting();
+    static bool hasPendingTasks();
+    // Idempotent, also covers preload. Completion means all threads were joined.
+    static void shutdown(QObject *context, std::function<void()> completed);
+
+    static Result download(const QUrl &url, const QString &path, const QString &type,
+                           const Cancel &cancel, const Progress &progress);
+    static Result resolveTool(const QUrl &url, const QString &path, const QString &type,
+                              const QString &directory, const QString &name,
+                              const Cancel &cancel, const Progress &progress);
+    static Result findExecutable(const QString &directory, const QString &name,
+                                 const Cancel &cancel);
+    static Result prepareDirectory(const QString &directory, const Cancel &cancel);
+    static bool hasExpectedSignature(const QString &path, const QString &type);
+};
+
+#endif

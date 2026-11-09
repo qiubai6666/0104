@@ -1830,6 +1830,7 @@ void MenuWidget::closeEvent(QCloseEvent *event)
 
 void MenuWidget::cleanupAndExit()
 {
+    if (!ConfigIoService::accepting()) return;
     if (DeviceOperationLease::blocksApplicationExit() || (repairWindow && repairWindow->hasActiveOugaTask()) || (deviceCheckWindow && deviceCheckWindow->isOperationInProgress())) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "操作进行中",
             "正在重启或刷写设备，请等待操作结束后再退出。", this);
@@ -1840,9 +1841,13 @@ void MenuWidget::cleanupAndExit()
     screenCastController->stop();
     // 先停止轮询，再仅结束本程序持有的进程；共享 ADB Server 保持运行。
     DeviceManager::instance()->stopMonitoring();
-    setEnabled(false);
-    ProcessManager::stopAllProcessesAsync(this, [this] {
-        QTimer::singleShot(500, this, &MenuWidget::onCleanupProcessFinished);
+    // Other detached tool windows must not acquire a new device lease while
+    // background I/O is draining and the resource directory is being removed.
+    for (QWidget *window : QApplication::topLevelWidgets()) window->setEnabled(false);
+    ConfigIoService::shutdown(this, [this] {
+        ProcessManager::stopAllProcessesAsync(this, [this] {
+            QTimer::singleShot(500, this, &MenuWidget::onCleanupProcessFinished);
+        });
     });
 }
 
