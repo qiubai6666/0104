@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <io.h>
 #include "devicecheckwindow.h"
+#include "device-flash-controller.h"
 #include "screencastcontroller.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
@@ -431,6 +432,13 @@ private slots:
     void flashManualRetryRunsAgain();
     void flashWaitsForPreflight();
     void flashSuspendsUsbCastAndResumesOnAdb();
+    void flashControllerRequiresLease();
+    void flashControllerRestartIgnoresOldWork_data();
+    void flashControllerRestartIgnoresOldWork();
+    void flashControllerIgnoresStaleConfirmations();
+    void flashControllerCancelWaitsForProcess();
+    void flashControllerStopsPresenceProbe_data();
+    void flashControllerStopsPresenceProbe();
     void menuStartsMonitoringWithoutOtherWindows();
     void repairStartsMonitoringWithoutOtherWindows();
     void droppedFilesReachSharedStorage();
@@ -2408,7 +2416,7 @@ bool DeviceOperationTests::awaitFlashStarted(DeviceCheckWindow &window)
     }, 5000);
     if (!reachedFlash) return false;
     return QTest::qWaitFor([&window]() {
-        return window.currentProcess && window.currentProcess->state() == QProcess::Running;
+        return window.flashController->currentProcess && window.flashController->currentProcess->state() == QProcess::Running;
     }, 5000);
 }
 
@@ -3088,14 +3096,14 @@ void DeviceOperationTests::repeatedActionsKeepRunningFlash()
     QVERIFY(window.beginOperation());
     window.performFlash("boot", fixturePath + "/boot.img");
     QVERIFY(awaitFlashStarted(window));
-    const QPointer<QProcess> original = window.currentProcess;
+    const QPointer<QProcess> original = window.flashController->currentProcess;
     const qint64 pid = original->processId();
     window.onRebootButtonClicked();
     window.onFlashBootClicked();
     window.onFlashInitBootClicked();
     window.performFlash("init_boot", "another.img");
     window.onDeviceModeChanged(DeviceManager::ADB);
-    QCOMPARE(window.currentProcess, original.data());
+    QCOMPARE(window.flashController->currentProcess, original.data());
     QCOMPARE(original->processId(), pid);
     QCOMPARE(original->state(), QProcess::Running);
     QVERIFY(window.isOperationInProgress());
@@ -3114,17 +3122,17 @@ void DeviceOperationTests::windowCloseCannotInterruptFlash()
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
     QVERIFY(awaitFlashStarted(window));
-    QPointer<QProcess> running = window.currentProcess;
+    QPointer<QProcess> running = window.flashController->currentProcess;
     QVERIFY(window.close());
     QVERIFY(!window.isVisible());
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(running);
     QCOMPARE(DeviceOperationLease::owner(), &window);
     window.show();
-    QCOMPARE(window.currentProcess, running.data());
-    QCOMPARE(window.currentProcess->state(), QProcess::Running);
+    QCOMPARE(window.flashController->currentProcess, running.data());
+    QCOMPARE(window.flashController->currentProcess->state(), QProcess::Running);
     QVERIFY(DeviceManager::instance()->m_isPaused);
-    window.currentProcess->kill(); // 仅结束本测试的模拟进程，覆盖失败收尾。
+    window.flashController->currentProcess->kill(); // 仅结束本测试的模拟进程，覆盖失败收尾。
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
     QVERIFY(window.close());
@@ -3144,12 +3152,12 @@ void DeviceOperationTests::menuToggleAndExitCannotInterruptFlash()
     QVERIFY(window->beginOperation());
     window->performFlash("boot", "boot.img");
     QVERIFY(awaitFlashStarted(*window));
-    QPointer<QProcess> running = window->currentProcess;
+    QPointer<QProcess> running = window->flashController->currentProcess;
     menu.buttons[MenuWidget::DeviceCheck]->click();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCOMPARE(menu.deviceCheckWindow, window.data());
     QVERIFY(!window->isVisible());
-    QCOMPARE(window->currentProcess, running.data());
+    QCOMPARE(window->flashController->currentProcess, running.data());
     QCOMPARE(running->state(), QProcess::Running);
     QCOMPARE(DeviceOperationLease::owner(), window.data());
     QCOMPARE(messages, 0);
@@ -3161,7 +3169,7 @@ void DeviceOperationTests::menuToggleAndExitCannotInterruptFlash()
     QVERIFY(menu.isVisible());
     QCOMPARE(running->state(), QProcess::Running);
     QVERIFY(messages >= 1); // Explicit application exit still warns/blocks.
-    window->currentProcess->kill();
+    window->flashController->currentProcess->kill();
     QTRY_VERIFY(!window->isOperationInProgress());
     menu.buttons[MenuWidget::DeviceCheck]->click();
     QVERIFY(!window->isVisible());
@@ -3326,7 +3334,7 @@ void DeviceOperationTests::successfulFlashAndRebootRestoreMonitoring()
     QVERIFY(window.close());
     QVERIFY(!window.isVisible());
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 5000);
-    QVERIFY(!window.currentProcess);
+    QVERIFY(!window.flashController->currentProcess);
     QVERIFY(!DeviceManager::instance()->m_isPaused);
     QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
     QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]"));
@@ -3344,7 +3352,7 @@ void DeviceOperationTests::failedStartRestoresMonitoring()
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
     QTRY_VERIFY(!window.isOperationInProgress());
-    QVERIFY(!window.currentProcess);
+    QVERIFY(!window.flashController->currentProcess);
     QVERIFY(!DeviceManager::instance()->m_isPaused);
     QTRY_VERIFY(messages > 0);
 }
@@ -3381,8 +3389,8 @@ void DeviceOperationTests::fastbootDelayRemainsExclusive()
     QVERIFY(!window.beginOperation());
     QVERIFY(window.close());
     QVERIFY(!window.isVisible());
-    QVERIFY(!window.currentProcess);
-    QTRY_VERIFY_WITH_TIMEOUT(window.currentProcess && window.currentProcess->state() == QProcess::Running, 4000);
+    QVERIFY(!window.flashController->currentProcess);
+    QTRY_VERIFY_WITH_TIMEOUT(window.flashController->currentProcess && window.flashController->currentProcess->state() == QProcess::Running, 4000);
     QVERIFY(DeviceManager::instance()->m_isPaused);
 }
 
@@ -3405,7 +3413,7 @@ void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
     QVERIFY(awaitFlashStarted(window));
     QVERIFY(DeviceManager::instance()->m_isPaused);
     QTRY_VERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
-    window.currentProcess->kill(); // This is the isolated test executable, never a device command.
+    window.flashController->currentProcess->kill(); // This is the isolated test executable, never a device command.
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(!DeviceManager::instance()->m_isPaused);
 }
@@ -3454,18 +3462,18 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
 void DeviceOperationTests::flashTransportErrorsAreNotAll121()
 {
     DeviceCheckWindow window;
-    window.pendingFlashPartition = "boot";
-    window.flashStep = DeviceCheckWindow::FlashStep::Write;
-    const auto transport = DeviceCheckWindow::FlashFailure::Transport;
-    const QString disconnected = window.flashFailureMessage(transport,
+    window.flashController->pendingFlashPartition = "boot";
+    window.flashController->flashStep = DeviceFlashController::FlashStep::Write;
+    const auto transport = DeviceFlashController::FlashFailure::Transport;
+    const QString disconnected = window.flashController->flashFailureMessage(transport,
         QStringLiteral("AdbWriteEndpointSync failed: device disconnected (31)"), false, false);
     QVERIFY(!disconnected.contains(QStringLiteral("Windows 错误 121")));
-    const QString timeout = window.flashFailureMessage(transport,
+    const QString timeout = window.flashController->flashFailureMessage(transport,
         QStringLiteral("AdbWriteEndpointSync failed: (121)"), false, false);
     QVERIFY(timeout.contains(QStringLiteral("Windows 错误 121")));
-    const QString appTimeout = window.flashFailureMessage(transport, QString(), false, true);
+    const QString appTimeout = window.flashController->flashFailureMessage(transport, QString(), false, true);
     QVERIFY(appTimeout.contains(QStringLiteral("应用已中止等待")));
-    const QString waiting = window.flashFailureMessage(transport,
+    const QString waiting = window.flashController->flashFailureMessage(transport,
         QStringLiteral("< waiting for mock-serial >"), false, false);
     QVERIFY(waiting.contains(QStringLiteral("未连接到目标设备")));
 }
@@ -3482,11 +3490,11 @@ void DeviceOperationTests::flashDiagnosticsKeepFirstFailure()
     QVERIFY(window.beginOperation());
     window.performFlash("init_boot", "init_boot.img");
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 30000);
-    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("fastboot flash init_boot")));
-    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("(121)")));
-    QVERIFY(window.firstCommandFailure.contains(QStringLiteral("exit=1")));
+    QVERIFY(window.flashController->firstCommandFailure.contains(QStringLiteral("fastboot flash init_boot")));
+    QVERIFY(window.flashController->firstCommandFailure.contains(QStringLiteral("(121)")));
+    QVERIFY(window.flashController->firstCommandFailure.contains(QStringLiteral("exit=1")));
     QVERIFY(window.lastFlashPromptTextForTest.contains(QStringLiteral("首次失败记录")));
-    QVERIFY(window.lastFlashPromptTextForTest.contains(window.firstCommandFailure));
+    QVERIFY(window.lastFlashPromptTextForTest.contains(window.flashController->firstCommandFailure));
 }
 
 void DeviceOperationTests::interruptedMonitorPreventsFlash()
@@ -3509,9 +3517,9 @@ void DeviceOperationTests::interruptedMonitorPreventsFlash()
 void DeviceOperationTests::externalFastbootBlocksLaterCommands_data()
 {
     QTest::addColumn<int>("stage");
-    QTest::newRow("preflight") << int(DeviceCheckWindow::FlashStep::ProductProbe);
-    QTest::newRow("recovery") << int(DeviceCheckWindow::FlashStep::RecoveryReboot);
-    QTest::newRow("after-write") << int(DeviceCheckWindow::FlashStep::PostReboot);
+    QTest::newRow("preflight") << int(DeviceFlashController::FlashStep::ProductProbe);
+    QTest::newRow("recovery") << int(DeviceFlashController::FlashStep::RecoveryReboot);
+    QTest::newRow("after-write") << int(DeviceFlashController::FlashStep::PostReboot);
 }
 
 void DeviceOperationTests::externalFastbootBlocksLaterCommands()
@@ -3520,8 +3528,11 @@ void DeviceOperationTests::externalFastbootBlocksLaterCommands()
     DeviceCheckWindow window;
     awaitFastboot(window);
     QVERIFY(window.beginOperation());
-    window.pendingFlashPartition = "boot";
-    window.flashStep = DeviceCheckWindow::FlashStep(stage);
+    window.flashController->operationInProgress = true;
+    window.flashController->taskContext = new QObject(window.flashController);
+    window.flashController->operationSerial = window.operationSerial;
+    window.flashController->pendingFlashPartition = "boot";
+    window.flashController->flashStep = DeviceFlashController::FlashStep(stage);
     QVERIFY(putFile(fixturePath + "/devices-delay-ms.txt", "2000"));
     QProcess external;
     external.setWorkingDirectory(fixturePath);
@@ -3529,13 +3540,13 @@ void DeviceOperationTests::externalFastbootBlocksLaterCommands()
     QVERIFY(external.waitForStarted(3000));
     QTRY_VERIFY(DeviceManager::instance()->externalFastbootRunning());
     bool advanced = false;
-    window.runFastbootCommand({"reboot"}, 1000, 1000, QString(),
-        [&advanced](const DeviceCheckWindow::FastbootCommandResult &) { advanced = true; });
+    window.flashController->runFastbootCommand({"reboot"}, 1000, 1000, QString(),
+        [&advanced](const DeviceFlashController::FastbootCommandResult &) { advanced = true; });
     QVERIFY(!window.isOperationInProgress());
     QVERIFY(!advanced);
     QVERIFY(!audit().contains(QStringLiteral("\"reboot\"")));
     QVERIFY(!DeviceOperationLease::owner());
-    if (stage == int(DeviceCheckWindow::FlashStep::PostReboot))
+    if (stage == int(DeviceFlashController::FlashStep::PostReboot))
         QVERIFY(lastMessage.contains(QStringLiteral("镜像已写入")));
     else
         QVERIFY(lastMessage.contains(QStringLiteral("其他终端")));
@@ -3793,6 +3804,237 @@ void DeviceOperationTests::flashSuspendsUsbCastAndResumesOnAdb()
     QTRY_COMPARE(scrcpyCommandCount(), 2);
     cast.stop();
     QTRY_COMPARE(cast.state(), ScreenCastController::Idle);
+}
+
+void DeviceOperationTests::flashControllerRequiresLease()
+{
+    auto *manager = DeviceManager::instance();
+    manager->stopMonitoring();
+    manager->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    QObject owner, otherOwner;
+    const auto release = qScopeGuard([&] { DeviceOperationLease::release(&otherOwner); });
+    DeviceFlashController controller;
+    QSignalSpy finished(&controller, &DeviceFlashController::finished);
+
+    QVERIFY(!controller.start(&owner, "mock-serial", "boot", "boot.img"));
+    QVERIFY(DeviceOperationLease::acquire(&otherOwner, nullptr,
+                                         DeviceOperationLease::OperationKind::Fastboot));
+    QVERIFY(!controller.start(&owner, "mock-serial", "boot", "boot.img"));
+    QVERIFY(!controller.start(nullptr, "mock-serial", "boot", "boot.img"));
+    QVERIFY(!controller.isActive());
+    QVERIFY(!controller.currentProcess);
+    QCOMPARE(finished.count(), 0);
+    QVERIFY(audit().isEmpty());
+    QCOMPARE(DeviceOperationLease::owner(), &otherOwner);
+}
+
+void DeviceOperationTests::flashControllerRestartIgnoresOldWork_data()
+{
+    QTest::addColumn<int>("cancelAt");
+    QTest::newRow("settle-timer") << 0;
+    QTest::newRow("first-progress") << 1;
+    QTest::newRow("probe-command-progress") << 2;
+    QTest::newRow("write-command-progress") << 3;
+}
+
+void DeviceOperationTests::flashControllerRestartIgnoresOldWork()
+{
+    QFETCH(int, cancelAt);
+    ScopedFlashTimeouts timeouts;
+    timeouts.set("ORANGE_FASTBOOT_SETTLE_MS", "250");
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "success"));
+    auto *manager = DeviceManager::instance();
+    manager->stopMonitoring();
+    manager->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    QObject owner;
+    const auto release = qScopeGuard([&] { DeviceOperationLease::release(&owner); });
+    QVERIFY(DeviceOperationLease::acquire(&owner, nullptr,
+                                         DeviceOperationLease::OperationKind::Fastboot));
+    DeviceFlashController controller;
+    QSignalSpy finished(&controller, &DeviceFlashController::finished);
+    bool cancelIssued = false, restarted = false, idleAtFinished = false;
+    int completions = 0, probeLabels = 0, writeLabels = 0;
+    connect(&controller, &DeviceFlashController::finished, this,
+            [&](DeviceFlashController::MessageKind, const QString &, const QString &) {
+        if (++completions != 1) return;
+        idleAtFinished = !controller.isActive() && !controller.currentProcess;
+        // Exercise direct signal reentrancy: the old stack must not mutate this task.
+        restarted = controller.start(&owner, "mock-serial", "init_boot", "replacement.img");
+    });
+    connect(&controller, &DeviceFlashController::progressChanged, this, [&](const QString &text) {
+        if (cancelIssued || cancelAt == 0) return;
+        if (text == QStringLiteral("正在检查 Fastboot 通道…")) ++probeLabels;
+        if (text == QStringLiteral("正在刷入 Boot 分区…")) ++writeLabels;
+        if ((cancelAt == 1 && probeLabels == 1)
+            || (cancelAt == 2 && probeLabels == 2)
+            || (cancelAt == 3 && writeLabels == 2)) {
+            cancelIssued = true;
+            controller.cancel();
+        }
+    });
+
+    QVERIFY(controller.start(&owner, "mock-serial", "boot", "obsolete.img"));
+    if (cancelAt == 0) {
+        QTest::qWait(80); // Let channel drain finish while the settle timer remains pending.
+        QVERIFY(controller.isActive());
+        QVERIFY(!controller.currentProcess);
+        QVERIFY(audit().isEmpty());
+        cancelIssued = true;
+        controller.cancel();
+    }
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 8000);
+    QVERIFY(cancelIssued);
+    QVERIFY(restarted);
+    QVERIFY(idleAtFinished);
+    QVERIFY(!controller.isActive());
+    QVERIFY(!ProcessManager::hasPendingDeviceReleases());
+    const QString commands = audit();
+    QVERIFY2(!commands.contains("obsolete.img"), qPrintable(commands));
+    QCOMPARE(commands.count(QStringLiteral(
+        "[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"init_boot\",\"replacement.img\"]")), 1);
+    QVERIFY(!commands.contains(QStringLiteral("\"-s\",\"\"")));
+    QCOMPARE(DeviceOperationLease::owner(), &owner);
+}
+
+void DeviceOperationTests::flashControllerIgnoresStaleConfirmations()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "fail-121"));
+    auto *manager = DeviceManager::instance();
+    manager->stopMonitoring();
+    manager->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    QObject owner;
+    const auto release = qScopeGuard([&] { DeviceOperationLease::release(&owner); });
+    QVERIFY(DeviceOperationLease::acquire(&owner, nullptr,
+                                         DeviceOperationLease::OperationKind::Fastboot));
+    DeviceFlashController controller;
+    QSignalSpy finished(&controller, &DeviceFlashController::finished);
+    QList<quint64> requests;
+    connect(&controller, &DeviceFlashController::confirmationRequested, this,
+            [&](quint64 id, const QString &, const QString &, const QString &, const QString &) {
+        requests.append(id);
+    });
+    QVERIFY(controller.start(&owner, "mock-serial", "boot", "obsolete.img"));
+    QTRY_COMPARE_WITH_TIMEOUT(requests.size(), 1, 5000);
+    const quint64 oldRequest = requests.first();
+    controller.cancel();
+    QTRY_COMPARE(finished.count(), 1);
+
+    QVERIFY(controller.start(&owner, "mock-serial", "init_boot", "replacement.img"));
+    QTRY_COMPARE_WITH_TIMEOUT(requests.size(), 2, 5000);
+    const quint64 currentRequest = requests.last();
+    QVERIFY(currentRequest != 0 && currentRequest != oldRequest);
+    const QString before = audit();
+    controller.confirm(oldRequest, true);
+    controller.confirm(oldRequest, false);
+    controller.confirm(0, true);
+    QTest::qWait(100);
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(controller.pendingRequestId, currentRequest);
+    QCOMPARE(audit(), before);
+
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "success"));
+    controller.confirm(currentRequest, true);
+    controller.confirm(currentRequest, true);
+    controller.confirm(currentRequest, false);
+    QVERIFY(controller.isActive());
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 2, 10000);
+    QCOMPARE(requests.size(), 2);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 3);
+    QCOMPARE(audit().count(QStringLiteral("\"reboot-bootloader\"")), 1);
+    QCOMPARE(audit().count(QStringLiteral("\"obsolete.img\"")), 1);
+    QCOMPARE(audit().count(QStringLiteral("\"replacement.img\"")), 2);
+    QVERIFY(!controller.isActive());
+}
+
+void DeviceOperationTests::flashControllerCancelWaitsForProcess()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "hang"));
+    auto *manager = DeviceManager::instance();
+    manager->stopMonitoring();
+    manager->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    QObject owner;
+    const auto release = qScopeGuard([&] { DeviceOperationLease::release(&owner); });
+    QVERIFY(DeviceOperationLease::acquire(&owner, nullptr,
+                                         DeviceOperationLease::OperationKind::Fastboot));
+    DeviceFlashController controller;
+    QSignalSpy finished(&controller, &DeviceFlashController::finished);
+    QVERIFY(controller.start(&owner, "mock-serial", "boot", "boot.img"));
+    QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(fixturePath + "/flash-started.txt"), 5000);
+    QPointer<QProcess> process = controller.currentProcess;
+    QVERIFY(process && process->state() == QProcess::Running);
+    bool stoppedAtFinished = false;
+    connect(&controller, &DeviceFlashController::finished, this,
+            [&](DeviceFlashController::MessageKind, const QString &, const QString &) {
+        stoppedAtFinished = (!process || process->state() == QProcess::NotRunning)
+            && !ProcessManager::hasPendingDeviceReleases();
+    });
+    controller.cancel();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 5000);
+    QVERIFY(stoppedAtFinished);
+    QVERIFY(!controller.isActive());
+    QVERIFY(!controller.currentProcess);
+    QVERIFY(!controller.taskContext);
+    QVERIFY(!audit().contains(QStringLiteral("\"reboot\"")));
+    QVERIFY(!audit().contains(QStringLiteral("\"reboot-bootloader\"")));
+    QCOMPARE(DeviceOperationLease::owner(), &owner);
+}
+
+void DeviceOperationTests::flashControllerStopsPresenceProbe_data()
+{
+    QTest::addColumn<bool>("destroyController");
+    QTest::newRow("cancel") << false;
+    QTest::newRow("destroy") << true;
+}
+
+void DeviceOperationTests::flashControllerStopsPresenceProbe()
+{
+    QFETCH(bool, destroyController);
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/flash-behavior.txt", "fail-121"));
+    QVERIFY(putFile(fixturePath + "/devices-delay-ms.txt", "30000"));
+    auto *manager = DeviceManager::instance();
+    manager->stopMonitoring();
+    manager->setDetectedDevice(DeviceManager::Fastboot, "mock-serial");
+    QObject owner;
+    const auto release = qScopeGuard([&] { DeviceOperationLease::release(&owner); });
+    QVERIFY(DeviceOperationLease::acquire(&owner, nullptr,
+                                         DeviceOperationLease::OperationKind::Fastboot));
+    std::unique_ptr<DeviceFlashController> controller(new DeviceFlashController);
+    QSignalSpy finished(controller.get(), &DeviceFlashController::finished);
+    connect(controller.get(), &DeviceFlashController::confirmationRequested, this,
+            [&](quint64 id, const QString &, const QString &, const QString &, const QString &) {
+        controller->confirm(id, true);
+    });
+    QVERIFY(controller->start(&owner, "mock-serial", "boot", "boot.img"));
+    QTRY_VERIFY_WITH_TIMEOUT(audit().contains(QStringLiteral("[\"fastboot\",\"devices\"]")), 7000);
+    QPointer<QProcess> probe;
+    QVERIFY(controller->taskContext);
+    for (QProcess *process : controller->taskContext->findChildren<QProcess *>()) {
+        if (process->arguments() == QStringList{QStringLiteral("devices")}) probe = process;
+    }
+    QVERIFY(probe && probe->state() == QProcess::Running);
+    bool stoppedAtFinished = false;
+    connect(controller.get(), &DeviceFlashController::finished, this,
+            [&](DeviceFlashController::MessageKind, const QString &, const QString &) {
+        stoppedAtFinished = (!probe || probe->state() == QProcess::NotRunning)
+            && !ProcessManager::hasPendingDeviceReleases();
+    });
+    if (destroyController) controller.reset();
+    else controller->cancel();
+    QTRY_VERIFY_WITH_TIMEOUT(!probe || probe->state() == QProcess::NotRunning, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!ProcessManager::hasPendingDeviceReleases(), 5000);
+    if (destroyController) QCOMPARE(finished.count(), 0);
+    else {
+        QTRY_COMPARE(finished.count(), 1);
+        QVERIFY(stoppedAtFinished);
+        QVERIFY(!controller->isActive());
+    }
+    QTest::qWait(100);
+    QCOMPARE(readFile(fixturePath + "/flash-attempts.txt").toInt(), 1);
+    QCOMPARE(audit().count(QStringLiteral("[\"fastboot\",\"devices\"]")), 1);
+    QVERIFY(!audit().contains(QStringLiteral("[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]")));
 }
 
 void DeviceOperationTests::menuStartsMonitoringWithoutOtherWindows()

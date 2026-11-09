@@ -1,6 +1,7 @@
 #include "deviceinfoformat.h"
 #include "deviceoperationlease.h"
 #include "devicecheckwindow.h"
+#include "device-flash-controller.h"
 #include "elidedlabel.h"
 #include "processmanager.h"
 #include "asyncprocess.h"
@@ -1089,54 +1090,6 @@ QString decodeProcessOutput(QProcess *process)
     return text.trimmed();
 }
 
-bool isUsbWriteTimeout(const QString &output)
-{
-    return FastbootDiagnostics::classify(output) == FastbootDiagnostics::FailureKind::UsbTimeout121;
-}
-
-bool isUsbTransportFailure(const QString &output)
-{
-    return FastbootDiagnostics::isTransportFailure(output);
-}
-
-int flashTimeoutMs(const char *name, int fallback)
-{
-    bool ok = false;
-    const int value = qEnvironmentVariableIntValue(name, &ok);
-    return ok && value > 0 ? value : fallback;
-}
-
-constexpr int kDefaultFastbootSettleMs = 1500;
-
-QString decodeCommandOutput(const QByteArray &standardOutput, const QByteArray &standardError)
-{
-    QString text = decodeToolBytes(standardOutput);
-    const QString error = decodeToolBytes(standardError);
-    if (!error.isEmpty()) {
-        text += (text.isEmpty() ? QString() : QStringLiteral("\n")) + error;
-    }
-    text.replace(QLatin1Char('\r'), QLatin1Char('\n'));
-    return text.trimmed();
-}
-
-bool containsFastbootProduct(const QString &output)
-{
-    static const QRegularExpression pattern(
-        QStringLiteral("(^|\\n)\\s*(?:\\(bootloader\\)\\s*)?product:\\s*\\S+"));
-    return pattern.match(output).hasMatch();
-}
-
-QString partitionDisplayName(const QString &partition)
-{
-    return partition == QStringLiteral("init_boot") ? QStringLiteral("Init_Boot")
-                                                    : QStringLiteral("Boot");
-}
-
-QString outputTail(const QString &output)
-{
-    return output.size() > 600 ? QStringLiteral("…") + output.right(600) : output;
-}
-
 } // namespace
 
 DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
@@ -1166,10 +1119,23 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     opacityTimer->setSingleShot(true);
     connect(opacityTimer, &QTimer::timeout, this, &DeviceCheckWindow::restoreOpacity);
 
-    commandIdleTimer = new QTimer(this);
-    commandIdleTimer->setSingleShot(true);
-    commandTotalTimer = new QTimer(this);
-    commandTotalTimer->setSingleShot(true);
+    flashController = new DeviceFlashController(this);
+    connect(flashController, &DeviceFlashController::progressChanged,
+            this, &DeviceCheckWindow::setOperationLabel);
+    connect(flashController, &DeviceFlashController::confirmationRequested, this,
+        [this](quint64 requestId, const QString &title, const QString &text,
+               const QString &acceptText, const QString &rejectText) {
+            const QPointer<DeviceFlashController> controller(flashController);
+            const bool accepted = promptFlashRetry(title, text, acceptText, rejectText);
+            if (controller) controller->confirm(requestId, accepted);
+        });
+    connect(flashController, &DeviceFlashController::finished, this,
+        [this](DeviceFlashController::MessageKind kind, const QString &title, const QString &text) {
+            finishOperation();
+            if (!text.isEmpty()) UIHelper::showCenteredMessageBox(
+                kind == DeviceFlashController::MessageKind::Critical ? QMessageBox::Critical : QMessageBox::Warning,
+                title, text, this);
+        });
 
     setupUI();
 
@@ -1196,6 +1162,9 @@ DeviceCheckWindow::~DeviceCheckWindow()
         qApp->removeEventFilter(this);
         clickAwayFilterInstalled = false;
     }
+    // Dispose the controller before widget members and the shared operation lease.
+    delete flashController;
+    flashController = nullptr;
     // 真正销毁时先断开业务回调，避免终止进程触发下一步操作。
     if (currentProcess) {
         disconnect(currentProcess, nullptr, this, nullptr);
@@ -1282,28 +1251,20 @@ bool DeviceCheckWindow::beginOperation(DeviceOperationLease::OperationKind kind)
     operationInProgress = true;
     updateMonitoringReference();
     ++operationGeneration;
-    flashStep = FlashStep::Idle;
-    autoRecoveryUsed = false;
-    systemRecoveryUsed = false;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
-    commandDone = nullptr;
     operationLabelText = QStringLiteral("正在准备设备操作…");
-    firstCommandFailure.clear();
-    lastCommandReport.clear();
     updateUIForMode(DeviceManager::instance()->currentMode());
     return true;
 }
 
 void DeviceCheckWindow::finishOperation()
 {
+    if (flashController && flashController->isActive()) {
+        flashController->cancel();
+        return; // The finished signal releases the lease after process exit.
+    }
     if (currentProcess && currentProcess->state() != QProcess::NotRunning) {
         const QPointer<QProcess> process(currentProcess);
         disconnect(process, nullptr, this, nullptr);
-        if (commandIdleTimer) commandIdleTimer->stop();
-        if (commandTotalTimer) commandTotalTimer->stop();
-        ++commandGeneration;
-        commandDone = nullptr;
         process->kill();
         AsyncProcess::waitForStopped({process}, this, -1, [this, process](bool) {
             if (process && currentProcess == process) finishOperation();
@@ -1313,15 +1274,6 @@ void DeviceCheckWindow::finishOperation()
     if (currentProcess) {
         releaseOperationProcess(currentProcess);
     }
-    if (commandIdleTimer) commandIdleTimer->stop();
-    if (commandTotalTimer) commandTotalTimer->stop();
-    ++commandGeneration;
-    commandDone = nullptr;
-    commandStdout.clear();
-    commandStderr.clear();
-    commandExitCode = -1;
-    commandNormalExit = false;
-    commandStartFailed = false;
     if (waitTimer) {
         waitTimer->stop();
         waitTimer->deleteLater();
@@ -1333,11 +1285,6 @@ void DeviceCheckWindow::finishOperation()
     pendingFlashImage.clear();
     operationSerial.clear();
     ++operationGeneration;
-    flashStep = FlashStep::Idle;
-    autoRecoveryUsed = false;
-    systemRecoveryUsed = false;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
     operationInProgress = false;
     updateMonitoringReference();
     DeviceOperationLease::release(this);
@@ -3154,8 +3101,9 @@ void DeviceCheckWindow::waitForFastbootMode()
             const QString partition = pendingFlashPartition;
             const QString image = pendingFlashImage;
             // 延迟期间仍保持互斥，参数属于当前任务，不读取可变的共享字段。
-            QTimer::singleShot(2000, this, [this, partition, image]() {
-                if (operationInProgress) performFlash(partition, image);
+            const quint64 generation = operationGeneration;
+            QTimer::singleShot(2000, this, [this, partition, image, generation]() {
+                if (operationInProgress && generation == operationGeneration) performFlash(partition, image);
             });
         } else if (waitCounter >= 40) {
             finishOperation();
@@ -3169,961 +3117,33 @@ void DeviceCheckWindow::waitForFastbootMode()
 void DeviceCheckWindow::confirmReboot(DeviceManager::DeviceMode mode, const QString &serial,
                                       std::function<void(RebootOutcome)> done)
 {
-    // 命令报错不代表一定没生效：给 USB 断开/重新枚举留出时间，再做两次探测，
-    // 以最后一次确定结果为准；单轮 fastboot devices 偶发为空，不能凭一次判定。
-    auto *manager = DeviceManager::instance();
-    auto stillCurrent = [this, serial]() {
-        return operationInProgress && operationSerial == serial;
-    };
-    QTimer::singleShot(1500, this, [this, manager, mode, serial, done, stillCurrent]() {
-        if (!stillCurrent()) return;
-        manager->probeTargetPresence(mode, serial, this,
-            [this, manager, mode, serial, done, stillCurrent](
-                DeviceManager::TargetPresence first, const QString &) {
-            if (!stillCurrent()) return;
-            if (first == DeviceManager::TargetPresence::Unknown) {
-                done(RebootOutcome::Unknown);
-                return;
-            }
-            QTimer::singleShot(2000, this,
-                               [this, manager, mode, serial, done, stillCurrent, first]() {
-                if (!stillCurrent()) return;
-                manager->probeTargetPresence(mode, serial, this,
-                    [this, done, stillCurrent, first](DeviceManager::TargetPresence second,
-                                                      const QString &) {
-                    if (!stillCurrent()) return;
-                    const auto last = second == DeviceManager::TargetPresence::Unknown
-                        ? first : second;
-                    done(last == DeviceManager::TargetPresence::Present
-                             ? RebootOutcome::StillInMode : RebootOutcome::LeftMode);
-                });
-            });
-        });
-    });
+    const quint64 generation = operationGeneration;
+    DeviceRebootSupport::confirm(this, mode, serial, [this, serial, generation] {
+        return operationInProgress && operationSerial == serial && operationGeneration == generation;
+    }, std::move(done));
 }
 
 void DeviceCheckWindow::showRebootFailureDialog(const QString &title, const QString &lead,
                                                 DeviceManager::DeviceMode mode,
                                                 const QString &rawOutput, bool unverified)
 {
-    const QString modeName = mode == DeviceManager::ADB
-        ? QStringLiteral("ADB 模式") : QStringLiteral("Fastboot");
-    QString summary = unverified
-        ? QStringLiteral("重启命令执行失败，且未能确认设备状态")
-        : QStringLiteral("重启命令未送达设备");
-    if (isUsbWriteTimeout(rawOutput))
-        summary += QStringLiteral("（USB 写入超时，Windows 错误 121）");
-    if (!unverified)
-        summary += QStringLiteral("，设备仍停留在 %1").arg(modeName);
-    summary += QStringLiteral("。");
-    if (unverified) {
-        summary += QStringLiteral("如果手机已开始重启，可忽略此提示；若仍停留在 %1，请重新插拔数据线后重试。")
-                       .arg(modeName);
-    }
-    QString message = lead + summary;
-    message += QStringLiteral("\n\n请重新插拔数据线，直插主机后置 USB 口（避免 Hub、前置口和转接头）后重试；"
-                              "仍失败可更换数据线、长按电源键强制重启，或换一台电脑测试。");
-    if (!rawOutput.isEmpty()) {
-        const QString tail = rawOutput.size() > 600
-            ? QStringLiteral("…") + rawOutput.right(600) : rawOutput;
-        message += QStringLiteral("\n\n原始输出：\n") + tail;
-    }
-    UIHelper::showCenteredMessageBox(QMessageBox::Warning, title, message, this);
+    UIHelper::showCenteredMessageBox(QMessageBox::Warning, title,
+        DeviceRebootSupport::failureMessage(lead, mode, rawOutput, unverified), this);
 }
 
 void DeviceCheckWindow::performFlash(const QString &partition, const QString &imagePath)
 {
-    if (!operationInProgress || currentProcess || flashStep != FlashStep::Idle) return;
-    QString error;
-    if (!validateOperation(DeviceManager::Fastboot, &error)) {
-        finishOperation();
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            error.isEmpty() ? "设备已离开Fastboot模式" : error, this);
-        return;
-    }
-    pendingFlashPartition = partition;
-    pendingFlashImage = imagePath;
-    // 先占住流水线状态，覆盖 quiesce/settle 期间的空档，避免重复进入。
-    flashStep = FlashStep::ProductProbe;
-    autoRecoveryUsed = false;
-    systemRecoveryUsed = false;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
-    recoveryRebootConfirmed = false;
-    DeviceManager::instance()->pauseMonitoring();
+    if (!operationInProgress || currentProcess || flashController->isActive()) return;
     monitoringPausedByOperation = true;
-    updateUIForMode(DeviceManager::Fastboot);
-    setOperationLabel(QStringLiteral("正在检查 Fastboot 通道…"));
-    const quint64 generation = operationGeneration;
-    // 必须等旧的 getvar/探测进程真正退出后再发 8MB 写入，否则接口可能仍被占用。
-    DeviceManager::instance()->quiesceDeviceChannels(this,
-        [this, generation, partition, imagePath](bool ready) {
-        if (!operationInProgress || generation != operationGeneration) return;
-        if (!ready) {
-            finishOperation();
-            UIHelper::showCenteredMessageBox(QMessageBox::Critical, "Fastboot 通道尚未就绪",
-                QStringLiteral("后台 Fastboot 查询未能自然完成，或进程尚未退出。本次未发送刷写命令。\n\n"
-                               "请重新插拔数据线，或长按电源键约 10 秒后重新进入 Fastboot，再试一次。"),
-                this);
-            return;
-        }
-        // 应用内 CMD 与其他工具可能正在执行 fastboot；等它们结束后再占用 USB 通道。
-        if (DeviceManager::instance()->externalFastbootRunning()) {
-            finishOperation();
-            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "Fastboot 通道被占用",
-                QStringLiteral("检测到其他终端或工具正在运行 fastboot。\n\n"
-                               "请先结束该命令，再重新点击刷入。"), this);
-            return;
-        }
-        QTimer::singleShot(flashTimeoutMs("ORANGE_FASTBOOT_SETTLE_MS", kDefaultFastbootSettleMs), this,
-                           [this, generation, partition, imagePath]() {
-            if (!operationInProgress || generation != operationGeneration) return;
-            runFlashProductProbe(partition, imagePath, false);
-        });
-    });
-}
-
-void DeviceCheckWindow::runFastbootCommand(
-    const QStringList &arguments, int idleMs, int totalMs, const QString &label,
-    std::function<void(const FastbootCommandResult &)> done, bool useAdb)
-{
-    if (!operationInProgress || currentProcess || operationSerial.isEmpty()) {
-        FastbootCommandResult result;
-        result.startFailed = true;
-        result.output = QStringLiteral("无法启动 fastboot：设备操作已结束或 USB 通道被占用");
-        if (done) done(result);
-        return;
-    }
-    // 覆盖预检、重启和恢复命令，不能只在 flash 前检查一次。
-    if (!useAdb && DeviceManager::instance()->externalFastbootRunning()) {
-        if (flashStep == FlashStep::PostReboot) {
-            finishOperation();
-            UIHelper::showCenteredMessageBox(QMessageBox::Warning, QStringLiteral("刷写后未重启"),
-                QStringLiteral("镜像已写入，但其他终端正在运行 Fastboot，未发送重启命令。请等待该命令结束后手动重启。"), this);
-            return;
-        }
-        handleFlashFailure(FlashFailure::Busy,
-            QStringLiteral("其他终端或工具正在运行 Fastboot，本条命令未执行。"), false,
-            pendingFlashPartition, pendingFlashImage);
-        return;
-    }
-    ++commandGeneration;
-    const quint64 generation = commandGeneration;
-    commandStdout.clear();
-    commandStderr.clear();
-    commandExitCode = -1;
-    commandNormalExit = false;
-    commandStartFailed = false;
-    commandDone = done;
-    commandClock.start();
-    commandDescription = (useAdb ? QStringLiteral("adb ") : QStringLiteral("fastboot "))
-        + arguments.mid(0, arguments.value(0) == QStringLiteral("flash") ? 2 : arguments.size()).join(' ');
-    commandTimeoutReason.clear();
-    commandArguments = deviceArguments(arguments);
-    commandProcessId = 0;
-    commandUsesAdb = useAdb;
-    if (!label.isEmpty()) setOperationLabel(label);
-
-    QProcess *process = createOperationProcess(false);
-    connect(process, &QProcess::started, this, [this, process, generation] {
-        if (generation != commandGeneration || process != currentProcess) return;
-        commandProcessId = process->processId();
-        if (commandUsesAdb) return;
-        FastbootDiagnostics::CommandTrace trace;
-        trace.source = QStringLiteral("device-check-flash/") + flashStageText();
-        trace.serial = operationSerial;
-        trace.arguments = commandArguments;
-        trace.pid = commandProcessId;
-        trace.reason = QStringLiteral("command-start");
-        FastbootDiagnostics::record(trace);
-    });
-    auto consume = [this, process, generation](bool standardChannel) {
-        if (generation != commandGeneration || process != currentProcess) return;
-        const QByteArray chunk = standardChannel ? process->readAllStandardOutput()
-                                                 : process->readAllStandardError();
-        if (standardChannel) commandStdout += chunk;
-        else commandStderr += chunk;
-        if (commandIdleTimer) commandIdleTimer->start();
-        updateFlashProgressLabel(chunk);
-    };
-    connect(process, &QProcess::readyReadStandardOutput, this, [consume]() { consume(true); });
-    connect(process, &QProcess::readyReadStandardError, this, [consume]() { consume(false); });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, generation](int exitCode, QProcess::ExitStatus status) {
-        if (generation != commandGeneration || process != currentProcess) return;
-        commandExitCode = exitCode;
-        commandNormalExit = status == QProcess::NormalExit;
-        completeFastbootCommand(generation, false);
-    });
-    connect(process, &QProcess::errorOccurred, this,
-            [this, process, generation](QProcess::ProcessError error) {
-        if (error != QProcess::FailedToStart || generation != commandGeneration
-            || process != currentProcess) return;
-        commandStartFailed = true;
-        completeFastbootCommand(generation, false);
-    });
-
-    // 每次命令重新绑定定时器，避免上一条命令的到期事件误杀新的进程。
-    disconnect(commandIdleTimer, nullptr, this, nullptr);
-    disconnect(commandTotalTimer, nullptr, this, nullptr);
-    connect(commandIdleTimer, &QTimer::timeout, this,
-            [this, generation]() {
-                if (generation != commandGeneration) return;
-                commandTimeoutReason = QStringLiteral("应用静默超时");
-                completeFastbootCommand(generation, true);
-            });
-    connect(commandTotalTimer, &QTimer::timeout, this,
-            [this, generation]() {
-                if (generation != commandGeneration) return;
-                commandTimeoutReason = QStringLiteral("应用总时长超时");
-                completeFastbootCommand(generation, true);
-            });
-    commandIdleTimer->start(idleMs);
-    commandTotalTimer->start(totalMs);
-    process->start(useAdb ? ResourceExtractor::getAdbPath()
-                          : ResourceExtractor::getFastbootPath(),
-                   deviceArguments(arguments));
-}
-
-void DeviceCheckWindow::completeFastbootCommand(quint64 generation, bool timedOut)
-{
-    if (generation != commandGeneration || !currentProcess) return;
-    QProcess *process = currentProcess;
-    ++commandGeneration;
-    if (commandIdleTimer) commandIdleTimer->stop();
-    if (commandTotalTimer) commandTotalTimer->stop();
-    disconnect(process, nullptr, this, nullptr);
-    if (process->state() != QProcess::NotRunning) {
-        const quint64 completing = commandGeneration;
-        process->kill();
-        AsyncProcess::waitForStopped({process}, this, -1,
-            [this, process, completing, timedOut](bool) {
-                if (completing != commandGeneration || currentProcess != process) return;
-                completeFastbootCommand(completing, timedOut);
-            });
-        return;
-    }
-    commandStdout += process->readAllStandardOutput();
-    commandStderr += process->readAllStandardError();
-    FastbootCommandResult result;
-    result.exitCode = commandExitCode;
-    result.normalExit = commandNormalExit;
-    result.timedOut = timedOut;
-    result.startFailed = commandStartFailed;
-    result.output = decodeCommandOutput(commandStdout, commandStderr);
-    if (result.startFailed && result.output.isEmpty()) {
-        result.output = QStringLiteral("无法启动 fastboot");
-    }
-    if (!commandUsesAdb) {
-        FastbootDiagnostics::CommandTrace trace;
-        trace.source = QStringLiteral("device-check-flash/") + flashStageText();
-        trace.serial = operationSerial;
-        trace.arguments = commandArguments;
-        trace.pid = commandProcessId;
-        trace.elapsedMs = commandClock.elapsed();
-        trace.exitCode = result.exitCode;
-        trace.reason = FastbootDiagnostics::failureName(FastbootDiagnostics::classify(
-            result.output, timedOut, result.startFailed, result.exitCode, result.normalExit));
-        if (timedOut) trace.reason += QStringLiteral(": ") + commandTimeoutReason;
-        trace.output = result.output;
-        FastbootDiagnostics::record(trace);
-    }
-    result.released = releaseOperationProcess(process);
-    lastCommandReport = QStringLiteral("%1 | %2 | %3 ms | exit=%4 | %5\n%6")
-        .arg(flashStageText(), commandDescription)
-        .arg(commandClock.elapsed()).arg(result.exitCode)
-        .arg(timedOut ? commandTimeoutReason
-                     : (result.normalExit ? QStringLiteral("正常退出") : QStringLiteral("异常退出")),
-             outputTail(result.output));
-    const bool commandFailed = result.startFailed || timedOut || !result.normalExit || result.exitCode != 0
-        || result.output.contains(QStringLiteral("FAILED"), Qt::CaseInsensitive)
-        || (flashStep == FlashStep::Write && !flashSucceeded(result))
-        || ((flashStep == FlashStep::ProductProbe || flashStep == FlashStep::RetryProbe)
-            && !containsFastbootProduct(result.output));
-    if (firstCommandFailure.isEmpty() && commandFailed) {
-        firstCommandFailure = lastCommandReport;
-    }
-    commandStdout.clear();
-    commandStderr.clear();
-    commandExitCode = -1;
-    commandNormalExit = false;
-    commandStartFailed = false;
-    auto done = commandDone;
-    commandDone = nullptr;
-    if (done) done(result);
-}
-
-void DeviceCheckWindow::updateFlashProgressLabel(const QByteArray &chunk)
-{
-    if (flashStep != FlashStep::Write || chunk.isEmpty()) return;
-    const QString text = QString::fromUtf8(chunk);
-    const QString display = partitionDisplayName(pendingFlashPartition);
-    if (text.contains(QStringLiteral("Sending"), Qt::CaseInsensitive)) {
-        setOperationLabel(QStringLiteral("正在发送 %1 镜像…").arg(display));
-    } else if (text.contains(QStringLiteral("Writing"), Qt::CaseInsensitive)) {
-        setOperationLabel(QStringLiteral("正在写入 %1 分区…").arg(display));
-    }
+    DeviceManager::instance()->pauseMonitoring();
+    if (!flashController->start(this, operationSerial, partition, imagePath)) finishOperation();
 }
 
 void DeviceCheckWindow::setOperationLabel(const QString &text)
 {
     if (operationLabelText == text) return;
     operationLabelText = text;
-    if (operationInProgress) {
-        updateUIForMode(DeviceManager::instance()->currentMode());
-    }
-}
-
-void DeviceCheckWindow::runFlashProductProbe(const QString &partition,
-                                             const QString &imagePath,
-                                             bool recoveryTrial)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = recoveryTrial ? FlashStep::RetryProbe : FlashStep::ProductProbe;
-    const quint64 generation = operationGeneration;
-    const int timeout = flashTimeoutMs("ORANGE_FASTBOOT_PROBE_TIMEOUT_MS", 8000);
-    const QString label = recoveryTrial ? QStringLiteral("正在重试刷入…")
-                                        : QStringLiteral("正在检查 Fastboot 通道…");
-    runFastbootCommand({"getvar", "product"}, timeout, timeout, label,
-        [this, generation, partition, imagePath, recoveryTrial](const FastbootCommandResult &result) {
-            if (!operationInProgress || generation != operationGeneration) return;
-            if (result.startFailed) {
-                finishOperation();
-                UIHelper::showCenteredMessageBox(QMessageBox::Critical, "无法启动 Fastboot",
-                    result.output.isEmpty() ? QStringLiteral("fastboot 无法启动。") : result.output,
-                    this);
-                return;
-            }
-            if (!result.released) {
-                // 旧进程仍占用接口时，再发 reboot-bootloader 只会继续争用；
-                // 直接引导用户重进 Fastboot。
-                autoRecoveryUsed = true;
-                promptManualRecovery(partition, imagePath, result.output, true);
-                return;
-            }
-            const bool productReady = result.normalExit && !result.timedOut
-                && result.exitCode == 0 && containsFastbootProduct(result.output);
-            if (productReady) {
-                // 刚收完 getvar 响应就发 8MB 以上写入容易再次撞到端点超时。
-                const int delay = flashTimeoutMs("ORANGE_FASTBOOT_WRITE_DELAY_MS", 500);
-                setOperationLabel(QStringLiteral("正在准备写入镜像…"));
-                QTimer::singleShot(delay, this,
-                    [this, generation, partition, imagePath]() {
-                        if (!operationInProgress || generation != operationGeneration) return;
-                        startFlashWrite(partition, imagePath);
-                    });
-                return;
-            }
-            const FlashFailure failure = classifyFlashFailure(result);
-            const bool retryable = failure == FlashFailure::Transport
-                || failure == FlashFailure::NoFinish;
-            const int recoveryWindow =
-                flashTimeoutMs("ORANGE_FASTBOOT_REAPPEAR_TIMEOUT_MS", 30000);
-            if (recoveryTrial && retryable && recoveryProbeFailures < 3
-                && recoveryClock.isValid() && recoveryClock.elapsed() < recoveryWindow) {
-                ++recoveryProbeFailures;
-                setOperationLabel(QStringLiteral("等待 Fastboot 通道恢复…"));
-                QTimer::singleShot(1500, this, [this, generation, partition, imagePath]() {
-                    if (!operationInProgress || generation != operationGeneration) return;
-                    runFlashProductProbe(partition, imagePath, true);
-                });
-                return;
-            }
-            handleFlashFailure(failure, result.output, result.timedOut, partition, imagePath);
-        });
-}
-
-void DeviceCheckWindow::startFlashWrite(const QString &partition, const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    if (DeviceManager::instance()->externalFastbootRunning()) {
-        finishOperation();
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "Fastboot 通道被占用",
-            QStringLiteral("检测到其他终端或工具正在运行 fastboot。\n\n"
-                           "请先结束该命令，再重新点击刷入。"), this);
-        return;
-    }
-    flashStep = FlashStep::Write;
-    const quint64 generation = operationGeneration;
-    const QString display = partitionDisplayName(partition);
-    // 真正的 121 会由 fastboot 自己返回；不要把慢速但仍在传输的写入误杀。
-    const int idle = flashTimeoutMs("ORANGE_FLASH_IDLE_TIMEOUT_MS", 90000);
-    const int total = flashTimeoutMs("ORANGE_FLASH_TOTAL_TIMEOUT_MS", 300000);
-    setOperationLabel(QStringLiteral("正在刷入 %1 分区…").arg(display));
-    runFastbootCommand({"flash", partition, imagePath}, idle, total,
-        QStringLiteral("正在刷入 %1 分区…").arg(display),
-        [this, generation, partition, imagePath](const FastbootCommandResult &result) {
-            if (!operationInProgress || generation != operationGeneration) return;
-            if (!result.released) {
-                // 旧进程仍占用接口时，再发 reboot-bootloader 只会继续争用；
-                // 直接引导用户重进 Fastboot。
-                autoRecoveryUsed = true;
-                promptManualRecovery(partition, imagePath, result.output, true);
-                return;
-            }
-            if (flashSucceeded(result)) {
-                rebootAfterFlash();
-                return;
-            }
-            handleFlashFailure(classifyFlashFailure(result), result.output, result.timedOut,
-                               partition, imagePath);
-        });
-}
-
-bool DeviceCheckWindow::flashSucceeded(const FastbootCommandResult &result)
-{
-    if (result.startFailed || result.timedOut || !result.normalExit || result.exitCode != 0) {
-        return false;
-    }
-    const QString output = result.output;
-    if (output.contains(QStringLiteral("FAILED"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("fastboot: error:"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("error: Command failed"), Qt::CaseInsensitive)) {
-        return false;
-    }
-    return output.contains(QStringLiteral("Finished"), Qt::CaseInsensitive);
-}
-
-DeviceCheckWindow::FlashFailure DeviceCheckWindow::classifyFlashFailure(
-    const FastbootCommandResult &result)
-{
-    if (result.startFailed) return FlashFailure::StartFailed;
-    if (result.timedOut) return FlashFailure::Transport;
-    const QString output = result.output;
-    if (isUsbTransportFailure(output)
-        || output.contains(QStringLiteral("< waiting for"), Qt::CaseInsensitive)) {
-        return FlashFailure::Transport;
-    }
-    static const QRegularExpression remotePattern(
-        QStringLiteral("FAILED\\s*\\(remote:"),
-        QRegularExpression::CaseInsensitiveOption);
-    if (remotePattern.match(output).hasMatch()
-        || output.contains(QStringLiteral("Flashing is not allowed"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("not found"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("does not exist"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("cannot load"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("image is too large"), Qt::CaseInsensitive)
-        || output.contains(QStringLiteral("too large"), Qt::CaseInsensitive)) {
-        return FlashFailure::Remote;
-    }
-    if (!result.normalExit || result.exitCode != 0) return FlashFailure::Crash;
-    return FlashFailure::NoFinish;
-}
-
-QString DeviceCheckWindow::flashStageText() const
-{
-    switch (flashStep) {
-    case FlashStep::ProductProbe:
-    case FlashStep::RetryProbe:
-        return QStringLiteral("预检阶段");
-    case FlashStep::Write:
-        return QStringLiteral("写入阶段");
-    case FlashStep::RecoveryReboot:
-    case FlashStep::WaitReappear:
-        return QStringLiteral("重新进入 Fastboot 阶段");
-    case FlashStep::SystemReboot:
-    case FlashStep::WaitSystem:
-    case FlashStep::AdbReboot:
-    case FlashStep::WaitSystemFastboot:
-        return QStringLiteral("重启到系统恢复阶段");
-    case FlashStep::PostReboot:
-        return QStringLiteral("重启阶段");
-    case FlashStep::Idle:
-        break;
-    }
-    return QStringLiteral("刷写阶段");
-}
-
-QString DeviceCheckWindow::flashFailureMessage(FlashFailure failure, const QString &output,
-                                               bool autoRetried, bool timedOut) const
-{
-    const QString display = partitionDisplayName(pendingFlashPartition);
-    QString summary;
-    switch (failure) {
-    case FlashFailure::Transport: {
-        const bool deviceTimeout = isUsbWriteTimeout(output);
-        if (timedOut && !deviceTimeout) {
-            summary = QStringLiteral("fastboot 长时间没有输出，应用已中止等待"
-                                     "（不是设备返回的 121）");
-        } else if (deviceTimeout) {
-            summary = QStringLiteral("Fastboot 报告 USB 超时（Windows 错误 121）");
-        } else if (output.contains(QStringLiteral("< waiting for"), Qt::CaseInsensitive)) {
-            summary = QStringLiteral("Fastboot 未连接到目标设备");
-        } else {
-            summary = QStringLiteral("Fastboot USB 通信失败，详见原始输出");
-        }
-        break;
-    }
-    case FlashFailure::NoFinish:
-        summary = QStringLiteral("命令结束但未出现 Finished，写入结果无法确认");
-        break;
-    case FlashFailure::Remote:
-        summary = QStringLiteral("设备拒绝了刷写命令");
-        break;
-    case FlashFailure::StartFailed:
-        summary = QStringLiteral("无法启动 fastboot");
-        break;
-    case FlashFailure::Busy:
-        summary = QStringLiteral("其他终端正在使用 Fastboot，本条命令未执行");
-        break;
-    case FlashFailure::Crash:
-        summary = QStringLiteral("刷写进程异常结束");
-        break;
-    }
-    QString text = QStringLiteral("%1 分区%2失败：%3。")
-                       .arg(display, flashStageText(), summary);
-    if (failure == FlashFailure::Transport || failure == FlashFailure::NoFinish) {
-        text += QStringLiteral("\n\n建议按以下顺序处理：\n"
-                               "1. 重新插拔数据线，直插主机后置 USB 口（避免 Hub、前置口和转接头）。\n"
-                               "2. 仍失败可更换数据线或 USB 口。\n"
-                               "3. 长按电源键约 10 秒强制关机，再按住音量减+电源键进入 Fastboot。");
-    } else if (failure == FlashFailure::Remote) {
-        text += QStringLiteral("\n\n请确认 bootloader 已解锁、目标分区存在，且镜像与机型匹配。");
-    }
-    if (autoRetried) {
-        text += QStringLiteral("\n\n自动恢复仍未成功，请先完成上述操作，再点击重试。");
-    } else if (failure == FlashFailure::Transport || failure == FlashFailure::NoFinish) {
-        text += QStringLiteral("\n\n应用将先重新进入 Fastboot 重试；若仍失败，会自动重启手机到系统，"
-                               "等 ADB 就绪后再进入 Fastboot 重试一次（约 1–2 分钟）。");
-    }
-    if (output.contains(QStringLiteral("avb footer"), Qt::CaseInsensitive)) {
-        text += QStringLiteral("\n\n提示：输出中的 avb footer 警告不是本次失败原因。");
-    }
-    if (lastCommandReport.isEmpty() && !output.isEmpty()) {
-        text += QStringLiteral("\n\n原始输出：\n") + outputTail(output);
-    }
-    text += flashDiagnosticText();
-    return text;
-}
-
-QString DeviceCheckWindow::flashDiagnosticText() const
-{
-    QString text;
-    if (!firstCommandFailure.isEmpty())
-        text += QStringLiteral("\n\n首次失败记录：\n") + firstCommandFailure;
-    if (!lastCommandReport.isEmpty() && lastCommandReport != firstCommandFailure)
-        text += QStringLiteral("\n\n最近命令记录：\n") + lastCommandReport;
-    return text;
-}
-
-void DeviceCheckWindow::handleFlashFailure(FlashFailure failure, const QString &output,
-                                           bool timedOut, const QString &partition,
-                                           const QString &imagePath)
-{
-    if (failure == FlashFailure::Transport || failure == FlashFailure::NoFinish) {
-        if (!autoRecoveryUsed) {
-            const QString text = flashFailureMessage(failure, output, false, timedOut);
-            if (promptFlashRetry(QStringLiteral("刷入失败"), text,
-                                 QStringLiteral("开始自动恢复"),
-                                 QStringLiteral("取消"))) {
-                startFastbootRecovery(partition, imagePath);
-            } else {
-                finishOperation();
-            }
-            return;
-        }
-        if (!systemRecoveryUsed) {
-            // 快速 reboot-bootloader 没有恢复，改走用户验证过的系统往返恢复。
-            startSystemRecovery(partition, imagePath);
-            return;
-        }
-        promptManualRecovery(partition, imagePath, output, true);
-        return;
-    }
-
-    const QString display = partitionDisplayName(pendingFlashPartition);
-    QString summary;
-    if (failure == FlashFailure::Remote) {
-        summary = QStringLiteral("设备拒绝了刷写命令。请确认 bootloader 已解锁、目标分区存在，"
-                                 "且镜像与机型匹配。");
-    } else if (failure == FlashFailure::Busy) {
-        summary = QStringLiteral("其他终端正在运行 Fastboot，请等待其结束后重试。");
-    } else if (failure == FlashFailure::StartFailed) {
-        summary = QStringLiteral("无法启动 fastboot，请重新解压/部署应用后再试。");
-    } else {
-        summary = QStringLiteral("刷写进程异常结束，请重新进入 Fastboot 后再试。");
-    }
-    QString text = QStringLiteral("%1 分区刷入失败：%2").arg(display, summary);
-    if (!output.isEmpty() && (lastCommandReport.isEmpty() || failure == FlashFailure::Busy)) {
-        text += QStringLiteral("\n\n原始输出：\n") + outputTail(output);
-    }
-    text += flashDiagnosticText();
-    finishOperation();
-    UIHelper::showCenteredMessageBox(QMessageBox::Critical, QStringLiteral("刷入失败"), text, this);
-}
-
-void DeviceCheckWindow::startFastbootRecovery(const QString &partition,
-                                              const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    autoRecoveryUsed = true;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
-    recoveryRebootConfirmed = false;
-    flashStep = FlashStep::RecoveryReboot;
-    setOperationLabel(QStringLiteral("USB 通道异常，正在重新进入 Fastboot…"));
-    const quint64 generation = operationGeneration;
-    DeviceManager::instance()->quiesceDeviceChannels(this,
-        [this, generation, partition, imagePath](bool ready) {
-        if (!operationInProgress || generation != operationGeneration) return;
-        if (!ready) {
-            finishOperation();
-            UIHelper::showCenteredMessageBox(QMessageBox::Critical, "USB 通道仍被占用",
-                QStringLiteral("旧的 fastboot 进程尚未退出，无法自动重新进入 Fastboot。\n\n"
-                               "请重新插拔数据线，或长按电源键约 10 秒后重新进入 Fastboot，再试一次。"),
-                this);
-            return;
-        }
-        // 失败进程刚被回收，给 USB 端点一个短暂稳定时间再发恢复命令。
-        const int settle = flashTimeoutMs("ORANGE_FASTBOOT_RECOVERY_SETTLE_MS", 1000);
-        QTimer::singleShot(settle, this, [this, generation, partition, imagePath]() {
-            if (!operationInProgress || generation != operationGeneration
-                || flashStep != FlashStep::RecoveryReboot) return;
-            const int timeout = flashTimeoutMs("ORANGE_FASTBOOT_REBOOT_TIMEOUT_MS", 8000);
-            runFastbootCommand({"reboot-bootloader"}, timeout, timeout,
-                QStringLiteral("正在重新进入 Fastboot…"),
-                [this, generation, partition, imagePath](const FastbootCommandResult &result) {
-                    if (!operationInProgress || generation != operationGeneration) return;
-                    if (result.startFailed) {
-                        finishOperation();
-                        UIHelper::showCenteredMessageBox(QMessageBox::Critical, "无法启动 Fastboot",
-                            result.output.isEmpty() ? QStringLiteral("fastboot 无法启动。") : result.output,
-                            this);
-                        return;
-                    }
-                    // 121/超时不代表命令未送达；统一等待设备重新枚举。
-                    const bool confirmed = result.normalExit && !result.timedOut
-                        && result.exitCode == 0;
-                    waitForFastbootReappear(partition, imagePath, confirmed);
-                });
-        });
-    });
-}
-
-void DeviceCheckWindow::waitForFastbootReappear(const QString &partition,
-                                                 const QString &imagePath,
-                                                 bool rebootConfirmed)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::WaitReappear;
-    recoverySawAbsent = false;
-    recoveryRebootConfirmed = rebootConfirmed;
-    recoveryClock.start();
-    setOperationLabel(QStringLiteral("等待设备重新进入 Fastboot…"));
-    const quint64 generation = operationGeneration;
-    QTimer::singleShot(1500, this, [this, generation, partition, imagePath]() {
-        if (!operationInProgress || generation != operationGeneration) return;
-        pollFastbootReappearance(partition, imagePath, generation);
-    });
-}
-
-void DeviceCheckWindow::pollFastbootReappearance(const QString &partition,
-                                                  const QString &imagePath,
-                                                  quint64 generation)
-{
-    if (!operationInProgress || generation != operationGeneration
-        || flashStep != FlashStep::WaitReappear) return;
-    const int window = flashTimeoutMs("ORANGE_FASTBOOT_REAPPEAR_TIMEOUT_MS", 30000);
-    if (recoveryClock.elapsed() >= window) {
-        escalateFlashRecovery(partition, imagePath, QString());
-        return;
-    }
-    DeviceManager::instance()->probeTargetPresence(
-        DeviceManager::Fastboot, operationSerial, this,
-        [this, generation, partition, imagePath](DeviceManager::TargetPresence presence,
-                                                 const QString &) {
-            if (!operationInProgress || generation != operationGeneration
-                || flashStep != FlashStep::WaitReappear) return;
-            if (presence == DeviceManager::TargetPresence::Present) {
-                if (!recoverySawAbsent) {
-                    const int grace = recoveryRebootConfirmed
-                        ? flashTimeoutMs("ORANGE_FASTBOOT_REAPPEAR_CONFIRMED_GRACE_MS", 2500)
-                        : flashTimeoutMs("ORANGE_FASTBOOT_REAPPEAR_GRACE_MS", 8000);
-                    if (recoveryClock.elapsed() < grace) {
-                        QTimer::singleShot(700, this,
-                            [this, generation, partition, imagePath]() {
-                                pollFastbootReappearance(partition, imagePath, generation);
-                            });
-                        return;
-                    }
-                    if (!recoveryRebootConfirmed) {
-                        escalateFlashRecovery(partition, imagePath, QString());
-                        return;
-                    }
-                }
-                // 设备已重新出现（或 reboot-bootloader 明确成功且已过稳定期）。
-                const int stable = flashTimeoutMs("ORANGE_FASTBOOT_RECOVERY_STABLE_MS", 1500);
-                QTimer::singleShot(stable, this, [this, generation, partition, imagePath]() {
-                    if (!operationInProgress || generation != operationGeneration
-                        || flashStep != FlashStep::WaitReappear) return;
-                    runFlashProductProbe(partition, imagePath, true);
-                });
-                return;
-            }
-            if (presence == DeviceManager::TargetPresence::Absent) recoverySawAbsent = true;
-            QTimer::singleShot(700, this, [this, generation, partition, imagePath]() {
-                pollFastbootReappearance(partition, imagePath, generation);
-            });
-        });
-}
-
-void DeviceCheckWindow::escalateFlashRecovery(const QString &partition,
-                                               const QString &imagePath,
-                                               const QString &output)
-{
-    if (!operationInProgress) return;
-    if (!systemRecoveryUsed) {
-        startSystemRecovery(partition, imagePath);
-        return;
-    }
-    promptManualRecovery(partition, imagePath, output, true);
-}
-
-void DeviceCheckWindow::startSystemRecovery(const QString &partition,
-                                            const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    systemRecoveryUsed = true;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
-    recoveryRebootConfirmed = false;
-    flashStep = FlashStep::SystemReboot;
-    setOperationLabel(QStringLiteral("USB 通道卡住，正在重启手机到系统…"));
-    const quint64 generation = operationGeneration;
-    DeviceManager::instance()->quiesceDeviceChannels(this,
-        [this, generation, partition, imagePath](bool ready) {
-        if (!operationInProgress || generation != operationGeneration) return;
-        if (!ready) {
-            promptManualRecovery(partition, imagePath, QString(), true);
-            return;
-        }
-        const int settle = flashTimeoutMs("ORANGE_FASTBOOT_RECOVERY_SETTLE_MS", 1000);
-        QTimer::singleShot(settle, this, [this, generation, partition, imagePath]() {
-            if (!operationInProgress || generation != operationGeneration
-                || flashStep != FlashStep::SystemReboot) return;
-            const int timeout = flashTimeoutMs("ORANGE_FASTBOOT_REBOOT_TIMEOUT_MS", 8000);
-            runFastbootCommand({"reboot"}, timeout, timeout,
-                QStringLiteral("正在重启手机到系统…"),
-                [this, generation, partition, imagePath](const FastbootCommandResult &result) {
-                    if (!operationInProgress || generation != operationGeneration) return;
-                    if (result.startFailed || !result.released) {
-                        promptManualRecovery(partition, imagePath, result.output, true);
-                        return;
-                    }
-                    // 121/超时可能已经送达；继续等待系统启动，不重复发送重启命令。
-                    waitForAdb(partition, imagePath);
-                });
-        });
-    });
-}
-
-void DeviceCheckWindow::waitForAdb(const QString &partition, const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::WaitSystem;
-    systemRecoveryClock.start();
-    setOperationLabel(QStringLiteral("等待手机进入系统并连接 ADB…"));
-    const quint64 generation = operationGeneration;
-    QTimer::singleShot(1000, this, [this, generation, partition, imagePath]() {
-        if (!operationInProgress || generation != operationGeneration) return;
-        pollAdbReappearance(partition, imagePath, generation);
-    });
-}
-
-void DeviceCheckWindow::pollAdbReappearance(const QString &partition,
-                                            const QString &imagePath,
-                                            quint64 generation)
-{
-    if (!operationInProgress || generation != operationGeneration
-        || flashStep != FlashStep::WaitSystem) return;
-    const int window = flashTimeoutMs("ORANGE_SYSTEM_RECOVERY_ADB_TIMEOUT_MS", 90000);
-    if (systemRecoveryClock.elapsed() >= window) {
-        promptManualRecovery(partition, imagePath, QString(), true);
-        return;
-    }
-    DeviceManager::instance()->probeTargetPresence(
-        DeviceManager::ADB, operationSerial, this,
-        [this, generation, partition, imagePath](DeviceManager::TargetPresence presence,
-                                                 const QString &) {
-            if (!operationInProgress || generation != operationGeneration
-                || flashStep != FlashStep::WaitSystem) return;
-            if (presence == DeviceManager::TargetPresence::Present) {
-                startAdbRebootBootloader(partition, imagePath);
-                return;
-            }
-            QTimer::singleShot(1000, this, [this, generation, partition, imagePath]() {
-                if (!operationInProgress || generation != operationGeneration) return;
-                pollAdbReappearance(partition, imagePath, generation);
-            });
-        });
-}
-
-void DeviceCheckWindow::startAdbRebootBootloader(const QString &partition,
-                                                  const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::AdbReboot;
-    setOperationLabel(QStringLiteral("正在重新进入 Fastboot…"));
-    const quint64 generation = operationGeneration;
-    const int timeout = flashTimeoutMs("ORANGE_ADB_REBOOT_TIMEOUT_MS", 8000);
-    runFastbootCommand({"reboot", "bootloader"}, timeout, timeout,
-        QStringLiteral("正在重新进入 Fastboot…"),
-        [this, generation, partition, imagePath](const FastbootCommandResult &result) {
-            if (!operationInProgress || generation != operationGeneration) return;
-            if (result.startFailed || !result.released) {
-                promptManualRecovery(partition, imagePath, result.output, true);
-                return;
-            }
-            // adb reboot 报错也常常已经送达；以 Fastboot 是否重新出现为准。
-            waitForSystemFastboot(partition, imagePath);
-        }, true);
-}
-
-void DeviceCheckWindow::waitForSystemFastboot(const QString &partition,
-                                               const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::WaitSystemFastboot;
-    systemRecoveryClock.start();
-    recoverySawAbsent = false;
-    setOperationLabel(QStringLiteral("等待手机重新进入 Fastboot…"));
-    const quint64 generation = operationGeneration;
-    QTimer::singleShot(1500, this, [this, generation, partition, imagePath]() {
-        if (!operationInProgress || generation != operationGeneration) return;
-        pollSystemFastbootReappearance(partition, imagePath, generation);
-    });
-}
-
-void DeviceCheckWindow::pollSystemFastbootReappearance(const QString &partition,
-                                                        const QString &imagePath,
-                                                        quint64 generation)
-{
-    if (!operationInProgress || generation != operationGeneration
-        || flashStep != FlashStep::WaitSystemFastboot) return;
-    const int window = flashTimeoutMs("ORANGE_SYSTEM_RECOVERY_FASTBOOT_TIMEOUT_MS", 60000);
-    if (systemRecoveryClock.elapsed() >= window) {
-        promptManualRecovery(partition, imagePath, QString(), true);
-        return;
-    }
-    DeviceManager::instance()->probeTargetPresence(
-        DeviceManager::Fastboot, operationSerial, this,
-        [this, generation, partition, imagePath](DeviceManager::TargetPresence presence,
-                                                 const QString &) {
-            if (!operationInProgress || generation != operationGeneration
-                || flashStep != FlashStep::WaitSystemFastboot) return;
-            if (presence == DeviceManager::TargetPresence::Present) {
-                setOperationLabel(QStringLiteral("正在确认 Fastboot 稳定…"));
-                const int stable = flashTimeoutMs("ORANGE_SYSTEM_RECOVERY_STABLE_MS", 4000);
-                QTimer::singleShot(stable, this, [this, generation, partition, imagePath]() {
-                    if (!operationInProgress || generation != operationGeneration
-                        || flashStep != FlashStep::WaitSystemFastboot) return;
-                    recoveryProbeFailures = 0;
-                    runFlashProductProbe(partition, imagePath, true);
-                });
-                return;
-            }
-            QTimer::singleShot(700, this, [this, generation, partition, imagePath]() {
-                if (!operationInProgress || generation != operationGeneration) return;
-                pollSystemFastbootReappearance(partition, imagePath, generation);
-            });
-        });
-}
-
-void DeviceCheckWindow::promptManualRecovery(const QString &partition,
-                                              const QString &imagePath,
-                                              const QString &output, bool finalFailure)
-{
-    QString text = QStringLiteral(
-        "%1 分区刷写未确认成功。\n\n"
-        "自动恢复没有成功，请按以下步骤操作：\n"
-        "1. 长按电源键约 10 秒，让手机强制关机；\n"
-        "2. 先正常开机进入系统，确认 USB 调试已开启并允许本机授权；\n"
-        "3. 再按住音量减键和电源键，直到屏幕出现 Fastboot；\n"
-        "4. 保持数据线直插主机后置 USB 口。\n\n"
-        "完成后点击“已进入 Fastboot，重试”。").arg(partitionDisplayName(pendingFlashPartition));
-    if (finalFailure) {
-        text += QStringLiteral("\n\n自动恢复已结束，请先手动恢复设备。");
-    }
-    if (lastCommandReport.isEmpty() && !output.isEmpty()) {
-        text += QStringLiteral("\n\n最近一次输出：\n") + outputTail(output);
-    }
-    text += flashDiagnosticText();
-    if (promptFlashRetry(QStringLiteral("需要手动恢复 Fastboot"), text,
-                         QStringLiteral("已进入 Fastboot，重试"),
-                         QStringLiteral("取消"))) {
-        retryFlashAfterManualRecovery(partition, imagePath);
-    } else {
-        finishOperation();
-    }
-}
-
-void DeviceCheckWindow::retryFlashAfterManualRecovery(const QString &partition,
-                                                       const QString &imagePath)
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::RetryProbe;
-    autoRecoveryUsed = false;
-    recoveryProbeFailures = 0;
-    recoverySawAbsent = false;
-    setOperationLabel(QStringLiteral("正在确认设备是否进入 Fastboot…"));
-    const quint64 generation = operationGeneration;
-    DeviceManager::instance()->quiesceDeviceChannels(this,
-        [this, generation, partition, imagePath](bool ready) {
-        if (!operationInProgress || generation != operationGeneration) return;
-        if (!ready) {
-            finishOperation();
-            UIHelper::showCenteredMessageBox(QMessageBox::Critical, "USB 通道仍被占用",
-                QStringLiteral("旧的 fastboot 进程尚未退出，无法继续刷写。\n\n"
-                               "请重新插拔数据线，或长按电源键约 10 秒后重新进入 Fastboot，再试一次。"),
-                this);
-            return;
-        }
-        DeviceManager::instance()->probeTargetPresence(
-            DeviceManager::Fastboot, operationSerial, this,
-            [this, generation, partition, imagePath](DeviceManager::TargetPresence presence,
-                                                     const QString &reason) {
-                if (!operationInProgress || generation != operationGeneration) return;
-                if (presence != DeviceManager::TargetPresence::Present) {
-                    finishOperation();
-                    UIHelper::showCenteredMessageBox(QMessageBox::Warning, "未检测到 Fastboot 设备",
-                        reason.isEmpty() ? QStringLiteral("请确认手机已进入 Fastboot 模式并保持连接。")
-                                         : reason,
-                        this);
-                    return;
-                }
-                runFlashProductProbe(partition, imagePath, false);
-            });
-    });
-}
-
-void DeviceCheckWindow::rebootAfterFlash()
-{
-    if (!operationInProgress || currentProcess) return;
-    flashStep = FlashStep::PostReboot;
-    const quint64 generation = operationGeneration;
-    setOperationLabel(QStringLiteral("正在重启设备…"));
-    const int timeout = flashTimeoutMs("ORANGE_FASTBOOT_REBOOT_TIMEOUT_MS", 8000);
-    runFastbootCommand({"reboot"}, timeout, timeout, QStringLiteral("正在重启设备…"),
-        [this, generation](const FastbootCommandResult &result) {
-            if (!operationInProgress || generation != operationGeneration) return;
-            if (!result.startFailed && result.released && result.normalExit
-                && result.exitCode == 0 && !result.timedOut) {
-                finishOperation();
-                return;
-            }
-            // 刷写已完成，但重启命令可能只是传输报错：复核后再决定是否提示。
-            setOperationLabel(QStringLiteral("正在确认设备状态…"));
-            const QString serial = operationSerial;
-            const QString error = result.output;
-            confirmReboot(DeviceManager::Fastboot, serial, [this, error](RebootOutcome outcome) {
-                finishOperation();
-                if (outcome == RebootOutcome::LeftMode) return;
-                showRebootFailureDialog(QStringLiteral("刷写后重启失败"),
-                                        QStringLiteral("镜像已写入，但"),
-                                        DeviceManager::Fastboot, error,
-                                        outcome == RebootOutcome::Unknown);
-            });
-        });
+    if (operationInProgress) updateUIForMode(DeviceManager::instance()->currentMode());
 }
 
 bool DeviceCheckWindow::promptFlashRetry(const QString &title, const QString &text,

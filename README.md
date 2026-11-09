@@ -71,7 +71,8 @@
 | `src/ui/passworddialog.cpp/.h` | 启动密码框、错误提示、三次错误后的延迟退出 | `onOkClicked()`；界面构建在 `setupUI()` |
 | `src/services/screencastcontroller.cpp/.h` | 主菜单投屏按钮的等待、启动、停止和异常恢复；USB 自动投屏与无线串号投屏共用同一个 scrcpy 会话 | `toggle()`、`tryStart()`、`startWireless()`、`stop()`；不再打开旧设备信息投屏窗口 |
 | `src/ui/wirelesscastwindow.cpp/.h` | 无线投屏页：mDNS 自动发现、IP:端口直连、首次配对、错误与自动恢复；连接成功后复用 `ScreenCastController` 启动 scrcpy | `startConnect()`、`startPair()`、`handleCastStateChanged()` |
-| `src/ui/devicecheckwindow.cpp/.h` | 显示 ADB/Fastboot 状态；重启/切换模式；打开命令行；刷写 boot/init_boot | `flashPartition()` → `waitForFastbootMode()` → `performFlash()` |
+| `src/ui/devicecheckwindow.cpp/.h` | 显示设备状态；处理文件选择、确认、通用重启和传输；展示刷写控制器进度 | `flashPartition()` → `waitForFastbootMode()` → `DeviceFlashController::start()` |
+| `src/services/device-flash-controller.cpp/.h` | 独立 QObject 刷写控制器：预检、写入、双看门狗、快速/系统恢复、人工重试和诊断 | `start() / cancel() / confirm()`；通过信号报告进度、确认请求及完成结果 |
 | `src/ui/repairwindow.cpp/.h` | 执行 USB 脚本、修复临时目录、批量安装 APK 和 Root 模块 | 各 `on…StepFinished()` 通过进程完成信号串联步骤；阶段由具名枚举表示 |
 | `src/ui/payloadwindow.cpp/.h` | 接收 Payload 文件路径，调用 payload-dumper-go.exe 提取 | `onExtractClicked()`；顶部的局部复选框类负责绘制 |
 | `src/ui/configwindow.cpp/.h` | 读取下载配置；按编号隔离下载/解压/启动工具；校验文件头、显示进度、处理重试 | `DownloadConfig` 表示一条配置；`downloadFile()`、`extractZipAndOpen()`、`openExecutable()` |
@@ -142,7 +143,7 @@ app/main
 界面共用 UIHelper；工具路径共用 ResourceExtractor。
 ```
 
-当前业务命令仍由各功能窗口发起；`services/` 是共享基础能力，不代表所有业务已独立于 UI。
+设备检测页的 boot/init_boot 刷写流水线由 `DeviceFlashController` 独立执行；窗口保留镜像选择、初始 ADB→Fastboot 等待、租约和界面交互。其他部分业务命令仍由功能窗口发起，尚未全部独立于 UI。
 
 ### 设备监控的关键规则
 
@@ -195,9 +196,11 @@ USB 修复：push usb.sh → su 执行脚本 → 删除手机上的脚本
 APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemporaryFile
 模块安装：识别 Root 管理器 → Push → Install → DeleteTemporaryFile → 下一个模块
           全部模块安装成功后，自动重启设备
-刷写分区：确认镜像 → 必要时切到 Fastboot → 暂停监控 → flash
+刷写分区：确认镜像 → 必要时切到 Fastboot → 控制器预检 → flash
           成功后自动重启并恢复监控；失败时恢复监控并提示
 ```
+
+设备检测页刷写控制器独立持有命令进程、超时定时器和任务代际；窗口通过进度、确认请求和完成信号交互。取消会使旧确认和旧回调失效，并等待本次命令及设备复核进程实际退出后再由窗口释放租约。隐藏窗口仍继续操作；销毁窗口则先停止控制器。回归测试使用假 ADB/Fastboot 直接验证控制器，不需要创建设备检测窗口或连接真实设备。
 
 修复窗口一次复用一个 `repairProcess`，因此操作期间禁用菜单按钮。APK/模块的枚举状态在 `repairwindow.h` 中，避免只看“0/1/2/3”猜当前步骤。
 
