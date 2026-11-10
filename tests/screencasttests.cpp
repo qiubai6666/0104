@@ -114,7 +114,9 @@ bool navigationPlacementMatches(HWND nav, HWND cast)
         !GetWindowRect(nav, &actual)) return false;
     const QRect work(info.rcWork.left, info.rcWork.top,
                      info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
-    const qreal scale = GetDpiForWindow(cast) / 96.0;
+    const QWidget *navbar = QWidget::find(reinterpret_cast<WId>(nav));
+    if (!navbar) return false;
+    const qreal scale = navbar->devicePixelRatioF();
     const QSize logical = ScreenCastNavBar::preferredSize();
     const QSize physical(qRound(logical.width() * scale), qRound(logical.height() * scale));
     const QRect expected = ScreenCastNavBar::computePlacement(visibleFrame(cast), work, physical);

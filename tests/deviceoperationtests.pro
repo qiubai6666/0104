@@ -5,6 +5,7 @@ TARGET = DeviceOperationTests
 DEFINES += ORANGE_PAYLOAD_TEST_HOOKS
 DEFINES += ORANGE_DEVICE_OPERATION_TEST_HOOKS
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
+include($$PWD/../src/app/screen-scaling.pri)
 # 投屏导航条用 DWM 可见边框跟随窗口。
 # shell32/ole32 用于 ConfigWindow 的 Shell 启动回退。
 win32: LIBS += -ldwmapi -lshell32 -lole32

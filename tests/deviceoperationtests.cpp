@@ -11,6 +11,10 @@
 #include <QMessageBox>
 #include <QPointer>
 #include <QPixmap>
+#include <QFontInfo>
+#include <QScreen>
+#include <QScrollArea>
+#include <QWindow>
 #include <QTemporaryDir>
 #include <QScopeGuard>
 #include <QTcpServer>
@@ -40,6 +44,7 @@
 #include "devicemanager.h"
 #include "processmanager.h"
 #include "application-shutdown.h"
+#include "screen-scaling.h"
 #include "resourceextractor.h"
 #include "shellcommand.h"
 #include "ougaflashwindow.h"
@@ -350,6 +355,7 @@ private slots:
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void toolWorkspaceTabsKeepToolState();
+    void wholeUiScalingPreservesToolLayouts();
     void toolWorkspaceProtectsHiddenFlashTask();
     void toolWorkspaceAllowsBackgroundOpenList();
     void toolWorkspaceProtectsRetainedPage();
@@ -1391,6 +1397,156 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
             QVERIFY(QDir().mkpath(snapshots));
             QVERIFY(workspace->grab().save(snapshots + "/tool-workspace-four-tabs.png"));
         }
+    }
+}
+
+void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
+{
+    QScreen *screen = QGuiApplication::primaryScreen();
+    QVERIFY(screen);
+    const qreal originalFactor = screen->devicePixelRatio();
+    const auto restoreScale = qScopeGuard([screen, originalFactor] {
+        ScreenScaling::applyFactor(screen, originalFactor);
+    });
+    ScreenScaling::applyFactor(screen, 1);
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+
+    MenuWidget menu;
+    menu.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&menu));
+    QCOMPARE(menu.size(), QSize(296, 452));
+    menu.buttons[MenuWidget::RepairTools]->click();
+    auto *repair = menu.repairWindow;
+    QVERIFY(repair);
+    for (auto action : {RepairWindow::OugaFlash, RepairWindow::XiaomiFlash,
+                        RepairWindow::OpenList, RepairWindow::VisualFlash})
+        repair->buttons[action]->click();
+    auto *workspace = repair->toolWorkspace;
+    QVERIFY(workspace);
+    auto *tabs = workspace->findChild<QTabBar *>("toolWorkspaceTabs");
+    auto *pages = workspace->findChild<QStackedWidget *>("toolWorkspacePages");
+    QVERIFY(tabs);
+    QVERIFY(pages);
+    QCOMPARE(tabs->count(), 4);
+    QVERIFY(QTest::qWaitForWindowExposed(workspace));
+    QTRY_COMPARE_WITH_TIMEOUT(repair->visualWindow->m_model->rowCount(), 3, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!repair->visualWindow->isBusy(), 5000);
+    QTest::qWait(100);
+
+    struct LayoutSnapshot {
+        QWidget *root;
+        QString name;
+        QSize size;
+        QHash<QWidget *, QRect> geometry;
+        QHash<QWidget *, QFont> font;
+        QHash<QWidget *, int> fontPixels;
+        QHash<QPushButton *, QSize> icons;
+    };
+    QList<LayoutSnapshot> layouts;
+    const QList<QWidget *> roots = {&menu, &menu, repair->ougaWindow, repair->xiaomiWindow,
+                                    repair->openListWindow, repair->visualWindow};
+    const QStringList names = {"menu-home", "menu-repair", "ouga", "xiaomi", "openlist", "visual-flash"};
+    for (int i = 0; i < roots.size(); ++i) {
+        QWidget *root = roots.at(i);
+        if (root == &menu) {
+            if (i == 0) menu.showHome();
+            else menu.buttons[MenuWidget::RepairTools]->click();
+        } else {
+            QCOMPARE(root->minimumSize(), QSize(779, 656));
+            tabs->setCurrentIndex(workspace->indexOf(root));
+        }
+        QCoreApplication::processEvents();
+        QTest::qWait(30);
+        LayoutSnapshot baseline;
+        baseline.root = root;
+        baseline.name = names.at(i);
+        baseline.size = root->size();
+        for (QWidget *child : root->findChildren<QWidget *>()) {
+            if (!child->isVisibleTo(root)) continue;
+            baseline.geometry.insert(child, child->geometry());
+            baseline.font.insert(child, child->font());
+            baseline.fontPixels.insert(child, QFontInfo(child->font()).pixelSize());
+            if (auto *button = qobject_cast<QPushButton *>(child))
+                baseline.icons.insert(button, button->iconSize());
+        }
+        layouts.append(baseline);
+    }
+    const QSize workspaceSize = workspace->size();
+    const QRect tabsGeometry = tabs->geometry();
+    const QRect pagesGeometry = pages->geometry();
+    const auto closeGeometry = [](const QRect &actual, const QRect &expected) {
+        return qAbs(actual.x() - expected.x()) <= 1 && qAbs(actual.y() - expected.y()) <= 1
+            && qAbs(actual.width() - expected.width()) <= 1
+            && qAbs(actual.height() - expected.height()) <= 1;
+    };
+    const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!snapshots.isEmpty()) QVERIFY(QDir().mkpath(snapshots));
+    int step = 0;
+    for (qreal factor : {qreal(768.0 / 1080.0), qreal(1), qreal(4.0 / 3.0), qreal(2), qreal(1)}) {
+        ScreenScaling::applyFactor(screen, factor);
+        QCoreApplication::processEvents();
+        QTest::qWait(50);
+        QVERIFY(qAbs(menu.devicePixelRatioF() - factor) < 0.000001);
+        QVERIFY(qAbs(workspace->devicePixelRatioF() - factor) < 0.000001);
+        QVERIFY(closeGeometry(QRect(QPoint(), workspace->size()), QRect(QPoint(), workspaceSize)));
+        QVERIFY(closeGeometry(tabs->geometry(), tabsGeometry));
+        QVERIFY(closeGeometry(pages->geometry(), pagesGeometry));
+        QCOMPARE(menu.minimumSize(), QSize(296, 452));
+        QCOMPARE(menu.maximumSize(), QSize(296, 452));
+#ifdef Q_OS_WIN
+        // Check the actual native client, not just Qt's logical geometry.
+        for (QWidget *window : {static_cast<QWidget *>(&menu), static_cast<QWidget *>(workspace)}) {
+            RECT client;
+            QVERIFY(GetClientRect(reinterpret_cast<HWND>(window->winId()), &client));
+            QVERIFY(qAbs(int(client.right - client.left) - qRound(window->width() * factor)) <= 1);
+            QVERIFY(qAbs(int(client.bottom - client.top) - qRound(window->height() * factor)) <= 1);
+        }
+#endif
+        for (const auto &baseline : layouts) {
+            QWidget *root = baseline.root;
+            if (root == &menu) {
+                if (baseline.name == "menu-home") menu.showHome();
+                else menu.buttons[MenuWidget::RepairTools]->click();
+                QCoreApplication::processEvents();
+            } else {
+                tabs->setCurrentIndex(workspace->indexOf(root));
+                QCoreApplication::processEvents();
+                QTest::qWait(20);
+                QCOMPARE(pages->currentWidget(), root);
+                QCOMPARE(root->parentWidget(), static_cast<QWidget *>(pages));
+            }
+            QVERIFY(closeGeometry(QRect(QPoint(), root->size()), QRect(QPoint(), baseline.size)));
+            for (auto it = baseline.geometry.cbegin(); it != baseline.geometry.cend(); ++it) {
+                QWidget *child = it.key();
+                QVERIFY2(closeGeometry(child->geometry(), it.value()),
+                         qPrintable(QString("%1/%2 geometry changed at scale %3: %4,%5 %6x%7")
+                             .arg(baseline.name, child->objectName()).arg(factor)
+                             .arg(child->x()).arg(child->y()).arg(child->width()).arg(child->height())));
+                QCOMPARE(child->font(), baseline.font.value(child));
+                QCOMPARE(QFontInfo(child->font()).pixelSize(), baseline.fontPixels.value(child));
+            }
+            for (auto it = baseline.icons.cbegin(); it != baseline.icons.cend(); ++it) {
+                QPushButton *button = it.key();
+                QCOMPARE(button->iconSize(), it.value());
+                const QRect bounds(button->mapTo(root, QPoint()), button->size());
+                QVERIFY2(root->rect().contains(bounds), qPrintable(baseline.name + '/' + button->objectName()));
+            }
+            // Tables and logs retain their own scrolling; the page itself stays in the stack.
+            for (QWidget *child : root->findChildren<QWidget *>()) {
+                if (!qobject_cast<QTableView *>(child) && !qobject_cast<QPlainTextEdit *>(child)) continue;
+                for (QWidget *ancestor = child->parentWidget(); ancestor && ancestor != root;
+                     ancestor = ancestor->parentWidget())
+                    QVERIFY(!qobject_cast<QScrollArea *>(ancestor));
+            }
+            const QPixmap snapshot = root->grab();
+            QVERIFY(qAbs(snapshot.width() - qRound(root->width() * factor)) <= 1);
+            QVERIFY(qAbs(snapshot.height() - qRound(root->height() * factor)) <= 1);
+            QVERIFY(qAbs(snapshot.devicePixelRatioF() - factor) < 0.000001);
+            if (!snapshots.isEmpty())
+                QVERIFY(snapshot.save(QString("%1/%2-scale-%3-step-%4.png")
+                    .arg(snapshots, baseline.name).arg(qRound(factor * 1000)).arg(step)));
+        }
+        ++step;
     }
 }
 
@@ -4896,6 +5052,7 @@ int main(int argc, char **argv)
         QCoreApplication application(argc, argv);
         return helperMain(application);
     }
+    ScreenScaling::prepare();
     QApplication application(argc, argv);
     if (application.arguments().value(1) == "--exit-helper")
         return DeviceOperationTests::exitHelper(application, application.arguments());

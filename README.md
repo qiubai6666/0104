@@ -144,6 +144,14 @@ app/main
 界面共用 UIHelper；工具路径共用 ResourceExtractor。
 ```
 
+界面以 **1920×1080** 为设计基准，按所在显示器的实际分辨率计算
+`min(屏幕宽 / 1920, 屏幕高 / 1080)`，让窗口、文字、图标和间距一起等比缩放。
+例如 1366×768 约为 0.711 倍，2560×1440 为 1.333 倍，3840×2160 为 2 倍；
+同为 16:9 的屏幕保持相同占屏比例，其他宽高比取能够完整容纳原比例的倍率。
+Windows 的 125% / 150% / 200% 缩放不会再叠加放大。运行中更改分辨率或跨屏移动也会更新倍率。
+原页面布局保持一致，不增加整页滚动条。缩放由 `src/app/screen-scaling.cpp` 统一处理，
+临时使用的 Qt 环境设置会在初始化后恢复，避免影响随后启动的外部工具。
+
 设备检测页的 boot/init_boot 刷写流水线由 `DeviceFlashController` 独立执行；窗口保留镜像选择、初始 ADB→Fastboot 等待、租约和界面交互。其他部分业务命令仍由功能窗口发起，尚未全部独立于 UI。
 
 ### 设备监控的关键规则
@@ -277,6 +285,7 @@ APK 安装：Push → InstallWithSuC → 必要时 InstallWithSuS → DeleteTemp
 
 - Windows；Qt 6 的桌面开发组件；与该 Qt kit 匹配的编译器。
 - 本机验证环境：**Qt 6.11.2 / MinGW 13.1 64-bit**。
+- 整体缩放适配器使用该 kit 的 `gui-private` 开发头文件，运行包须携带匹配的 Qt DLL；升级 Qt 后需重新编译并运行 `tests/screen-scaling-tests.pro` 回归。
 - 先确认 `resources.qrc` 中每个文件都存在。
 - `qiubai/` 中的工具 exe/DLL 是编译输入，通过 `.gitignore` 的目录白名单纳入 Git；提交并推送完整项目后，正常克隆会带齐现有工具。`build/`、`OrangeToolsApp/`、`dist/` 中的构建产物和发布包仍然忽略。替换工具包时应使用可信、配套的文件，并保留和遵守各工具随附的许可证。
 

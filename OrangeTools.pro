@@ -2,6 +2,7 @@ QT += core gui widgets network
 
 CONFIG += c++11
 QT += concurrent
+include($$PWD/src/app/screen-scaling.pri)
 HEADERS += $$PWD/src/app/startuppreparation.h $$PWD/src/services/asyncprocess.h
 HEADERS += $$PWD/src/services/fastbootdiagnostics.h
 

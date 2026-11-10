@@ -16,13 +16,16 @@
 #include "integritychecker.h"
 #include "version.h"
 #include "apptheme.h"
+#include "screen-scaling.h"
 
 int main(int argc, char *argv[])
 {
     // ADB 在服务启动时读取此变量；USB 检测/投屏不需要常驻局域网发现。
     // 无线页自行按需发现设备，避免重启其他工具可能正在共享的 ADB 服务。
     qputenv("ADB_MDNS", "0");
+    ScreenScaling::prepare();
     QApplication application(argc, argv);
+    ScreenScaling::install(application);
     // 必须在任何窗口创建前锁定浅色外观，否则深色主题下会出现白底白字。
     applyLightAppearance(application);
 

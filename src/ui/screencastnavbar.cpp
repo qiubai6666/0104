@@ -8,6 +8,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPushButton>
+#include <QScreen>
 #include <QVBoxLayout>
 
 #ifdef Q_OS_WIN
@@ -406,7 +407,15 @@ void ScreenCastNavBar::updatePlacement()
                          info.rcWork.right - info.rcWork.left,
                          info.rcWork.bottom - info.rcWork.top);
     const UINT dpi = GetDpiForWindow(cast);
-    const qreal scale = dpi > 0 ? dpi / 96.0 : 1.0;
+    qreal scale = dpi > 0 ? dpi / 96.0 : 1.0;
+    // Native placement must use the same scale as Qt's contents, including our
+    // resolution-based scale when it differs from the Windows display setting.
+    for (QScreen *screen : QGuiApplication::screens()) {
+        if (screen->geometry().topLeft() == QPoint(info.rcMonitor.left, info.rcMonitor.top)) {
+            scale = screen->devicePixelRatio();
+            break;
+        }
+    }
     const QSize physical(qRound(preferredSize().width() * scale),
                          qRound(preferredSize().height() * scale));
     const QRect placement = computePlacement(castRect, workArea, physical);
