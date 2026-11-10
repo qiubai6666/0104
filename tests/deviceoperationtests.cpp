@@ -65,6 +65,7 @@
 #include <QVBoxLayout>
 #include <QStackedWidget>
 #include <QTabBar>
+#include <QToolButton>
 #include <QPlainTextEdit>
 #include <QRadioButton>
 #include <QHash>
@@ -1334,6 +1335,7 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
     QCOMPARE(repair.toolWorkspace, workspace);
     QCOMPARE(tabs->count(), 4);
     QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(repair.visualWindow));
+    QTRY_COMPARE_WITH_TIMEOUT(repair.visualWindow->m_model->rowCount(), 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!repair.visualWindow->isBusy(), 5000);
     for (QWidget *page : {static_cast<QWidget *>(xiaomi),
                           static_cast<QWidget *>(repair.ougaWindow),
@@ -1358,7 +1360,9 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
     QVERIFY(keep->isChecked());
     QVERIFY(log->toPlainText().contains("retained log entry"));
     const QPointer<XiaomiFlashWindow> retained(xiaomi);
-    QWidget *closeButton = tabs->tabButton(workspace->indexOf(xiaomi), QTabBar::RightSide);
+    QWidget *closeSlot = tabs->tabButton(workspace->indexOf(xiaomi), QTabBar::RightSide);
+    QVERIFY(closeSlot);
+    auto *closeButton = closeSlot->findChild<QToolButton *>();
     QVERIFY(closeButton);
     QTest::mouseClick(closeButton, Qt::LeftButton);
     QCOMPARE(workspace->indexOf(xiaomi), -1);

@@ -3,6 +3,7 @@
 #include "uihelper.h"
 #include <QCloseEvent>
 #include <QGuiApplication>
+#include <QHBoxLayout>
 #include <QScreen>
 #include <QStackedWidget>
 #include <QTabBar>
@@ -75,9 +76,15 @@ void ToolWorkspaceWindow::openTool(QWidget *page, const QString &title, const QI
     if (index < 0) {
         m_openPages.append(page);
         index = m_tabs->addTab(icon, title);
-        auto *close = new QToolButton(m_tabs);
-        close->setText(QString::fromUtf8("×"));
-        close->setFont(UIHelper::uiFont(16));
+        auto *closeSlot = new QWidget(m_tabs);
+        closeSlot->setFixedSize(32, 20);
+        auto *closeLayout = new QHBoxLayout(closeSlot);
+        closeLayout->setContentsMargins(0, 0, 12, 0);
+        closeLayout->setSpacing(0);
+        auto *close = new QToolButton(closeSlot);
+        close->setIcon(UIHelper::menuIcon(QStringLiteral("x"), QColor(QStringLiteral("#7890ad")),
+                                        devicePixelRatioF()));
+        close->setIconSize(QSize(16, 16));
         close->setFixedSize(20, 20);
         close->setToolTip(QStringLiteral("关闭 %1").arg(title));
         close->setAccessibleName(close->toolTip());
@@ -85,7 +92,8 @@ void ToolWorkspaceWindow::openTool(QWidget *page, const QString &title, const QI
             "QToolButton { border:0; border-radius:4px; color:#7890ad; background:transparent; }"
             "QToolButton:hover { color:#2863b1; background:#c9dff8; }"));
         connect(close, &QToolButton::clicked, this, [this, page] { closeTool(page); });
-        m_tabs->setTabButton(index, QTabBar::RightSide, close);
+        closeLayout->addWidget(close, 0, Qt::AlignVCenter);
+        m_tabs->setTabButton(index, QTabBar::RightSide, closeSlot);
     }
     m_tabs->setCurrentIndex(index);
     selectTool(index);
