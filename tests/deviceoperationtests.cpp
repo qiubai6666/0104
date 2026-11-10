@@ -1481,8 +1481,11 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
     };
     const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
     if (!snapshots.isEmpty()) QVERIFY(QDir().mkpath(snapshots));
+    const QList<QSize> resolutions = {QSize(1366, 768), QSize(1920, 1080),
+        QSize(2560, 1440), QSize(3840, 2160), QSize(1920, 1080), QSize(1536, 864)};
     int step = 0;
-    for (qreal factor : {qreal(768.0 / 1080.0), qreal(1), qreal(4.0 / 3.0), qreal(2), qreal(1)}) {
+    for (const QSize &resolution : resolutions) {
+        const qreal factor = ScreenScaling::factorForSize(resolution);
         ScreenScaling::applyFactor(screen, factor);
         QCoreApplication::processEvents();
         QTest::qWait(50);
@@ -1500,6 +1503,14 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
             QVERIFY(GetClientRect(reinterpret_cast<HWND>(window->winId()), &client));
             QVERIFY(qAbs(int(client.right - client.left) - qRound(window->width() * factor)) <= 1);
             QVERIFY(qAbs(int(client.bottom - client.top) - qRound(window->height() * factor)) <= 1);
+            const QSize designSize = window == &menu ? QSize(296, 452) : workspaceSize;
+            // Preserve the original screen share at 1080p / 125%, including after
+            // scaling back down. Allow fractional native rounding and 1366:768's
+            // small departure from 16:9 without accepting a logical-size change.
+            QVERIFY(qAbs(qreal(client.right - client.left) / resolution.width()
+                - designSize.width() / 1536.0) <= 3.0 / resolution.width());
+            QVERIFY(qAbs(qreal(client.bottom - client.top) / resolution.height()
+                - designSize.height() / 864.0) <= 3.0 / resolution.height());
         }
 #endif
         for (const auto &baseline : layouts) {

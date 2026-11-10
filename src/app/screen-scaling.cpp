@@ -1,9 +1,11 @@
 #include "screen-scaling.h"
 
 #include <QGuiApplication>
+#include <QEvent>
 #include <QHash>
 #include <QPointer>
 #include <QScreen>
+#include <QScopedValueRollback>
 #include <QSet>
 #include <QTimer>
 #include <QWindow>
@@ -20,6 +22,7 @@
 namespace {
 
 QHash<QByteArray, QByteArray> savedEnvironment;
+bool updatingWindowGeometry = false;
 
 void setNormalGeometry(QWindow *window, const QRect &geometry)
 {
@@ -52,6 +55,58 @@ void setNormalGeometry(QWindow *window, const QRect &geometry)
 #endif
 }
 
+struct WindowState {
+    QPointer<QWindow> window;
+    QRect geometry;
+    QRect normalGeometry;
+    Qt::WindowStates states;
+    QPointer<QWidget> widget;
+    bool updatesEnabled;
+};
+
+WindowState captureWindow(QWindow *window)
+{
+    QWidget *widget = QWidget::find(window->winId());
+    // A minimized QWidget returns its current geometry, not its restore rectangle.
+    const QRect normalGeometry = widget && !(window->windowStates() & Qt::WindowMinimized)
+        && widget->normalGeometry().isValid()
+        ? widget->normalGeometry()
+        : QHighDpi::fromNativeWindowGeometry(window->handle()->normalGeometry(), window);
+    return {window, window->geometry(), normalGeometry, window->windowStates(),
+            widget, widget && widget->updatesEnabled()};
+}
+
+void leaveFullScreen(const WindowState &entry)
+{
+    if (!entry.window || !(entry.states & Qt::WindowFullScreen)) return;
+    // Windows keeps a private restore rectangle for full screen. Refresh it
+    // through the normal state without exposing the intermediate drawing.
+    if (entry.widget) {
+        entry.widget->setUpdatesEnabled(false);
+        entry.widget->setWindowState(Qt::WindowNoState);
+    } else entry.window->setWindowStates(Qt::WindowNoState);
+}
+
+void restoreWindow(const WindowState &entry)
+{
+    if (!entry.window) return;
+    QWindowPrivate::get(entry.window)->updateDevicePixelRatio();
+    if (!entry.window) return;
+    if (entry.states & Qt::WindowFullScreen) {
+        entry.window->setGeometry(entry.normalGeometry);
+        if (!entry.window) return;
+        if (entry.widget) {
+            entry.widget->setWindowState(entry.states);
+            if (entry.widget) entry.widget->setUpdatesEnabled(entry.updatesEnabled);
+        } else entry.window->setWindowStates(entry.states);
+    } else if (entry.states & (Qt::WindowMaximized | Qt::WindowMinimized)) {
+        setNormalGeometry(entry.window, entry.normalGeometry);
+    } else entry.window->setGeometry(entry.geometry);
+    if (entry.window && entry.window->handle())
+        QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(
+            entry.window, entry.window->handle()->geometry());
+}
+
 class ScreenScaleController : public QObject
 {
 public:
@@ -60,9 +115,61 @@ public:
         connect(&application, &QGuiApplication::screenAdded, this,
                 [this](QScreen *screen) { watch(screen); });
         for (QScreen *screen : application.screens()) watch(screen);
+        application.installEventFilter(this);
+        for (QWindow *window : application.topLevelWindows()) watch(window);
     }
 
 private:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        if (event->type() == QEvent::PlatformSurface || event->type() == QEvent::Show) {
+            if (auto *window = qobject_cast<QWindow *>(object)) watch(window);
+        }
+        return false;
+    }
+
+    void watch(QWindow *window)
+    {
+        if (!window->isTopLevel() || m_windows.contains(window)) return;
+        m_windows.insert(window, window->screen());
+        connect(window, &QObject::destroyed, this, [this, window] {
+            m_windows.remove(window);
+            m_pendingWindows.remove(window);
+        });
+        connect(window, &QWindow::screenChanged, this, [this, window] {
+            const QPointer<QScreen> previousScreen = m_windows.value(window);
+            m_windows[window] = window->screen();
+            if (updatingWindowGeometry) return;
+            if (!window->isTopLevel() || !window->handle() || !window->screen()) return;
+            if (m_pendingWindows.contains(window)) return;
+            // QWidget and QWindowPrivate still retain the previous logical size
+            // here; public QWindow::geometry() already uses the new screen's DPR.
+            QWidget *widget = QWidget::find(window->winId());
+            QRect normalGeometry = widget && widget->normalGeometry().isValid()
+                ? widget->normalGeometry() : QWindowPrivate::get(window)->geometry;
+            if (previousScreen && ((window->windowStates() & Qt::WindowMinimized)
+                || (!widget && window->windowStates() != Qt::WindowNoState)))
+                normalGeometry = QHighDpi::fromNativePixels(
+                    window->handle()->normalGeometry(), previousScreen.data());
+            if (normalGeometry.isEmpty()) return;
+            if (previousScreen) normalGeometry.translate(-previousScreen->availableGeometry().topLeft());
+            m_pendingWindows.insert(window, normalGeometry);
+            // Let Windows finish its own DPI/geometry messages before correcting
+            // the client size. This also covers different resolutions at equal OS DPI.
+            QTimer::singleShot(0, this, [this, identity = window, window = QPointer<QWindow>(window)] {
+                if (!window) return;
+                const QRect normalGeometry = m_pendingWindows.take(identity);
+                if (!window->isTopLevel() || !window->handle() || !window->screen()) return;
+                const QScopedValueRollback<bool> updating(updatingWindowGeometry, true);
+                WindowState entry = captureWindow(window);
+                entry.geometry.setSize(normalGeometry.size());
+                entry.normalGeometry = normalGeometry.translated(window->screen()->availableGeometry().topLeft());
+                leaveFullScreen(entry);
+                restoreWindow(entry);
+            });
+        });
+    }
+
     void watch(QScreen *screen)
     {
         connect(screen, &QScreen::geometryChanged, this, [this, screen] { schedule(screen); });
@@ -91,6 +198,8 @@ private:
     }
 
     QSet<QScreen *> m_pending;
+    QHash<QWindow *, QPointer<QScreen>> m_windows;
+    QHash<QWindow *, QRect> m_pendingWindows;
 };
 
 }
@@ -108,55 +217,15 @@ void ScreenScaling::applyFactor(QScreen *screen, qreal factor)
 {
     if (!screen || !screen->handle() || factor <= 0 || !qIsFinite(factor)
         || qFuzzyCompare(QHighDpiScaling::factor(screen), factor)) return;
-    struct WindowState {
-        QPointer<QWindow> window;
-        QRect geometry;
-        QRect normalGeometry;
-        Qt::WindowStates states;
-        QPointer<QWidget> widget;
-        bool updatesEnabled;
-    };
+    const QScopedValueRollback<bool> updating(updatingWindowGeometry, true);
     QList<WindowState> windows;
     for (QWindow *window : QGuiApplication::topLevelWindows())
-        if (window->screen() == screen && window->handle()) {
-            QWidget *widget = QWidget::find(window->winId());
-            const QRect normalGeometry = widget && widget->normalGeometry().isValid()
-                ? widget->normalGeometry()
-                : QHighDpi::fromNativeWindowGeometry(window->handle()->normalGeometry(), window);
-            windows.append({window, window->geometry(),
-                normalGeometry,
-                window->windowStates(), widget, widget && widget->updatesEnabled()});
-        }
-    // Windows emulates full screen with a private saved frame rectangle. Refresh
-    // that rectangle through the normal state before restoring full screen.
-    for (const auto &entry : windows) {
-        if (!entry.window || !(entry.states & Qt::WindowFullScreen)) continue;
-        if (entry.widget) {
-            entry.widget->setUpdatesEnabled(false);
-            entry.widget->setWindowState(Qt::WindowNoState);
-        } else entry.window->setWindowStates(Qt::WindowNoState);
-    }
+        if (window->screen() == screen && window->handle()) windows.append(captureWindow(window));
+    for (const auto &entry : windows) leaveFullScreen(entry);
     QHighDpiScaling::setScreenFactor(screen, factor);
     // Qt's per-screen setter only updates QScreen. Refresh existing native windows
     // and reapply logical geometry so their entire contents scale together.
-    for (const auto &entry : windows) {
-        QWindow *window = entry.window;
-        if (!window) continue;
-        QWindowPrivate::get(window)->updateDevicePixelRatio();
-        if (!entry.window) continue;
-        if (entry.states & Qt::WindowFullScreen) {
-            window->setGeometry(entry.normalGeometry);
-            if (entry.widget) {
-                entry.widget->setWindowState(entry.states);
-                entry.widget->setUpdatesEnabled(entry.updatesEnabled);
-            } else window->setWindowStates(entry.states);
-        } else if (entry.states & (Qt::WindowMaximized | Qt::WindowMinimized)) {
-            setNormalGeometry(window, entry.normalGeometry);
-        } else window->setGeometry(entry.geometry);
-        if (entry.window && entry.window->handle())
-            QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(
-                entry.window, entry.window->handle()->geometry());
-    }
+    for (const auto &entry : windows) restoreWindow(entry);
 }
 
 void ScreenScaling::prepare()

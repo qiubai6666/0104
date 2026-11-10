@@ -10,10 +10,82 @@
 #include <QFile>
 #include <QLabel>
 #include <QGridLayout>
+#include <QCryptographicHash>
+#include <QIconEngine>
+#include <QPixmapCache>
+#include <QStyle>
+#include <QStyleOption>
 #include <QSvgRenderer>
 #include <algorithm>
 
 namespace {
+class MenuSvgIconEngine final : public QIconEngine
+{
+public:
+    explicit MenuSvgIconEngine(const QByteArray &svg)
+        : m_svg(svg), m_cacheId(QString::fromLatin1(
+              QCryptographicHash::hash(svg, QCryptographicHash::Sha256).toHex())) {}
+
+    QIconEngine *clone() const override { return new MenuSvgIconEngine(*this); }
+    QString key() const override { return QStringLiteral("OrangeToolsMenuSvg"); }
+    bool isNull() override { return m_svg.isEmpty(); }
+
+    QSize actualSize(const QSize &size, QIcon::Mode, QIcon::State) override
+    {
+        return QSize(24, 24).scaled(size, Qt::KeepAspectRatio);
+    }
+
+    QPixmap pixmap(const QSize &size, QIcon::Mode mode, QIcon::State state) override
+    {
+        return scaledPixmap(size, mode, state, 1.0);
+    }
+
+    QPixmap scaledPixmap(const QSize &size, QIcon::Mode mode, QIcon::State state,
+                         qreal scale) override
+    {
+        if (size.isEmpty()) return {};
+        if (!qIsFinite(scale) || scale <= 0) scale = 1.0;
+        const QSize logicalSize = actualSize(size, mode, state);
+        const QString cacheKey = QStringLiteral("orangetools-menu-svg:%1:%2x%3:%4:%5:%6:%7:%8")
+            .arg(m_cacheId).arg(logicalSize.width()).arg(logicalSize.height())
+            .arg(QString::number(scale, 'g', 17)).arg(int(mode)).arg(int(state))
+            .arg(QApplication::palette().cacheKey())
+            .arg(quintptr(QApplication::style()), 0, 16);
+        QPixmap result;
+        if (QPixmapCache::find(cacheKey, &result)) return result;
+        result = QPixmap(logicalSize * scale);
+        result.setDevicePixelRatio(scale);
+        result.fill(Qt::transparent);
+        {
+            QSvgRenderer renderer(m_svg);
+            QPainter painter(&result);
+            painter.setRenderHint(QPainter::Antialiasing);
+            // Keep exact logical bounds when fractional DPR rounds storage pixels.
+            renderer.render(&painter, QRectF(QPointF(), QSizeF(logicalSize)));
+        }
+        if (mode != QIcon::Normal) {
+            QStyleOption option;
+            option.palette = QApplication::palette();
+            result = QApplication::style()->generatedIconPixmap(mode, result, &option);
+            result.setDevicePixelRatio(scale);
+        }
+        // Qt's global pixmap cache is bounded and evicts old sizes and DPI variants.
+        QPixmapCache::insert(cacheKey, result);
+        return result;
+    }
+
+    void paint(QPainter *painter, const QRect &rect, QIcon::Mode mode,
+               QIcon::State state) override
+    {
+        const qreal scale = painter->device()->devicePixelRatioF();
+        painter->drawPixmap(rect.topLeft(), scaledPixmap(rect.size(), mode, state, scale));
+    }
+
+private:
+    QByteArray m_svg;
+    QString m_cacheId;
+};
+
 class FloatingSurfacePainter : public QObject
 {
 public:
@@ -91,27 +163,15 @@ QIcon UIHelper::menuIcon(const QString &name, qreal ratio)
 
 QIcon UIHelper::menuIcon(const QString &name, const QColor &color, qreal ratio)
 {
+    Q_UNUSED(ratio);
     QFile file(":/menu-icons/" + name + ".svg");
     if (!file.open(QIODevice::ReadOnly)) return {};
     QByteArray svg = file.readAll();
     svg.replace("currentColor", color.name(QColor::HexRgb).toLatin1());
 
-    // Render the SVG into a DPI-aware pixmap so the icon engine is not
-    // required to load the SVG plugin at runtime.
-    QSvgRenderer renderer(svg);
-    const qreal scale = qMax<qreal>(1.0, ratio);
-    const int pixels = qMax(24, qRound(24 * scale));
-    QPixmap pixmap(pixels, pixels);
-    pixmap.setDevicePixelRatio(scale);
-    pixmap.fill(Qt::transparent);
-    QPainter painter(&pixmap);
-    painter.setRenderHint(QPainter::Antialiasing, true);
-    painter.setRenderHint(QPainter::SmoothPixmapTransform, true);
-    // setDevicePixelRatio already scales the painter. Its bounds must stay
-    // in logical pixels, otherwise DPR > 1 clips the right/bottom strokes.
-    renderer.render(&painter, QRectF(0, 0, 24, 24));
-    painter.end();
-    return QIcon(pixmap);
+    // Retain vector data across screen changes; render through QtSvg directly
+    // so the deployed application does not require the SVG icon plugin.
+    return QIcon(new MenuSvgIconEngine(svg));
 }
 
 QFont UIHelper::uiFont(int pixelSize, QFont::Weight weight)

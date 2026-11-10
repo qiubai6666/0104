@@ -16,6 +16,7 @@
 #include <private/qhighdpiscaling_p.h>
 #include <qpa/qplatformscreen.h>
 #include <qpa/qplatformwindow.h>
+#include <qpa/qwindowsysteminterface.h>
 #include "apptheme.h"
 #include "passworddialog.h"
 #include "screen-scaling.h"
@@ -46,6 +47,31 @@ bool closeSize(const QSize &actual, const QSize &expected)
 {
     return qAbs(actual.width() - expected.width()) <= 1
         && qAbs(actual.height() - expected.height()) <= 1;
+}
+
+class TestScreen final : public QPlatformScreen
+{
+public:
+    explicit TestScreen(QPlatformScreen *source)
+        : m_geometry(source->geometry().topLeft(), source->geometry().size() * 2),
+          m_dpi(source->logicalDpi()) {}
+    QRect geometry() const override { return m_geometry; }
+    int depth() const override { return 32; }
+    QImage::Format format() const override { return QImage::Format_RGB32; }
+    QDpi logicalDpi() const override { return m_dpi; }
+    QString name() const override { return QStringLiteral("OrangeScalingTestScreen"); }
+private:
+    QRect m_geometry;
+    QDpi m_dpi;
+};
+
+void sendScreenChange(QWindow *window, QScreen *screen)
+{
+    // Match Windows' equal-DPI monitor transition: the screen changes while
+    // the native client keeps its size, followed by a geometry notification.
+    QWindowSystemInterface::handleWindowScreenChanged<QWindowSystemInterface::SynchronousDelivery>(window, screen);
+    QWindowSystemInterface::handleGeometryChange<QWindowSystemInterface::SynchronousDelivery>(
+        window, window->handle()->geometry());
 }
 }
 
@@ -135,6 +161,196 @@ private slots:
         const QByteArray output = logFile.readAll() + child.readAll();
         QVERIFY2(child.exitStatus() == QProcess::NormalExit, output.constData());
         QVERIFY2(child.exitCode() == 0, output.constData());
+    }
+
+    void crossScreenScalingPreservesClientSize_data()
+    {
+        QTest::addColumn<int>("kind");
+        QTest::newRow("resizable-widget") << 0;
+        QTest::newRow("fixed-widget") << 1;
+        QTest::newRow("hidden-widget") << 2;
+        QTest::newRow("native-qwindow") << 3;
+    }
+
+    void crossScreenScalingPreservesClientSize()
+    {
+        QFETCH(int, kind);
+        if (isDynamicChild()) QSKIP("Cross-screen tests require the live controller.");
+        QScreen *source = QGuiApplication::primaryScreen();
+        QVERIFY(source && source->handle());
+        auto *platformScreen = new TestScreen(source->handle());
+        QWindowSystemInterface::handleScreenAdded(platformScreen);
+        QPointer<QScreen> target = platformScreen->screen();
+        const auto removeScreen = qScopeGuard([&] {
+            if (target) QWindowSystemInterface::handleScreenRemoved(target->handle());
+        });
+        QVERIFY(target);
+        settleWindows();
+        QVERIFY(qAbs(target->devicePixelRatio() - 2 * source->devicePixelRatio()) < 0.000001);
+
+        QWidget widget;
+        QWindow native;
+        const QSize designSize(320, 180);
+        if (kind == 1) widget.setFixedSize(designSize);
+        else widget.resize(designSize);
+        native.resize(designSize);
+        if (kind == 3) native.show();
+        else widget.show();
+        QWindow *window = kind == 3 ? &native : widget.windowHandle();
+        QVERIFY(window);
+        QVERIFY(QTest::qWaitForWindowExposed(window));
+        if (kind == 2) widget.hide();
+        settleWindows();
+        const QSize baseline = kind == 3 ? window->size() : widget.size();
+        const auto verifySize = [&](QScreen *expectedScreen, const QSize &expectedSize) {
+            QCOMPARE(window->screen(), expectedScreen);
+            QVERIFY(closeSize(window->size(), expectedSize));
+            if (kind != 3) QVERIFY(closeSize(widget.size(), expectedSize));
+            QVERIFY(closeSize(window->handle()->geometry().size(),
+                              expectedSize * expectedScreen->devicePixelRatio()));
+            QCOMPARE(window->isVisible(), kind != 2);
+        };
+        verifySize(source, baseline);
+        for (int round = 0; round < 3; ++round) {
+            sendScreenChange(window, target);
+            settleWindows();
+            verifySize(target, baseline);
+            sendScreenChange(window, source);
+            settleWindows();
+            verifySize(source, baseline);
+        }
+        // Multiple monitor messages before the deferred correction must retain
+        // the first logical size rather than accumulating native rounding.
+        sendScreenChange(window, target);
+        sendScreenChange(window, source);
+        settleWindows();
+        verifySize(source, baseline);
+
+        if (kind == 0 || kind == 3) {
+            const QSize resized(360, 200);
+            if (kind == 3) native.resize(resized);
+            else widget.resize(resized);
+            settleWindows();
+            sendScreenChange(window, target);
+            settleWindows();
+            verifySize(target, resized);
+            sendScreenChange(window, source);
+            settleWindows();
+            verifySize(source, resized);
+        }
+        if (kind == 1) {
+            QCOMPARE(widget.minimumSize(), designSize);
+            QCOMPARE(widget.maximumSize(), designSize);
+        }
+    }
+
+    void pendingScreenChangeSurvivesDestruction()
+    {
+        if (isDynamicChild()) QSKIP("Cross-screen tests require the live controller.");
+        QScreen *source = QGuiApplication::primaryScreen();
+        QVERIFY(source && source->handle());
+        auto *platformScreen = new TestScreen(source->handle());
+        QWindowSystemInterface::handleScreenAdded(platformScreen);
+        QPointer<QScreen> target = platformScreen->screen();
+        const auto removeScreen = qScopeGuard([&] {
+            if (target) QWindowSystemInterface::handleScreenRemoved(target->handle());
+        });
+        settleWindows();
+        auto *deleted = new QWidget;
+        deleted->resize(320, 180);
+        deleted->show();
+        QVERIFY(QTest::qWaitForWindowExposed(deleted));
+        sendScreenChange(deleted->windowHandle(), target);
+        delete deleted;
+        settleWindows();
+
+        QWidget remaining;
+        remaining.resize(320, 180);
+        remaining.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&remaining));
+        const QSize baseline = remaining.size();
+        sendScreenChange(remaining.windowHandle(), target);
+        QWindowSystemInterface::handleScreenRemoved(target->handle());
+        settleWindows();
+        QCOMPARE(remaining.windowHandle()->screen(), source);
+        QVERIFY(closeSize(remaining.size(), baseline));
+        QVERIFY(closeSize(remaining.windowHandle()->handle()->geometry().size(),
+                          baseline * source->devicePixelRatio()));
+    }
+
+    void crossScreenStateRestore_data()
+    {
+        QTest::addColumn<int>("state");
+        QTest::newRow("maximized") << int(Qt::WindowMaximized);
+        QTest::newRow("minimized") << int(Qt::WindowMinimized);
+    }
+
+    void crossScreenStateRestore()
+    {
+        QFETCH(int, state);
+        if (isDynamicChild()) QSKIP("Cross-screen tests require the live controller.");
+        QScreen *source = QGuiApplication::primaryScreen();
+        QVERIFY(source && source->handle());
+        auto *platformScreen = new TestScreen(source->handle());
+        QWindowSystemInterface::handleScreenAdded(platformScreen);
+        QPointer<QScreen> target = platformScreen->screen();
+        const auto removeScreen = qScopeGuard([&] {
+            if (target) QWindowSystemInterface::handleScreenRemoved(target->handle());
+        });
+        settleWindows();
+        QWidget widget;
+        widget.resize(320, 180);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        const QSize baseline = widget.size();
+        widget.setWindowState(Qt::WindowStates(state));
+        settleWindows();
+        sendScreenChange(widget.windowHandle(), target);
+        settleWindows();
+        QCOMPARE(widget.windowState(), Qt::WindowStates(state));
+        sendScreenChange(widget.windowHandle(), source);
+        settleWindows();
+        QCOMPARE(widget.windowState(), Qt::WindowStates(state));
+        widget.showNormal();
+        settleWindows();
+        QVERIFY2(closeSize(widget.size(), baseline),
+                 qPrintable(QStringLiteral("Restored %1x%2, expected %3x%4; normal %5x%6; screen %7; DPR %8")
+                     .arg(widget.width()).arg(widget.height()).arg(baseline.width()).arg(baseline.height())
+                     .arg(widget.normalGeometry().width()).arg(widget.normalGeometry().height())
+                     .arg(widget.screen()->name()).arg(widget.devicePixelRatioF())));
+        QVERIFY(closeSize(widget.windowHandle()->handle()->geometry().size(),
+                          baseline * source->devicePixelRatio()));
+    }
+
+    void fullScreenAcrossNativeScreens()
+    {
+        if (isDynamicChild()) QSKIP("Cross-screen tests require the live controller.");
+        const auto screens = QGuiApplication::screens();
+        if (screens.size() < 2) QSKIP("Full-screen migration requires two native monitors.");
+        // Windows full screen uses HMONITOR bounds, which a synthetic QScreen
+        // cannot replace. Keep this integration test on native monitors.
+        QScreen *source = QGuiApplication::primaryScreen();
+        QScreen *target = screens.at(0) == source ? screens.at(1) : screens.at(0);
+        QWidget widget;
+        widget.resize(320, 180);
+        widget.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&widget));
+        const QSize baseline = widget.size();
+        widget.showFullScreen();
+        settleWindows();
+        QVERIFY(widget.isFullScreen());
+        for (QScreen *screen : {target, source}) {
+            widget.windowHandle()->setScreen(screen);
+            widget.windowHandle()->setGeometry(screen->geometry());
+            settleWindows();
+            QCOMPARE(widget.screen(), screen);
+            QVERIFY(widget.isFullScreen());
+            QVERIFY(closeSize(widget.windowHandle()->handle()->geometry().size(),
+                              screen->handle()->geometry().size()));
+        }
+        widget.showNormal();
+        settleWindows();
+        QVERIFY(closeSize(widget.size(), baseline));
     }
 
     void dynamicScalingPreservesOriginalLayout()
@@ -241,10 +457,12 @@ private slots:
         QVERIFY(qAbs(window.height() - normalSize.height()) <= 1);
         window.showMinimized();
         QTRY_VERIFY(window.isMinimized());
-        ScreenScaling::applyFactor(screen, 2);
-        settleWindows();
-        QVERIFY(window.isMinimized());
-        QVERIFY(qAbs(window.devicePixelRatioF() - 2) < 0.000001);
+        for (qreal factor : {2.0, 0.75, 2.5, 1.25}) {
+            ScreenScaling::applyFactor(screen, factor);
+            settleWindows();
+            QVERIFY(window.isMinimized());
+            QVERIFY(qAbs(window.devicePixelRatioF() - factor) < 0.000001);
+        }
         window.showNormal();
         QTRY_VERIFY(!window.isMinimized());
         settleWindows();

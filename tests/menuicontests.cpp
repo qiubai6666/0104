@@ -123,6 +123,90 @@ private slots:
                     ++mismatches;
         QCOMPARE(mismatches, 0);
     }
+    void existingIconRedrawsAfterDpiChange_data()
+    {
+        QTest::addColumn<QString>("name");
+        for (const auto &name : names)
+            QTest::newRow(qPrintable(name)) << name;
+    }
+    void existingIconRedrawsAfterDpiChange()
+    {
+        QFETCH(QString, name);
+        const QIcon icon = UIHelper::menuIcon(name, 1.25);
+        // One icon must remain sharp after 1080p -> 4K -> 1366x768 -> 1080p.
+        for (qreal ratio : {1.25, 2.5, 768.0 / 864.0, 5.0 / 3.0, 1.25}) {
+            const QImage actual = icon.pixmap(QSize(24, 24), ratio).toImage()
+                .convertToFormat(QImage::Format_ARGB32_Premultiplied);
+            const QImage expected = reference(name, ratio);
+            QCOMPARE(actual.size(), expected.size());
+            QCOMPARE(actual.devicePixelRatio(), ratio);
+            int mismatches = 0;
+            for (int y = 0; y < actual.height(); ++y)
+                for (int x = 0; x < actual.width(); ++x)
+                    if (qAbs(qAlpha(actual.pixel(x, y)) - qAlpha(expected.pixel(x, y))) > 3)
+                        ++mismatches;
+            QCOMPARE(mismatches, 0);
+        }
+    }
+    void repeatedIconRequestsReusePixmap()
+    {
+        const QColor color("#385565");
+        const QIcon icon = UIHelper::menuIcon("power", color, 1.25);
+        const QPixmap first = icon.pixmap(QSize(24, 24), 2.5);
+        QCOMPARE(first.size(), QSize(60, 60));
+        QCOMPARE(first.cacheKey(), icon.pixmap(QSize(24, 24), 2.5).cacheKey());
+        const QIcon duplicate = UIHelper::menuIcon("power", color, 1.0);
+        QCOMPARE(first.cacheKey(), duplicate.pixmap(QSize(24, 24), 2.5).cacheKey());
+        const QPixmap recolored = UIHelper::menuIcon("power", QColor("#ff0000"))
+            .pixmap(QSize(24, 24), 2.5);
+        QVERIFY(first.cacheKey() != recolored.cacheKey());
+        QCOMPARE(strokeColor(recolored.toImage()), QColor("#ff0000"));
+        QVERIFY(UIHelper::menuIcon("missing-icon").isNull());
+    }
+    void clonedIconRetainsVectorData()
+    {
+        const QIcon original = UIHelper::menuIcon("power", 1.25);
+        QIcon detached = original;
+        detached.setIsMask(true);
+        QVERIFY(detached.isMask());
+        QVERIFY(!original.isMask());
+        QCOMPARE(detached.pixmap(QSize(24, 24), 2.5).toImage(),
+                 original.pixmap(QSize(24, 24), 2.5).toImage());
+        QCOMPARE(detached.pixmap(QSize(24, 24), 2.5).size(), QSize(60, 60));
+    }
+    void paintUsesRequestedDpi()
+    {
+        const QIcon icon = UIHelper::menuIcon("power", 1.25);
+        for (qreal ratio : {1.0, 1.5625, 2.5}) {
+            const QSize pixels = QSize(40, 40) * ratio;
+            QImage actual(pixels, QImage::Format_ARGB32_Premultiplied);
+            actual.setDevicePixelRatio(ratio);
+            actual.fill(Qt::transparent);
+            {
+                QPainter painter(&actual);
+                icon.paint(&painter, QRect(8, 8, 24, 24));
+            }
+            QImage expected(pixels, QImage::Format_ARGB32_Premultiplied);
+            expected.setDevicePixelRatio(ratio);
+            expected.fill(Qt::transparent);
+            {
+                QPainter painter(&expected);
+                painter.drawImage(QPointF(8, 8), reference("power", ratio));
+            }
+            QCOMPARE(actual, expected);
+        }
+    }
+    void iconModesKeepNativeAppearance()
+    {
+        const QIcon icon = UIHelper::menuIcon("power", 1.25);
+        for (qreal ratio : {1.25, 2.5}) {
+            const QIcon raster(QPixmap::fromImage(reference("power", ratio)));
+            for (QIcon::Mode mode : {QIcon::Normal, QIcon::Disabled, QIcon::Active, QIcon::Selected})
+                for (QIcon::State state : {QIcon::Off, QIcon::On})
+                    QCOMPARE(icon.pixmap(QSize(24, 24), ratio, mode, state).toImage(),
+                             raster.pixmap(QSize(24, 24), ratio, mode, state).toImage());
+        }
+    }
     void hoverTransitionsRetargetWithoutJumping()
     {
         MainMenuButton button;
