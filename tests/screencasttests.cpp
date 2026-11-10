@@ -105,6 +105,44 @@ QRect visibleFrame(HWND hwnd)
         return QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
     return QRect();
 }
+bool navigationPlacementMatches(HWND nav, HWND cast)
+{
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    RECT actual{};
+    if (!GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info) ||
+        !GetWindowRect(nav, &actual)) return false;
+    const QRect work(info.rcWork.left, info.rcWork.top,
+                     info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
+    const qreal scale = GetDpiForWindow(cast) / 96.0;
+    const QSize logical = ScreenCastNavBar::preferredSize();
+    const QSize physical(qRound(logical.width() * scale), qRound(logical.height() * scale));
+    const QRect expected = ScreenCastNavBar::computePlacement(visibleFrame(cast), work, physical);
+    return qAbs(actual.left - expected.left()) <= 2 &&
+           qAbs(actual.top - expected.top()) <= 2 &&
+           qAbs(actual.right - actual.left - expected.width()) <= 2 &&
+           qAbs(actual.bottom - actual.top - expected.height()) <= 2;
+}
+class FakeCastWindow : public QWidget {
+public:
+    explicit FakeCastWindow(bool recreate = false) : m_recreate(recreate) {
+        setAttribute(Qt::WA_DeleteOnClose);
+        setWindowTitle(QStringLiteral("FakeCastWindow"));
+        setGeometry(200, 120, 420, 640);
+    }
+protected:
+    void closeEvent(QCloseEvent *event) override {
+        // Create before the old native handle is destroyed so this exercises
+        // reattachment, independently of Windows handle reuse.
+        if (m_recreate) {
+            m_recreate = false;
+            (new FakeCastWindow)->show();
+        }
+        QWidget::closeEvent(event);
+    }
+private:
+    bool m_recreate;
+};
 #endif
 }
 QString ResourceExtractor::getResourcePath() { return fixturePath; }
@@ -668,6 +706,13 @@ private slots:
         // 垂直越出工作区上方：钳制在工作区内。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(100, -300, 400, 300), QRect(0, 0, 800, 600), nav),
                  QRect(508, 0, 48, 168));
+        // 高 DPI 左侧副屏使用物理像素，保留负坐标和两侧回退。
+        const QSize scaled(96, 336);
+        const QRect leftWork(-2560, 0, 2560, 1440);
+        QCOMPARE(ScreenCastNavBar::computePlacement(QRect(-2000, 200, 800, 1200), leftWork, scaled),
+                 QRect(-1192, 632, 96, 336));
+        QCOMPARE(ScreenCastNavBar::computePlacement(QRect(-600, 100, 560, 1000), leftWork, scaled),
+                 QRect(-704, 432, 96, 336));
     }
     void navigationBarWindowCandidateFilter() {
         const QRect regular(100, 100, 400, 700);
@@ -804,6 +849,98 @@ private slots:
 
         navbar.detach();
         QVERIFY(!navbar.hasCastWindow());
+        helper.kill();
+        QVERIFY(helper.waitForFinished(3000));
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void navigationBarReducesInactivePolling_data() {
+        QTest::addColumn<bool>("minimized");
+        QTest::newRow("hidden") << false;
+        QTest::newRow("minimized") << true;
+    }
+    void navigationBarReducesInactivePolling() {
+#ifdef Q_OS_WIN
+        QFETCH(bool, minimized);
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        QVERIFY(helper.waitForStarted(5000));
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
+        HWND cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow");
+        QVERIFY(cast);
+        HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        const int followInterval = navbar.m_pollTimer.interval();
+        QVERIFY(followInterval <= 20);
+
+        ShowWindow(cast, minimized ? SW_MINIMIZE : SW_HIDE);
+        QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible(), 1000);
+        QVERIFY(navbar.hasCastWindow());
+        QVERIFY(navbar.m_pollTimer.isActive());
+        QVERIFY(navbar.m_pollTimer.interval() >= 100);
+        QSignalSpy checks(&navbar.m_pollTimer, &QTimer::timeout);
+        QTest::qWait(650);
+        QVERIFY(checks.count() >= 1);
+        QVERIFY2(checks.count() <= 5, "Hidden cast windows must not keep the 16 ms polling rate");
+
+        // Restore and move before the next slow poll: geometry must be read
+        // again, then following must remain active for subsequent movement.
+        QElapsedTimer restored;
+        restored.start();
+        ShowWindow(cast, minimized ? SW_RESTORE : SW_SHOWNOACTIVATE);
+        QVERIFY(SetWindowPos(cast, nullptr, 80, 90, 360, 520, SWP_NOACTIVATE | SWP_NOZORDER));
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible() && navigationPlacementMatches(nav, cast), 750);
+        QVERIFY2(restored.elapsed() < 750, "Restoring a cast window must promptly resume navigation");
+        qInfo() << "Navigation restore latency:" << restored.elapsed() << "ms";
+        QCOMPARE(navbar.m_pollTimer.interval(), followInterval);
+        QVERIFY(SetWindowPos(cast, nullptr, 220, 160, 400, 580, SWP_NOACTIVATE | SWP_NOZORDER));
+        QTRY_VERIFY_WITH_TIMEOUT(navigationPlacementMatches(nav, cast), 500);
+
+        navbar.detach();
+        QVERIFY(!navbar.isTracking());
+        QVERIFY(!navbar.isVisible());
+        QVERIFY(!navbar.m_pollTimer.isActive());
+        QVERIFY(!navbar.m_attachTimer.isActive());
+        helper.kill();
+        QVERIFY(helper.waitForFinished(3000));
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void navigationBarReattachesAfterInactiveWindowRecreation() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(),
+                     {QStringLiteral("--fake-cast-window"), QStringLiteral("--recreate-cast-window")});
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
+        HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        QTRY_VERIFY_WITH_TIMEOUT((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1000);
+        ShowWindow(cast, SW_MINIMIZE);
+        QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible() && navbar.m_pollTimer.interval() >= 100, 1000);
+        QVERIFY(PostMessageW(cast, WM_CLOSE, 0, 0));
+        QTRY_VERIFY_WITH_TIMEOUT(!IsWindow(cast), 3000);
+        HWND replacement = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (replacement = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr,
+            3000);
+        QVERIFY(replacement != cast);
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.m_castHwnd == replacement && navbar.isVisible(), 1500);
+        QTRY_VERIFY_WITH_TIMEOUT(navigationPlacementMatches(nav, replacement), 1000);
+        QVERIFY(navbar.m_pollTimer.interval() <= 20);
+        QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        QVERIFY(!navbar.m_attachTimer.isActive());
+
+        navbar.detach();
         helper.kill();
         QVERIFY(helper.waitForFinished(3000));
 #else
@@ -2015,10 +2152,9 @@ int main(int argc, char **argv) {
     // 回归测试替身：供 navigationBarFollowsForeignCastWindow 在一个独立
     // 进程里创建“投屏画面”窗口，测试 PID 跟随和 Z 序，不连接真实设备。
     if (application.arguments().contains(QStringLiteral("--fake-cast-window"))) {
-        QWidget cast;
-        cast.setWindowTitle(QStringLiteral("FakeCastWindow"));
-        cast.setGeometry(200, 120, 420, 640);
-        cast.show();
+        auto *cast = new FakeCastWindow(
+            application.arguments().contains(QStringLiteral("--recreate-cast-window")));
+        cast->show();
         return application.exec();
     }
 #endif

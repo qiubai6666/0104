@@ -47,7 +47,6 @@ private slots:
     void onButtonClicked();
     void onLsProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onPullProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onCleanupProcessFinished();
 
 private:
     friend class DeviceOperationTests;

@@ -1,5 +1,6 @@
 #include "processmanager.h"
 #include "asyncprocess.h"
+#include "deviceoperationlease.h"
 
 #include <QCoreApplication>
 #include <QCryptographicHash>
@@ -57,7 +58,10 @@ private slots:
     void sharedDescendantIsNotStopped();
     void asynchronousStartReportsFailureOnce();
     void asynchronousShutdownSuppressesContinuation();
+    void asynchronousShutdownStopsExitExemptLease();
+    void asynchronousShutdownPreservesProtectedLease();
     void waitKeepsEventLoopResponsive();
+    void applicationShutdownGateRejectsNewCommands();
 
 private:
     QString helperPath(const QString &name) const;
@@ -103,6 +107,61 @@ void ProcessManagerTests::asynchronousShutdownSuppressesContinuation()
     QVERIFY(!continued);
 }
 
+void ProcessManagerTests::asynchronousShutdownStopsExitExemptLease()
+{
+    QObject owner;
+    owner.setProperty(DeviceOperationLease::ApplicationExitExemptProperty, true);
+    QVERIFY(DeviceOperationLease::acquire(&owner));
+    QProcess *process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    QVERIFY(waitForReady(process));
+#ifdef Q_OS_WIN
+    HelperHandle child(process->processId());
+    QVERIFY(child.handle);
+#endif
+    bool continued = false;
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            &owner, [&] { continued = true; });
+    int callbacks = 0;
+    ProcessManager::stopAllProcessesAsync(this, [&] {
+        ++callbacks;
+        QCOMPARE(process->state(), QProcess::NotRunning);
+#ifdef Q_OS_WIN
+        QCOMPARE(WaitForSingleObject(child.handle, 0), DWORD(WAIT_OBJECT_0));
+#endif
+    });
+    QTRY_COMPARE(callbacks, 1);
+    QVERIFY(!continued);
+    QCOMPARE(DeviceOperationLease::owner(), &owner);
+    DeviceOperationLease::release(&owner);
+}
+
+void ProcessManagerTests::asynchronousShutdownPreservesProtectedLease()
+{
+    QObject owner;
+    QVERIFY(DeviceOperationLease::acquire(&owner));
+    QProcess *process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("fastboot.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    QVERIFY(waitForReady(process));
+    bool notified = false;
+    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            &owner, [&] { notified = true; });
+    bool completed = false;
+    ProcessManager::stopAllProcessesAsync(this, [&] { completed = true; });
+    QVERIFY(completed);
+    QCOMPARE(process->state(), QProcess::Running);
+    QVERIFY(!process->waitForFinished(50));
+    QCOMPARE(DeviceOperationLease::owner(), &owner);
+    DeviceOperationLease::release(&owner);
+    // Only our disposable helper is ended. A rejected shutdown must also keep
+    // its existing completion connections intact.
+    process->kill();
+    QVERIFY(process->waitForFinished());
+    QVERIFY(notified);
+}
+
 void ProcessManagerTests::waitKeepsEventLoopResponsive()
 {
     bool ready = false, finished = false;
@@ -119,6 +178,49 @@ void ProcessManagerTests::waitKeepsEventLoopResponsive()
     QVERIFY(!finished);
     QTRY_VERIFY(finished);
     QVERIFY(beats >= 5);
+}
+
+// Last test: application shutdown is intentionally a one-way process-wide gate.
+void ProcessManagerTests::applicationShutdownGateRejectsNewCommands()
+{
+    int lateCallbacks = 0;
+    ProcessManager::startProcessAsync(helperPath("adb.exe"), {"--process-helper"},
+        QCoreApplication::applicationDirPath(), this,
+        [&](QProcess *, const QString &) {
+            if (DeviceOperationLease::applicationShuttingDown()) ++lateCallbacks;
+        });
+    QObject owner, next;
+    owner.setProperty(DeviceOperationLease::ApplicationExitExemptProperty, true);
+    QVERIFY(DeviceOperationLease::acquire(&owner));
+    QVERIFY(!DeviceOperationLease::applicationShuttingDown());
+    DeviceOperationLease::beginApplicationShutdown();
+    DeviceOperationLease::beginApplicationShutdown();
+    QVERIFY(DeviceOperationLease::applicationShuttingDown());
+    QString error;
+    QVERIFY(!DeviceOperationLease::acquire(&owner, &error));
+    QVERIFY(!error.isEmpty());
+    QCOMPARE(DeviceOperationLease::owner(), &owner);
+    DeviceOperationLease::release(&owner);
+    error.clear();
+    QVERIFY(!DeviceOperationLease::acquire(&next, &error));
+    QVERIFY(!error.isEmpty());
+    int callbacks = 0;
+    ProcessManager::startProcessAsync(helperPath("adb.exe"), {"--process-helper"},
+        QCoreApplication::applicationDirPath(), this,
+        [&](QProcess *process, const QString &failure) {
+            ++callbacks;
+            QVERIFY(!process);
+            QVERIFY(!failure.isEmpty());
+        });
+    QCOMPARE(callbacks, 1);
+    QVERIFY(!ProcessManager::startProcess(helperPath("adb.exe"), {"--process-helper"},
+                                         QCoreApplication::applicationDirPath()));
+    bool stopped = false;
+    ProcessManager::stopAllProcessesAsync(this, [&] { stopped = true; });
+    QTRY_VERIFY(stopped);
+    QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
+    QCOMPARE(lateCallbacks, 0);
+    QVERIFY(!ProcessManager::hasActiveDeviceProcesses());
 }
 
 bool ProcessManagerTests::waitForReady(QProcess *process)

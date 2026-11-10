@@ -1,4 +1,5 @@
 #include "menuwidget.h"
+#include "application-shutdown.h"
 #include "deviceoperationlease.h"
 #include "devicepicker.h"
 #include "elidedlabel.h"
@@ -459,6 +460,13 @@ MenuWidget::MenuWidget(QWidget *parent)
     setWindowFlags(Qt::FramelessWindowHint | Qt::WindowStaysOnTopHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setWindowTitle(APP_NAME);
+    ApplicationShutdown::instance()->registerWindow(this, [this] {
+        return (repairWindow && repairWindow->hasActiveOugaTask())
+            || (deviceCheckWindow && deviceCheckWindow->isOperationInProgress());
+    }, [this] {
+        if (wirelessCastWindow) wirelessCastWindow->prepareForApplicationShutdown();
+        screenCastController->stop();
+    });
     imgWatchdog.setSingleShot(true);
     connect(&imgWatchdog, &QTimer::timeout, this, &MenuWidget::onImgTimeout);
 
@@ -1830,58 +1838,9 @@ void MenuWidget::closeEvent(QCloseEvent *event)
 
 void MenuWidget::cleanupAndExit()
 {
-    if (!ConfigIoService::accepting()) return;
-    if (DeviceOperationLease::blocksApplicationExit() || (repairWindow && repairWindow->hasActiveOugaTask()) || (deviceCheckWindow && deviceCheckWindow->isOperationInProgress())) {
+    if (!ApplicationShutdown::instance()->requestExit()) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "操作进行中",
             "正在重启或刷写设备，请等待操作结束后再退出。", this);
         return;
     }
-    qDebug() << "开始清理并退出...";
-
-    screenCastController->stop();
-    // 先停止轮询，再仅结束本程序持有的进程；共享 ADB Server 保持运行。
-    DeviceManager::instance()->stopMonitoring();
-    // Other detached tool windows must not acquire a new device lease while
-    // background I/O is draining and the resource directory is being removed.
-    for (QWidget *window : QApplication::topLevelWidgets()) window->setEnabled(false);
-    ConfigIoService::shutdown(this, [this] {
-        ProcessManager::stopAllProcessesAsync(this, [this] {
-            QTimer::singleShot(500, this, &MenuWidget::onCleanupProcessFinished);
-        });
-    });
-}
-
-void MenuWidget::onCleanupProcessFinished()
-{
-    // 删除qiubai文件夹
-    QString qiubaiPath = ResourceExtractor::getResourcePath();
-    QDir qiubaiDir(qiubaiPath);
-    if (qiubaiDir.exists()) {
-        qDebug() << "删除qiubai文件夹:" << qiubaiPath;
-        if (qiubaiDir.removeRecursively()) {
-            qDebug() << "删除成功";
-        } else {
-            qDebug() << "删除失败，可能有文件被占用";
-        }
-    }
-
-    // 退出时一并删除 OpenList 桌面传输目录；不跟随符号链接/目录联接。
-    const QString toolsFolder = OpenList::desktopTransferDirectory();
-    const QFileInfo toolsInfo(toolsFolder);
-    if (toolsInfo.exists()) {
-        if (!toolsInfo.isDir() || toolsInfo.isSymLink()) {
-            qDebug() << "跳过桌面 Tools Folder 清理：不是普通目录" << toolsFolder;
-        } else {
-            qDebug() << "删除桌面 Tools Folder:" << toolsFolder;
-            if (QDir(toolsFolder).removeRecursively()) {
-                qDebug() << "删除成功";
-            } else {
-                qDebug() << "删除失败，可能有文件被占用";
-            }
-        }
-    }
-
-    // 退出应用程序
-    qDebug() << "退出应用程序";
-    QApplication::quit();
 }

@@ -12,6 +12,10 @@ bool DeviceOperationLease::acquire(QObject *owner, QString *error, OperationKind
   auto l = instance();
   if (!owner)
     return false;
+  if (l->m_applicationShuttingDown) {
+    if (error) *error = QStringLiteral("程序正在退出，未启动新的设备操作");
+    return false;
+  }
   if (l->m_owner == owner)
     return true;
   if (l->m_owner || (l->m_idle && !l->m_idle())) {
@@ -55,6 +59,12 @@ DeviceOperationLease::OperationKind DeviceOperationLease::activeKind() {
 bool DeviceOperationLease::blocksApplicationExit() {
   auto p = owner();
   return p && !p->property(ApplicationExitExemptProperty).toBool();
+}
+void DeviceOperationLease::beginApplicationShutdown() {
+  instance()->m_applicationShuttingDown = true;
+}
+bool DeviceOperationLease::applicationShuttingDown() {
+  return instance()->m_applicationShuttingDown;
 }
 void DeviceOperationLease::setIdleCheck(std::function<bool()> check) {
   instance()->m_idle = std::move(check);

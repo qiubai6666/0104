@@ -16,38 +16,6 @@
 #include "integritychecker.h"
 #include "version.h"
 #include "apptheme.h"
-#include "config-io-service.h"
-
-namespace {
-// Complete process cleanup while the application event loop is still running.
-class ShutdownGuard : public QObject
-{
-public:
-    explicit ShutdownGuard(QObject *parent) : QObject(parent) { qApp->installEventFilter(this); }
-protected:
-    bool eventFilter(QObject *, QEvent *event) override
-    {
-        if (event->type() != QEvent::Quit || ready || DeviceOperationLease::blocksApplicationExit())
-            return false;
-        if (!closing) {
-            closing = true;
-            for (QWidget *window : QApplication::topLevelWidgets()) window->setEnabled(false);
-            DeviceManager::instance()->stopMonitoring();
-            ConfigIoService::shutdown(this, [this] {
-                ProcessManager::stopAllProcessesAsync(this, [this] {
-                    ready = true;
-                    QCoreApplication::quit();
-                });
-            });
-        }
-        event->ignore();
-        return true;
-    }
-private:
-    bool closing = false;
-    bool ready = false;
-};
-}
 
 int main(int argc, char *argv[])
 {
@@ -130,8 +98,6 @@ int main(int argc, char *argv[])
         QMessageBox::critical(nullptr, "启动失败", message);
         return -1;
     }
-
-    new ShutdownGuard(&application);
 
     DeviceOperationLease::setIdleCheck([] {
         return !ProcessManager::hasActiveDeviceProcesses();

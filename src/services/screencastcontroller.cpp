@@ -85,6 +85,7 @@ void ScreenCastController::setState(State state, const QString &status)
 
 void ScreenCastController::toggle()
 {
+    if (DeviceOperationLease::applicationShuttingDown()) return;
     if (m_autoCastEnabled || m_state != Idle) { stop(); return; }
     m_autoCastEnabled = true;
     m_audioDisabled = false;
@@ -97,6 +98,7 @@ void ScreenCastController::toggle()
 
 void ScreenCastController::tryStart()
 {
+    if (DeviceOperationLease::applicationShuttingDown()) return;
     auto *manager = DeviceManager::instance();
     if (!m_autoCastEnabled || m_state != WaitingForDevice || m_retryTimer.isActive()) return;
     if (m_suspendedForOperation) {
@@ -122,6 +124,10 @@ void ScreenCastController::tryStart()
 
 bool ScreenCastController::startWireless(const QString &serial, QString *error)
 {
+    if (DeviceOperationLease::applicationShuttingDown()) {
+        if (error) *error = QStringLiteral("程序正在退出，未启动投屏");
+        return false;
+    }
     if (m_state != Idle) {
         if (error) *error = QStringLiteral("请先停止当前投屏");
         return false;
@@ -150,7 +156,7 @@ bool ScreenCastController::startWireless(const QString &serial, QString *error)
 
 bool ScreenCastController::startScrcpyProcess()
 {
-    if (m_process) return false;
+    if (DeviceOperationLease::applicationShuttingDown() || m_process) return false;
     QProcess *process = ProcessManager::createProcess(this);
     m_process = process;
     process->setProperty("orangeNonBlockingTool", true);
@@ -267,6 +273,7 @@ void ScreenCastController::finish(QProcess *process, const QString &status, bool
 
 void ScreenCastController::sendNavigationKey(int keyCode)
 {
+    if (DeviceOperationLease::applicationShuttingDown()) return;
     if (m_state != Streaming || m_serial.isEmpty()) return;
     auto *manager = DeviceManager::instance();
     if (!m_wireless && manager->currentMode() != DeviceManager::ADB) return;

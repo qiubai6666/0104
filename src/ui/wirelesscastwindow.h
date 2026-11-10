@@ -37,6 +37,8 @@ public:
     void prepareForShow();
     // 主菜单投屏卡停止无线会话时调用，避免页面把主动停止误判为断线重连。
     void notifyExternalCastStop();
+    // Freeze reconnects before the shared process drain and directory cleanup.
+    void prepareForApplicationShutdown();
 
 protected:
     void showEvent(QShowEvent *event) override;
@@ -45,6 +47,7 @@ protected:
 
 private:
     friend class ScreenCastTests;
+    bool m_applicationShuttingDown = false;
 
     enum class View { Direct, Connecting, Streaming, Error };
     enum class AdbAction { None, Pair, Connect, Disconnect };

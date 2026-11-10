@@ -1,6 +1,7 @@
 #include "wirelesscastwindow.h"
 #include "screencastcontroller.h"
 #include "devicemanager.h"
+#include "deviceoperationlease.h"
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "resourceextractor.h"
@@ -1944,6 +1945,7 @@ void WirelessCastWindow::completePairing(const QString &pairAddress)
 
 void WirelessCastWindow::startDiscovery()
 {
+    if (m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown()) return;
     if (!isVisible() || m_discovery->isActive()) return;
     if (m_adbProcess || m_adbBusy || m_userEditedAddress) return;
     if (m_castController && m_castController->state() != ScreenCastController::Idle) return;
@@ -1961,6 +1963,7 @@ void WirelessCastWindow::startDisconnect()
 
 void WirelessCastWindow::startAdb(AdbAction action, const QStringList &arguments, int timeoutMs)
 {
+    if (m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown()) return;
     if (m_adbProcess) return;
     m_adbAction = action;
     m_adbOutput.clear();
@@ -2058,6 +2061,7 @@ void WirelessCastWindow::handleAdbFailure(AdbAction action, const QString &messa
 
 void WirelessCastWindow::handleConnectSuccess()
 {
+    if (m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown()) return;
     m_awaitingStream = true;
     m_lastCastError.clear();
     m_userEditedAddress = false;
@@ -2242,6 +2246,7 @@ void WirelessCastWindow::handleCastStartFailed(const QString &message)
 
 void WirelessCastWindow::scheduleReconnect()
 {
+    if (m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown()) return;
     if (!m_wantsSession || m_userStopping || m_reconnecting) return;
     m_reconnecting = true;
     m_sessionStarted = false;
@@ -2253,6 +2258,7 @@ void WirelessCastWindow::scheduleReconnect()
 
 void WirelessCastWindow::beginReconnect()
 {
+    if (m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown()) return;
     if (!m_wantsSession || m_userStopping) {
         m_reconnecting = false;
         return;
@@ -2525,6 +2531,22 @@ void WirelessCastWindow::notifyExternalCastStop()
     m_reconnecting = false;
     m_reconnectTimer.stop();
     if (m_view == View::Connecting || m_view == View::Streaming) resetToDirect();
+}
+
+void WirelessCastWindow::prepareForApplicationShutdown()
+{
+    m_applicationShuttingDown = true;
+    m_wantsSession = false;
+    m_userStopping = true;
+    m_sessionStarted = false;
+    m_awaitingStream = false;
+    m_reconnecting = false;
+    m_reconnectTimer.stop();
+    m_discovery->stop();
+    m_toastTimer.stop();
+    // Retain a running QProcess for ProcessManager's subsequent drain. Do not
+    // issue adb disconnect or start another command while exiting.
+    cancelAdb();
 }
 
 void WirelessCastWindow::showEvent(QShowEvent *event)

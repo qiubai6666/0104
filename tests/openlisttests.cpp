@@ -107,6 +107,21 @@ protected:
         return handler(r,o);
     }
 };
+void serveRangedFile(Network &network, const QByteArray &payload, const QByteArray &hash) {
+    network.handler = [payload, hash](const QNetworkRequest &request, const QJsonObject &) {
+        if (request.url().path() == "/api/fs/get")
+            return new Reply(request, api({{"raw_url", "https://files.example.com/large"},
+                {"size", double(payload.size())}, {"hash_info", QJsonObject{{"sha256", QString::fromLatin1(hash)}}}}), 200);
+        const auto match = QRegularExpression("^bytes=(\\d+)-(\\d+)$")
+            .match(QString::fromLatin1(request.rawHeader("Range")));
+        if (!match.hasMatch()) return new Reply(request, {}, 400);
+        const qint64 first = match.captured(1).toLongLong(), last = match.captured(2).toLongLong();
+        auto *reply = new Reply(request, payload.mid(first, last - first + 1), 206);
+        reply->setHeader("Content-Range", QByteArray("bytes ") + QByteArray::number(first) + '-'
+            + QByteArray::number(last) + '/' + QByteArray::number(payload.size()));
+        return reply;
+    };
+}
 class Runner final : public OugaCommandRunner {
 public:
     struct Call { QString program; QStringList args; int timeout; };
@@ -1079,6 +1094,157 @@ private slots:
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), payload);
     }
+    void parallelVerification_data() {
+        QTest::addColumn<int>("mode");
+        QTest::newRow("valid-hash") << 0;
+        QTest::newRow("invalid-hash") << 1;
+        QTest::newRow("destination-created-during-verification") << 2;
+    }
+    void parallelVerification() {
+        QFETCH(int, mode);
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        const QByteArray payload(48 * 1024 * 1024 + 31, 'V');
+        const auto expected = mode == 1 ? QByteArray(64, '0')
+            : QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex();
+        serveRangedFile(network, payload, expected);
+        OpenListService service(nullptr, &network, dir.path());
+        const auto entry = resourceEntry("verified.apk");
+        const QString target = dir.filePath(QStringLiteral("软件/verified.apk"));
+        QSignalSpy ready(&service, &OpenListService::ready), failed(&service, &OpenListService::failed);
+        QTimer heartbeat; heartbeat.setInterval(0);
+        int beats = 0, progressCount = 0;
+        connect(&heartbeat, &QTimer::timeout, this, [&] { if (service.verifying()) ++beats; });
+        connect(&service, &OpenListService::verificationProgress, this, [&](qint64 checked, qint64 total) {
+            QVERIFY(service.verifying()); QVERIFY(service.downloading());
+            QVERIFY(checked > 0); QCOMPARE(total, qint64(payload.size()));
+            if (++progressCount != 1) return;
+            QVERIFY(!service.download(entry));
+            QVERIFY(!service.downloadDirect(entry, QUrl("https://files.example.com/duplicate")));
+            QVERIFY(!QFileInfo::exists(target));
+            if (mode == 2) QVERIFY(writeFile(target, "keep-existing-file"));
+            heartbeat.start();
+        });
+        QVERIFY(service.download(entry));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size() + failed.size(), 1, 10000);
+        heartbeat.stop();
+        QVERIFY(progressCount > 0); QVERIFY(beats > 0);
+        QVERIFY(!service.verifying()); QVERIFY(!service.downloading());
+        QVERIFY(!OpenListService::hasPendingTasks());
+        QCOMPARE(QDir(QFileInfo(target).absolutePath()).entryList({"*.part"}, QDir::Files).size(), 0);
+        if (mode == 0) {
+            QCOMPARE(ready.size(), 1);
+            QFile file(target); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), payload);
+        } else {
+            QCOMPARE(failed.size(), 1);
+            if (mode == 1) {
+                QVERIFY(failed.first().first().toString().contains("SHA-256"));
+                QVERIFY(!QFileInfo::exists(target));
+            } else {
+                QFile file(target); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), QByteArray("keep-existing-file"));
+            }
+        }
+    }
+    void cancelVerificationAndRestart() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        const QByteArray payload(48 * 1024 * 1024 + 17, 'C');
+        serveRangedFile(network, payload, QCryptographicHash::hash(payload, QCryptographicHash::Sha256).toHex());
+        OpenListService service(nullptr, &network, dir.path());
+        const auto entry = resourceEntry("restart.apk");
+        QSignalSpy ready(&service, &OpenListService::ready), failed(&service, &OpenListService::failed);
+        bool cancelled = false;
+        connect(&service, &OpenListService::verificationProgress, this, [&](qint64 checked, qint64 total) {
+            if (cancelled) return;
+            QVERIFY(checked > 0 && checked < total);
+            cancelled = true;
+            service.cancel(); service.cancel();
+            QVERIFY(!service.downloading()); QVERIFY(!service.verifying());
+            QCOMPARE(failed.size(), 1); QVERIFY(ready.isEmpty());
+            QVERIFY(service.download(entry));
+        });
+        QVERIFY(service.download(entry));
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 10000);
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QVERIFY(cancelled); QCOMPARE(failed.size(), 1);
+        const QDir output(dir.filePath(QStringLiteral("软件")));
+        QCOMPARE(output.entryList(QDir::Files), QStringList{"restart.apk"});
+        QFile file(ready.first()[1].toString()); QVERIFY(file.open(QIODevice::ReadOnly)); QCOMPARE(file.readAll(), payload);
+    }
+    void destroyServiceDuringVerification() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        const QByteArray payload(48 * 1024 * 1024, 'D');
+        serveRangedFile(network, payload, {});
+        auto service = std::make_unique<OpenListService>(nullptr, &network, dir.path());
+        QSignalSpy ready(service.get(), &OpenListService::ready);
+        bool destroyed = false;
+        connect(service.get(), &OpenListService::verificationProgress, this, [&](qint64 checked, qint64 total) {
+            QVERIFY(checked > 0 && checked < total);
+            service.reset();
+            destroyed = true;
+            QVERIFY(OpenListService::hasPendingTasks());
+        });
+        QVERIFY(service->download(resourceEntry("destroyed.apk")));
+        QTRY_VERIFY_WITH_TIMEOUT(destroyed, 10000);
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QVERIFY(ready.isEmpty());
+        QVERIFY(QDir(dir.filePath(QStringLiteral("软件"))).entryList(QDir::Files).isEmpty());
+    }
+    void shutdownDrainsVerification() {
+        // Shutdown permanently closes the global coordinator. Exercise it in a
+        // child so running this test cannot change later cases' request policy.
+        if (!qEnvironmentVariableIsSet("OPENLIST_SHUTDOWN_FIXTURE")) {
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("OPENLIST_SHUTDOWN_FIXTURE", "1");
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {"shutdownDrainsVerification", "-platform", QGuiApplication::platformName()});
+            QVERIFY(child.waitForFinished(15000));
+            const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(child.exitCode() == 0, output.constData());
+            return;
+        }
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network, listingNetwork;
+        const QByteArray payload(48 * 1024 * 1024, 'S');
+        serveRangedFile(network, payload, {});
+        QPointer<Reply> listingReply;
+        listingNetwork.handler = [&](const QNetworkRequest &request, const QJsonObject &) {
+            listingReply = new Reply(request, {}, 200, {}, true);
+            return listingReply.data();
+        };
+        OpenListService service(nullptr, &network, dir.path()), listing(nullptr, &listingNetwork, dir.path());
+        QSignalSpy ready(&service, &OpenListService::ready), failed(&service, &OpenListService::failed);
+        QSignalSpy listed(&listing, &OpenListService::listingReady);
+        int completed = 0; bool started = false, staleCallback = false;
+        const auto entry = resourceEntry("shutdown.apk");
+        connect(&service, &OpenListService::verificationProgress, this, [&](qint64 checked, qint64 total) {
+            if (started) return;
+            QVERIFY(checked > 0 && checked < total);
+            started = true;
+            listing.refresh(); QVERIFY(listingReply); QVERIFY(!listingReply->done);
+            const auto drained = [&] {
+                QVERIFY(!OpenListService::hasPendingTasks());
+                QVERIFY(QDir(dir.filePath(QStringLiteral("软件"))).entryList(QDir::Files).isEmpty());
+                ++completed;
+            };
+            OpenListService::shutdown(this, drained);
+            OpenListService::shutdown(this, drained);
+            auto *deadContext = new QObject;
+            OpenListService::shutdown(deadContext, [&] { staleCallback = true; });
+            delete deadContext;
+            QCOMPARE(completed, 0);
+            QVERIFY(listingReply->done); QVERIFY(!listing.listingInProgress());
+            QVERIFY(!service.download(entry));
+            QVERIFY(!service.downloadDirect(entry, QUrl("https://files.example.com/rejected")));
+            listing.refresh(); listing.preload();
+            QCOMPARE(listingNetwork.requests.size(), 1);
+        });
+        QVERIFY(service.download(entry));
+        QTRY_COMPARE_WITH_TIMEOUT(completed, 2, 10000);
+        QVERIFY(started); QVERIFY(!staleCallback);
+        QCOMPARE(failed.size(), 1); QVERIFY(ready.isEmpty()); QVERIFY(listed.isEmpty());
+        QVERIFY(!service.downloading()); QVERIFY(!service.verifying());
+    }
     void utf8ProcessOutput() {
         OpenListProcessRunner runner;
         QSignalSpy done(&runner,&OugaCommandRunner::completed), output(&runner,&OugaCommandRunner::output);
@@ -1858,6 +2024,75 @@ private slots:
         QVERIFY(QFileInfo::exists(root + "/good.txt")); QVERIFY(QFileInfo(root + "/empty").isDir());
         QCOMPARE(QDir(root).entryList(QDir::Files), QStringList({"good.txt"}));
         QVERIFY(runner.calls.isEmpty());
+    }
+    void desktopBatchStopsWhenApplicationExits() {
+        if (!qEnvironmentVariableIsSet("OPENLIST_DESKTOP_SHUTDOWN_FIXTURE")) {
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("OPENLIST_DESKTOP_SHUTDOWN_FIXTURE", "1");
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {"desktopBatchStopsWhenApplicationExits", "-platform", QGuiApplication::platformName()});
+            QVERIFY(child.waitForFinished(15000));
+            const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(child.exitCode() == 0, output.constData());
+            return;
+        }
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QPointer<Reply> pendingDownload;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &) {
+            if (request.url().path() == "/api/fs/list")
+                return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            pendingDownload = new Reply(request, {}, 200, {}, true);
+            return pendingDownload.data();
+        };
+        OpenListService activeService(nullptr, &network, dir.filePath("downloads"));
+        OpenListService lateService(nullptr, &network, dir.filePath("late-downloads"));
+        Runner activeRunner, lateRunner;
+        OpenListInstaller activeInstaller(nullptr, &activeRunner, "fake-adb", "fake-7z");
+        OpenListInstaller lateInstaller(nullptr, &lateRunner, "fake-adb", "fake-7z");
+        OpenListWindow activeWindow(nullptr, &activeService, &activeInstaller, dir.filePath("desktop"));
+        OpenListWindow lateWindow(nullptr, &lateService, &lateInstaller, dir.filePath("late-desktop"));
+        QSignalSpy activeListed(&activeService, &OpenListService::listingReady);
+        QSignalSpy lateListed(&lateService, &OpenListService::listingReady);
+        QTRY_COMPARE(activeListed.size(), 1); QTRY_COMPARE(lateListed.size(), 1);
+        // The selected folder expands to a real download followed by an empty
+        // directory. Cancelling that download queues the next batch operation.
+        emit activeService.listingReady({resourceEntry("folder", true), resourceEntry("folder/pending.txt"),
+                                         resourceEntry("folder/empty", true)}, {});
+        emit lateService.listingReady({resourceEntry("late-folder", true)}, {});
+        activeWindow.findChild<QTableWidget *>("openListFiles")->selectAll();
+        lateWindow.findChild<QTableWidget *>("openListFiles")->selectAll();
+        activeWindow.findChild<QPushButton *>("openListTransferDesktop")->click();
+        QTRY_VERIFY(pendingDownload && activeService.downloading());
+        QVERIFY(activeWindow.isBusy()); QVERIFY(!pendingDownload->done);
+        const QString toolsFolder = dir.filePath("desktop/Tools Folder");
+        QVERIFY(QFileInfo(toolsFolder + "/folder").isDir());
+        QVERIFY(!QFileInfo::exists(toolsFolder + "/folder/empty"));
+        QSignalSpy failed(&activeService, &OpenListService::failed);
+        const auto requests = network.requests.size();
+
+        DeviceOperationLease::beginApplicationShutdown();
+        OpenListInstaller::prepareForApplicationShutdown();
+        bool drained = false;
+        OpenListService::shutdown(this, [&] { drained = true; });
+        QCOMPARE(failed.size(), 1); QVERIFY(pendingDownload->done);
+        QVERIFY(!activeService.downloading());
+        // Model cleanup removing the already-created directory before the
+        // queued advanceBatch runs. It must never recreate the deleted tree.
+        QVERIFY(QDir(toolsFolder).removeRecursively());
+        auto *lateButton = lateWindow.findChild<QPushButton *>("openListTransferDesktop");
+        QVERIFY(lateButton && lateButton->isEnabled());
+        lateButton->click();
+        QVERIFY(!lateWindow.isBusy());
+        QTRY_VERIFY(drained);
+        QTest::qWait(30); // Deliver queued batch continuations after the drain callback.
+        QVERIFY(!QFileInfo::exists(toolsFolder));
+        QVERIFY(!QFileInfo::exists(dir.filePath("late-desktop/Tools Folder")));
+        QCOMPARE(network.requests.size(), requests);
+        QVERIFY(activeRunner.calls.isEmpty()); QVERIFY(lateRunner.calls.isEmpty());
+        OpenListInstaller::finishApplicationShutdown();
     }
     void folderDoubleClickPreservesSelection() {
         QTemporaryDir dir; Network network;

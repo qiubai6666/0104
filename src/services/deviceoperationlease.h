@@ -23,6 +23,9 @@ public:
   static QObject *owner();
   static OperationKind activeKind();
   static bool blocksApplicationExit();
+  // One-way gate, entered only after protected operations have allowed exit.
+  static void beginApplicationShutdown();
+  static bool applicationShuttingDown();
   static void setIdleCheck(std::function<bool()> check);
   using ReadyCallback = std::function<void(bool)>;
   static void setReadyCheck(std::function<void(QObject *, ReadyCallback)> check);
@@ -40,6 +43,7 @@ private:
   QPointer<QObject> m_owner;
   OperationKind m_kind = OperationKind::Generic;
   QMetaObject::Connection m_ownerDestroyed;
+  bool m_applicationShuttingDown = false;
   std::function<bool()> m_idle;
   std::function<void(QObject *, ReadyCallback)> m_ready;
   std::function<QString(OperationKind)> m_commandCheck;

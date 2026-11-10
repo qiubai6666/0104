@@ -25,8 +25,9 @@ constexpr int kPlacementGap = 8; // 与投屏窗口的间隙（物理像素）
 // 高分屏上放大，1080p 等场景保持改动前的观感。
 constexpr int kAutoFitPercent = 78;
 
-// 跟随窗口拖动/缩放需要接近鼠标事件的刷新率；等待窗口出现时用较慢的轮询。
+// 可见窗口保持拖动/缩放刷新率；不可见时只低频检查恢复，不做定位和 Z 序更新。
 constexpr int kFollowIntervalMs = 16;
+constexpr int kInactiveIntervalMs = 200;
 constexpr int kAttachIntervalMs = 100;
 // Win32 把最小化窗口放在 -32000 附近；这类窗口不能当作投屏画面。
 constexpr int kMinimizedCoordinate = -10000;
@@ -256,12 +257,10 @@ bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool too
 void ScreenCastNavBar::attachToSession(qint64 pid)
 {
 #ifdef Q_OS_WIN
+    detach();
+    if (pid <= 0) return;
     m_targetPid = pid;
-    m_castHwnd = nullptr;
-    m_castTopMost = false;
-    m_autoFitHwnd = nullptr;
-    m_pollTimer.stop();
-    if (isVisible()) hide();
+    m_pollTimer.setInterval(kFollowIntervalMs);
     m_attachTimer.start();
     tryAttach(); // 窗口可能已经创建，立即尝试一次
 #else
@@ -336,7 +335,6 @@ void ScreenCastNavBar::tryAttach()
     if (void *found = findCastWindow()) {
         m_attachTimer.stop();
         m_castHwnd = found;
-        m_castTopMost = false;
         if (m_autoFitHwnd != found) {
             m_autoFitHwnd = found;
             applyAutoFit(found);
@@ -346,6 +344,13 @@ void ScreenCastNavBar::tryAttach()
     } else if (isVisible()) {
         hide();
     }
+}
+
+void ScreenCastNavBar::suspendPlacement()
+{
+    if (isVisible()) hide();
+    if (m_pollTimer.interval() != kInactiveIntervalMs)
+        m_pollTimer.setInterval(kInactiveIntervalMs);
 }
 
 void ScreenCastNavBar::updatePlacement()
@@ -382,18 +387,21 @@ void ScreenCastNavBar::updatePlacement()
         return;
     }
     if (!IsWindowVisible(cast) || IsIconic(cast) || isCloaked(cast)) {
-        if (isVisible()) hide();
+        suspendPlacement();
         return;
     }
     const QRect castRect = extendedFrameRect(cast);
     if (castRect.isEmpty()) {
-        if (isVisible()) hide();
+        suspendPlacement();
         return;
     }
     MONITORINFO info{};
     info.cbSize = sizeof(info);
-    if (HMONITOR monitor = MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST))
-        GetMonitorInfoW(monitor, &info);
+    const HMONITOR monitor = MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST);
+    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+        suspendPlacement();
+        return;
+    }
     const QRect workArea(info.rcWork.left, info.rcWork.top,
                          info.rcWork.right - info.rcWork.left,
                          info.rcWork.bottom - info.rcWork.top);
@@ -402,6 +410,10 @@ void ScreenCastNavBar::updatePlacement()
     const QSize physical(qRound(preferredSize().width() * scale),
                          qRound(preferredSize().height() * scale));
     const QRect placement = computePlacement(castRect, workArea, physical);
+    // 恢复时使用本轮重新读取的工作区和 DPI 定位，再恢复连续跟随。
+    // 不缓存显示器信息，跨屏移动、缩放和显示设置变更仍逐帧生效。
+    if (m_pollTimer.interval() != kFollowIntervalMs)
+        m_pollTimer.setInterval(kFollowIntervalMs);
 
     // 位置全部走原生 SetWindowPos（物理像素），绕开 Qt 逻辑像素换算。
     const HWND nav = reinterpret_cast<HWND>(winId());

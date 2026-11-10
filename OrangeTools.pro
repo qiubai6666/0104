@@ -91,3 +91,5 @@ HEADERS += $$PWD/src/services/device-flash-controller.h $$PWD/src/services/devic
 
 SOURCES += $$PWD/src/services/config-io-service.cpp
 HEADERS += $$PWD/src/services/config-io-service.h
+SOURCES += $$PWD/src/services/application-shutdown.cpp
+HEADERS += $$PWD/src/services/application-shutdown.h

@@ -9,6 +9,16 @@
 #include <QDir>
 #include <QRegularExpression>
 #include <QUuid>
+#include <algorithm>
+
+namespace {
+QList<QPointer<OpenListInstaller>> &installers() {
+    static QList<QPointer<OpenListInstaller>> instances;
+    instances.erase(std::remove_if(instances.begin(), instances.end(),
+                                  [](const auto &instance) { return instance.isNull(); }), instances.end());
+    return instances;
+}
+}
 
 OpenListProcessRunner::OpenListProcessRunner(QObject *parent)
     : OugaCommandRunner(parent), m_process(ProcessManager::createProcess(this)) {
@@ -60,6 +70,29 @@ OpenListInstaller::OpenListInstaller(QObject *parent,OugaCommandRunner *runner,c
     connect(m_runner,&OugaCommandRunner::stalled,this,[this] {
         emit log(m_transferOnly ? QStringLiteral("传输暂时没有新输出，请检查手机连接；不会强制停止传输。") : QStringLiteral("安装器暂时没有新输出，请检查手机授权；不会强制停止安装。"));
     });
+    m_applicationShuttingDown = DeviceOperationLease::applicationShuttingDown();
+    installers().append(this);
+}
+bool OpenListInstaller::shuttingDown() const {
+    return m_applicationShuttingDown || DeviceOperationLease::applicationShuttingDown();
+}
+void OpenListInstaller::prepareForApplicationShutdown() {
+    const auto instances = installers();
+    for (const auto &installer : instances) {
+        if (!installer) continue;
+        installer->m_applicationShuttingDown = true;
+        installer->m_deviceWait.stop();
+        installer->m_stage = Idle;
+        // Do not use finish/end: they can emit completion or start recovery
+        // commands. Keep the lease until the actual process has stopped.
+        QObject::disconnect(installer->m_runner, nullptr, installer, nullptr);
+    }
+}
+void OpenListInstaller::finishApplicationShutdown() {
+    const auto instances = installers();
+    for (const auto &installer : instances)
+        if (installer && installer->m_applicationShuttingDown)
+            DeviceOperationLease::release(installer);
 }
 void OpenListInstaller::streamLog(const QString &text,bool flush) {
     // Buffer complete lines: process chunks can split UTF-8 text, paths and internal markers.
@@ -135,7 +168,7 @@ bool OpenListInstaller::validModuleProperties(const QString &output) {
     return QRegularExpression("^[A-Za-z][A-Za-z0-9._-]*$").match(properties.value("id")).hasMatch() && !properties.value("name").isEmpty();
 }
 bool OpenListInstaller::inspectDevices() {
-    if (busy()) return false;
+    if (shuttingDown() || busy()) return false;
     if (DeviceOperationLease::owner() && DeviceOperationLease::owner() != this) {
         emit completed(false,QStringLiteral("其他设备操作尚未结束，请等待后重试。")); return false;
     }
@@ -143,7 +176,7 @@ bool OpenListInstaller::inspectDevices() {
     startDeviceDiscovery(); return true;
 }
 void OpenListInstaller::startDeviceDiscovery() {
-    if (m_stage != WaitingDevice) { m_deviceWait.stop(); return; }
+    if (shuttingDown() || m_stage != WaitingDevice) { m_deviceWait.stop(); return; }
     if (DeviceOperationLease::acquire(this)) {
         m_deviceWait.stop(); command(Discover,m_adb,{"devices"},5000); return;
     }
@@ -156,7 +189,7 @@ void OpenListInstaller::startDeviceDiscovery() {
     }
 }
 bool OpenListInstaller::install(const QString &file,const QString &serial) {
-    if (busy()) return false;
+    if (shuttingDown() || busy()) return false;
     if (serial.isEmpty() || serial.contains(QRegularExpression("\\s")) || !DeviceOperationLease::acquire(this)) {
         emit completed(false,QStringLiteral("目标设备无效或设备操作被占用，文件已保留：%1").arg(file)); return false;
     }
@@ -191,7 +224,7 @@ bool OpenListInstaller::transferDirectory(const QString &relativePath,const QStr
     return beginTransfer({}, serial, relativePath, true);
 }
 bool OpenListInstaller::beginTransfer(const QString &file,const QString &serial,const QString &relativePath,bool directory) {
-    if (busy()) return false;
+    if (shuttingDown() || busy()) return false;
     if (serial.isEmpty() || serial.contains(QRegularExpression("\\s")) || !DeviceOperationLease::acquire(this)) {
         emit completed(false,QStringLiteral("目标设备无效或设备操作被占用，文件已保留：%1").arg(file)); return false;
     }
@@ -209,10 +242,11 @@ bool OpenListInstaller::beginTransfer(const QString &file,const QString &serial,
     command(TransferVerify,m_adb,{"devices"},5000); return true;
 }
 void OpenListInstaller::command(Stage stage,const QString &program,const QStringList &args,int timeout) {
+    if (shuttingDown()) return;
     m_logPending.clear(); m_receivedOutput = false;
     m_stage = stage;
     DeviceOperationLease::whenReady(this, [this, stage, program, args, timeout](bool ready) {
-        if (m_stage != stage) return;
+        if (shuttingDown() || m_stage != stage) return;
         if (!ready) { finish(false, QStringLiteral("后台设备查询未能安全结束")); return; }
         m_runner->run(program, args, timeout);
     });
@@ -221,6 +255,7 @@ void OpenListInstaller::adb(Stage stage,const QStringList &args,int timeout) {
     command(stage,m_adb,QStringList{"-s",m_serial} + args,timeout);
 }
 void OpenListInstaller::onCompleted(int code,bool normal,const QString &out) {
+    if (shuttingDown()) return;
     streamLog(m_receivedOutput ? QString() : out,true);
     if (m_stage == Idle || m_stage == RootChoice) return;
     if (m_stage == Discover) {
@@ -416,7 +451,7 @@ bool OpenListInstaller::handleTransfer(int code,bool normal,const QString &out) 
     return false;
 }
 void OpenListInstaller::chooseRoot(const QString &manager) {
-    if (m_stage != RootChoice) return;
+    if (shuttingDown() || m_stage != RootChoice) return;
     if (!m_managers.contains(manager)) { end(false,QStringLiteral("未选择 Root 管理器，文件已保留。")); return; }
     m_selectedManager = manager; m_remoteTouched = true;
     adb(Push,{"push",m_file,m_remote});

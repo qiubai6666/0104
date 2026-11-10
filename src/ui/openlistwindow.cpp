@@ -1,6 +1,7 @@
 #include "openlistwindow.h"
 #include "openlistinstaller.h"
 #include "devicemanager.h"
+#include "deviceoperationlease.h"
 #include "uihelper.h"
 #include <QCloseEvent>
 #include <QResizeEvent>
@@ -1117,6 +1118,7 @@ bool OpenListWindow::prepareQueue(const QList<OpenList::Entry> &entries, BatchMo
     return !m_queue.isEmpty();
 }
 void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode mode) {
+    if (DeviceOperationLease::applicationShuttingDown()) return;
     if (m_busy || entries.isEmpty() || !prepareQueue(entries, mode)) return;
     if (mode == BatchMode::DesktopTransfer && !OpenList::safeDirectory(m_desktopDirectory, true)) {
         const QString message = QStringLiteral("电脑桌面目录不可用，未开始传输。");
@@ -1143,6 +1145,7 @@ void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode
     }
 }
 void OpenListWindow::advanceBatch() {
+    if (DeviceOperationLease::applicationShuttingDown()) return;
     if (!m_busy || m_downloading || m_installer->busy()) return;
     const bool desktop = m_batchMode == BatchMode::DesktopTransfer;
     const bool phone = m_batchMode == BatchMode::PhoneTransfer;

@@ -37,6 +37,10 @@ public:
     bool transferDirectory(const QString &relativePath, const QString &serial);
     void chooseRoot(const QString &manager);
     bool busy() const { return m_stage != Idle; }
+    // Freeze continuations before process shutdown; release leases only after
+    // ProcessManager has confirmed every owned process has stopped.
+    static void prepareForApplicationShutdown();
+    static void finishApplicationShutdown();
     static QStringList authorizedDevices(const QString &output);
     static bool success(int code, bool normal, const QString &output, bool apk);
     static bool validModuleListing(const QString &output);
@@ -52,6 +56,8 @@ private:
                  TransferVerify, TransferMkdir, TransferPush, TransferCleanup,
                  ApkRootProbe, ApkRootPush, ApkRootInstall, ScriptPush, ScriptRun };
     Stage m_stage = Idle;
+    bool m_applicationShuttingDown = false;
+    bool shuttingDown() const;
     QTimer m_deviceWait;
     int m_deviceWaitAttempts = 0;
     void startDeviceDiscovery();

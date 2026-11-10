@@ -25,6 +25,8 @@ public:
 
     // 同步兼容接口，仅供非界面调用。仅结束存活的受管进程，不凭历史 PID 查找。
     static void stopAllProcesses();
+    // Exit-exempt operations are stopped and reaped too. Protected operations
+    // are left untouched; the caller must check exit protection before cleanup.
     static void stopAllProcessesAsync(QObject *context, std::function<void()> completed);
     static void startProcessAsync(const QString &program, const QStringList &arguments,
                                   const QString &workingDirectory, QObject *context,

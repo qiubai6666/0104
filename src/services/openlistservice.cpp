@@ -14,6 +14,8 @@
 #include <QSaveFile>
 #include <QDateTime>
 #include <QTimeZone>
+#include <QThread>
+#include <QTimer>
 #include <cmath>
 #include <utility>
 #ifdef Q_OS_WIN
@@ -30,6 +32,66 @@ constexpr qint64 maxJson = 4 * 1024 * 1024;
 constexpr qint64 parallelThreshold = 2 * 1024 * 1024;
 constexpr qint64 parallelChunk = 1 * 1024 * 1024;
 constexpr int maxParallelRequests = 6;
+bool removePartialFile(const QString &path) {
+    if (path.isEmpty()) return true;
+    return OpenList::safeDirectory(QFileInfo(path).absolutePath(), false)
+        && (!QFileInfo::exists(path) || QFile::remove(path));
+}
+struct ValidationJob {
+    QPointer<OpenListService> owner;
+    QString path;
+    qint64 size = 0;
+    QByteArray expectedHash;
+    std::shared_ptr<std::atomic_bool> cancel = std::make_shared<std::atomic_bool>(false);
+    QString error;
+    std::function<void(const QString &)> completed;
+    QThread *thread = nullptr;
+};
+class DownloadCoordinator final : public QObject {
+public:
+    explicit DownloadCoordinator(QObject *parent) : QObject(parent) {}
+    ~DownloadCoordinator() override {
+        // Normal exit drains asynchronously. Application teardown still must not
+        // destroy running threads or leave their partial files behind.
+        for (const auto &job : jobs) *job->cancel = true;
+        for (const auto &job : jobs) {
+            job->thread->wait();
+            delete job->thread;
+            removePartialFile(job->path);
+        }
+    }
+    void notifyDrained() {
+        if (open || !jobs.isEmpty()) return;
+        const auto pending = std::exchange(waiters, {});
+        for (const auto &waiter : pending)
+            if (waiter.first && waiter.second) QTimer::singleShot(0, waiter.first, waiter.second);
+    }
+    void finish(const std::shared_ptr<ValidationJob> &job) {
+        // finished may precede thread-local cleanup. Join before removing the
+        // file, invoking ready, or allowing the application's exit barrier on.
+        job->thread->wait();
+        delete job->thread;
+        job->thread = nullptr;
+        jobs.removeOne(job);
+        if (!open || *job->cancel || !job->owner) {
+            if (!removePartialFile(job->path) && job->owner)
+                emit job->owner->log(QStringLiteral("未完成文件清理失败。"));
+        } else {
+            job->completed(job->error);
+        }
+        notifyDrained();
+    }
+    bool open = true;
+    QSet<OpenListService *> services;
+    QList<std::shared_ptr<ValidationJob>> jobs;
+    QList<QPair<QPointer<QObject>, std::function<void()>>> waiters;
+};
+DownloadCoordinator *downloadCoordinator(bool create = true) {
+    static QPointer<DownloadCoordinator> instance;
+    if (!instance && create) instance = new DownloadCoordinator(QCoreApplication::instance());
+    Q_ASSERT(!instance || QThread::currentThread() == instance->thread());
+    return instance;
+}
 bool apiObject(QNetworkReply *r, QJsonObject *result) {
     if (r->error() != QNetworkReply::NoError || r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200)
         return false;
@@ -195,12 +257,34 @@ OpenListService::OpenListService(QObject *parent, QNetworkAccessManager *network
     : QObject(parent), m_root(root.isEmpty() ? OpenList::defaultDownloadRoot() : root),
       m_network(network ? network : new QNetworkAccessManager(this)), m_cacheFile(cacheFile) {
     qRegisterMetaType<OpenList::Entry>(); qRegisterMetaType<QList<OpenList::Entry>>();
+    downloadCoordinator()->services.insert(this);
 }
 OpenListService::~OpenListService() {
     disconnect(this, nullptr, nullptr, nullptr);
-    cancel(); ++m_listGeneration;
+    if (auto *state = downloadCoordinator(false)) state->services.remove(this);
+    stopListing();
+    cancel();
+}
+void OpenListService::stopListing() {
+    ++m_listGeneration;
     const auto replies = m_lists; m_lists.clear();
-    for (auto r : replies) if (r) r->abort();
+    m_listing.pending.clear(); m_listing.active = 0; m_listing.finished = true;
+    for (auto r : replies) if (r) { r->abort(); r->deleteLater(); }
+}
+bool OpenListService::hasPendingTasks() { return !downloadCoordinator()->jobs.isEmpty(); }
+void OpenListService::shutdown(QObject *context, std::function<void()> completed) {
+    auto *state = downloadCoordinator();
+    state->open = false;
+    QList<QPointer<OpenListService>> services;
+    for (auto *service : std::as_const(state->services)) services.append(service);
+    for (const auto &service : services) {
+        if (!service) continue;
+        service->stopListing();
+        service->cancel();
+    }
+    for (const auto &job : std::as_const(state->jobs)) *job->cancel = true;
+    state->waiters.append(qMakePair(QPointer<QObject>(context), std::move(completed)));
+    state->notifyDrained();
 }
 bool OpenListService::https(const QUrl &url) {
     if (!url.isValid() || url.host().isEmpty() || !url.userInfo().isEmpty()) return false;
@@ -238,7 +322,7 @@ QString OpenListService::sha256(const QJsonObject &o) {
     return {};
 }
 void OpenListService::refresh() {
-    if (m_active) return;
+    if (!downloadCoordinator()->open || m_active) return;
     const quint64 generation = ++m_listGeneration;
     const auto replies = m_lists; m_lists.clear();
     for (auto r : replies) if (r) { r->abort(); r->deleteLater(); }
@@ -252,7 +336,7 @@ void OpenListService::refresh() {
     pump(generation);
 }
 void OpenListService::preload() {
-    if (m_active || m_listing.started) return;
+    if (!downloadCoordinator()->open || m_active || m_listing.started) return;
     loadCacheOnce();
     if (snapshotFresh()) {
         m_listing.started = true;
@@ -493,7 +577,7 @@ bool OpenListService::prepareFile() {
     return true;
 }
 bool OpenListService::download(const OpenList::Entry &entry, const QString &directory) {
-    if (m_active || entry.directory) return false;
+    if (!downloadCoordinator()->open || m_active || entry.directory) return false;
     m_targetDirectory = directory;
     m_active = true; const auto generation = ++m_downloadGeneration;
     m_parallel = false; m_parallelFallback = false; m_segments.clear(); m_parallelReceived = 0;
@@ -524,7 +608,7 @@ bool OpenListService::download(const OpenList::Entry &entry, const QString &dire
     return true;
 }
 bool OpenListService::downloadDirect(const OpenList::Entry &entry, const QUrl &url) {
-    if (m_active || entry.directory || entry.size < 0 || !https(url)) return false;
+    if (!downloadCoordinator()->open || m_active || entry.directory || entry.size < 0 || !https(url)) return false;
     m_targetDirectory.clear();
     m_active = true;
     const auto generation = ++m_downloadGeneration;
@@ -648,21 +732,68 @@ void OpenListService::startParallel(const QUrl &url, quint64 generation) {
             m_parallel = false;
             if (!m_file.flush()) { fail(QStringLiteral("文件写入失败，请检查磁盘空间。")); return; }
             m_file.close();
-            m_hash.reset();
-            QFile verify(m_part);
-            if (!verify.open(QIODevice::ReadOnly)) { fail(QStringLiteral("无法校验下载文件。")); return; }
-            while (!verify.atEnd()) m_hash.addData(verify.read(4 * 1024 * 1024));
-            verify.close();
-            if (!m_expectedHash.isEmpty() && m_hash.result().toHex() != m_expectedHash) {
-                fail(QStringLiteral("SHA-256 校验失败，禁止安装。")); return;
-            }
-            if (!OpenList::safeDirectory(QFileInfo(m_path).absolutePath(), false) || QFileInfo::exists(m_path) || !QFile::rename(m_part, m_path)) {
-                fail(QStringLiteral("下载文件保存失败，未覆盖既有文件。")); return;
-            }
-            m_part.clear(); m_targetDirectory.clear(); m_active = false;
-            emit ready(m_entry, m_path);
+            verifyDownload(generation);
         });
     }
+}
+void OpenListService::verifyDownload(quint64 generation) {
+    auto *state = downloadCoordinator();
+    auto job = std::make_shared<ValidationJob>();
+    job->owner = this; job->path = m_part; job->size = m_entry.size;
+    job->expectedHash = m_expectedHash;
+    m_validationCancel = job->cancel;
+    job->completed = [this, generation](const QString &error) {
+        if (!m_active || generation != m_downloadGeneration) return;
+        m_validationCancel.reset();
+        if (!error.isEmpty()) { fail(error); return; }
+        completeDownload();
+    };
+    state->jobs.append(job);
+    // The writable QFile is already flushed and closed. The validator owns a
+    // separate handle and never reads service state from its worker thread.
+    job->thread = QThread::create([state, job] {
+        if (*job->cancel) return;
+        QFile file(job->path);
+        if (!file.open(QIODevice::ReadOnly)) {
+            job->error = QStringLiteral("无法校验下载文件。"); return;
+        }
+        QCryptographicHash hash(QCryptographicHash::Sha256);
+        QElapsedTimer progressClock;
+        progressClock.start();
+        qint64 checked = 0;
+        while (!*job->cancel && !file.atEnd()) {
+            const auto bytes = file.read(1024 * 1024);
+            if (bytes.isEmpty()) {
+                job->error = QStringLiteral("读取下载文件失败，无法完成校验。"); return;
+            }
+            hash.addData(bytes);
+            checked += bytes.size();
+            if (checked == bytes.size() || progressClock.elapsed() >= 100) {
+                progressClock.restart();
+                QMetaObject::invokeMethod(state, [state, job, checked] {
+                    if (state->open && !*job->cancel && job->owner)
+                        emit job->owner->verificationProgress(checked, job->size);
+                }, Qt::QueuedConnection);
+            }
+        }
+        if (*job->cancel) return;
+        if (file.error() != QFileDevice::NoError || checked != job->size || file.size() != job->size) {
+            job->error = QStringLiteral("下载文件大小不匹配或读取失败。"); return;
+        }
+        if (!job->expectedHash.isEmpty() && hash.result().toHex() != job->expectedHash)
+            job->error = QStringLiteral("SHA-256 校验失败，禁止安装。");
+    });
+    connect(job->thread, &QThread::finished, state, [state, job] { state->finish(job); });
+    job->thread->start();
+    emit log(QStringLiteral("下载完成，正在校验 SHA-256。"));
+}
+void OpenListService::completeDownload() {
+    if (!OpenList::safeDirectory(QFileInfo(m_path).absolutePath(), false)
+        || QFileInfo::exists(m_path) || QFileInfo(m_path).isSymLink() || !QFile::rename(m_part, m_path)) {
+        fail(QStringLiteral("下载文件保存失败，未覆盖既有文件。")); return;
+    }
+    m_part.clear(); m_targetDirectory.clear(); m_active = false;
+    emit ready(m_entry, m_path);
 }
 void OpenListService::fallbackToSingleStream(const QUrl &url, quint64 generation) {
     if (!m_parallel || m_parallelFallback || !m_active || generation != m_downloadGeneration) return;
@@ -728,11 +859,7 @@ void OpenListService::getFile(const QUrl &url, int redirects, quint64 generation
         if (expected > 0 && size != expected) { fail(QStringLiteral("下载文件大小不匹配。")); return; }
         if (m_entry.size <= 0) m_entry.size = size;
         if (!m_expectedHash.isEmpty() && m_hash.result().toHex() != m_expectedHash) { fail(QStringLiteral("SHA-256 校验失败，禁止安装。")); return; }
-        if (!OpenList::safeDirectory(QFileInfo(m_path).absolutePath(),false) || QFileInfo::exists(m_path) || !QFile::rename(m_part,m_path)) {
-            fail(QStringLiteral("下载文件保存失败，未覆盖既有文件。")); return;
-        }
-        m_part.clear(); m_targetDirectory.clear(); m_active = false;
-        emit ready(m_entry,m_path);
+        completeDownload();
     });
 }
 bool OpenListService::consume(QNetworkReply *r) {
@@ -755,7 +882,12 @@ void OpenListService::fail(const QString &reason) {
     if (m_reply) { auto r = m_reply; m_reply = nullptr; r->abort(); r->deleteLater(); }
     m_file.close();
     QString message = reason;
-    if (!m_part.isEmpty() && OpenList::safeDirectory(QFileInfo(m_part).absolutePath(),false) && QFileInfo::exists(m_part) && !QFile::remove(m_part)) message += QStringLiteral(" 未完成文件清理失败。");
+    if (m_validationCancel) {
+        *m_validationCancel = true;
+        m_validationCancel.reset(); // The coordinator cleans up after the worker closes its handle.
+    } else if (!removePartialFile(m_part)) {
+        message += QStringLiteral(" 未完成文件清理失败。");
+    }
     m_part.clear(); m_targetDirectory.clear();
     emit failed(message);
 }

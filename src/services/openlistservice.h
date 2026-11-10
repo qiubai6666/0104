@@ -12,6 +12,9 @@
 #include <QVector>
 #include <QJsonObject>
 #include <QDateTime>
+#include <atomic>
+#include <functional>
+#include <memory>
 
 namespace OpenList {
 struct Entry {
@@ -60,6 +63,11 @@ public:
     bool downloadDirect(const OpenList::Entry &entry, const QUrl &url);
     void cancel();
     bool downloading() const { return m_active; }
+    bool verifying() const { return bool(m_validationCancel); }
+    static bool hasPendingTasks();
+    // Main-thread exit barrier: permanently stop requests and join every validator
+    // before invoking completed, including jobs whose service was destroyed.
+    static void shutdown(QObject *context, std::function<void()> completed);
     static bool https(const QUrl &url);
     static QString sha256(const QJsonObject &metadata);
 signals:
@@ -68,6 +76,7 @@ signals:
     void listingCached(const QList<OpenList::Entry> &entries, const QDateTime &savedAt);
     void listingUpdated(const QList<OpenList::Entry> &added);
     void progress(qint64 received, qint64 total, double bytesPerSecond);
+    void verificationProgress(qint64 checked, qint64 total);
     void ready(const OpenList::Entry &entry, const QString &file);
     void failed(const QString &message);
     void log(const QString &message);
@@ -101,6 +110,9 @@ private:
     void startParallel(const QUrl &url, quint64 generation);
     void fallbackToSingleStream(const QUrl &url, quint64 generation);
     void adoptDownloadSize(qint64 total);
+    void verifyDownload(quint64 generation);
+    void completeDownload();
+    void stopListing();
     bool consume(QNetworkReply *reply);
     bool consumeSegment(int index, QNetworkReply *reply);
     void fail(const QString &reason);
@@ -131,6 +143,7 @@ private:
     QFile m_file;
     QByteArray m_expectedHash;
     QCryptographicHash m_hash{QCryptographicHash::Sha256};
+    std::shared_ptr<std::atomic_bool> m_validationCancel;
     QElapsedTimer m_clock;
 };
 #endif

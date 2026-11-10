@@ -62,7 +62,7 @@ QProcess *ProcessManager::startProcess(const QString &program, const QStringList
                                       const QString &workingDirectory, bool newConsole,
                                       bool nonBlockingTool)
 {
-    if (DeviceOperationLease::owner()) return nullptr;
+    if (DeviceOperationLease::applicationShuttingDown() || DeviceOperationLease::owner()) return nullptr;
     QProcess *process = createProcess(QCoreApplication::instance(), newConsole, nonBlockingTool);
     process->setWorkingDirectory(workingDirectory);
 
@@ -118,6 +118,10 @@ void ProcessManager::startProcessAsync(const QString &program, const QStringList
                                       std::function<void(QProcess *, const QString &)> completed,
                                       bool newConsole, bool nonBlockingTool)
 {
+    if (DeviceOperationLease::applicationShuttingDown()) {
+        completed(nullptr, QStringLiteral("程序正在退出，未启动新的工具"));
+        return;
+    }
     if (DeviceOperationLease::owner()) {
         completed(nullptr, QStringLiteral("设备通道正在使用中"));
         return;
@@ -131,6 +135,10 @@ void ProcessManager::startProcessAsync(const QString &program, const QStringList
         if (*done) return;
         *done = true;
         timeout->stop();
+        if (DeviceOperationLease::applicationShuttingDown()) {
+            AsyncProcess::dispose(process);
+            return;
+        }
         if (!started) AsyncProcess::dispose(process);
         completed(started ? process : nullptr, error);
     };
@@ -153,7 +161,7 @@ void ProcessManager::startProcessAsync(const QString &program, const QStringList
 
 void ProcessManager::stopAllProcessesAsync(QObject *context, std::function<void()> completed)
 {
-    if (DeviceOperationLease::owner()) {
+    if (DeviceOperationLease::blocksApplicationExit()) {
         completed();
         return;
     }

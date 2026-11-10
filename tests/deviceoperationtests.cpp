@@ -7,6 +7,7 @@
 #include <QCryptographicHash>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QJsonObject>
 #include <QMessageBox>
 #include <QPointer>
 #include <QPixmap>
@@ -24,6 +25,7 @@
 #include "devicecheckwindow.h"
 #include "device-flash-controller.h"
 #include "screencastcontroller.h"
+#include "wirelesscastwindow.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
 #include "payloadwindow.h"
@@ -36,6 +38,7 @@
 #include <QLabel>
 #include "devicemanager.h"
 #include "processmanager.h"
+#include "application-shutdown.h"
 #include "resourceextractor.h"
 #include "shellcommand.h"
 #include "ougaflashwindow.h"
@@ -64,6 +67,9 @@
 #include <QSet>
 #include <QtEndian>
 #include <zlib.h>
+#ifdef Q_OS_WIN
+#include <windows.h>
+#endif
 
 class ScopedFlashTimeouts
 {
@@ -2266,7 +2272,11 @@ void DeviceOperationTests::openListMenuAndSingleWindow()
 void DeviceOperationTests::openListApplicationExit_data()
 {
     QTest::addColumn<QString>("state");
-    for (const QString &state : {QString("visible"), QString("minimized"), QString("hidden"), QString("busy"), QString("download"), QString("install"), QString("transfer")})
+    for (const QString &state : {QString("visible"), QString("minimized"), QString("hidden"),
+             QString("busy"), QString("download"), QString("install"), QString("transfer"),
+             QString("quit"), QString("quit-repeat"), QString("quit-busy"),
+             QString("locked-file"), QString("large-directory"),
+             QString("wireless-connect"), QString("wireless-reconnect")})
         QTest::newRow(qPrintable(state)) << state;
 }
 
@@ -2284,16 +2294,40 @@ void DeviceOperationTests::openListApplicationExit()
     environment.insert(QStringLiteral("ORANGE_TOOLS_DESKTOP_ROOT"), desktop);
     child.setProcessEnvironment(environment);
     child.start(QCoreApplication::applicationFilePath(), {"--exit-helper", state, fixturePath});
-    QVERIFY(child.waitForFinished(10000));
+    QVERIFY(child.waitForFinished(25000));
     const QByteArray output = child.readAllStandardOutput() + child.readAllStandardError();
     QVERIFY2(child.exitStatus() == QProcess::NormalExit, output.constData());
     QVERIFY2(child.exitCode() == 0,
              qPrintable(QStringLiteral("Exit helper returned %1: %2")
                             .arg(child.exitCode()).arg(QString::fromLocal8Bit(output))));
     QCOMPARE(readFile(fixturePath + "/exit-result.txt"), QByteArray("all windows closed"));
-    if (state == "busy") QCOMPARE(readFile(fixturePath + "/busy-result.txt"), QByteArray("exit blocked"));
+    if (state == "busy" || state == "quit-busy")
+        QCOMPARE(readFile(fixturePath + "/busy-result.txt"), QByteArray("exit blocked"));
     QVERIFY2(!QFileInfo::exists(desktop + "/Tools Folder"), "exit must remove desktop Tools Folder");
     QVERIFY2(QFileInfo::exists(desktop + "/keep.txt"), "exit must not delete unrelated desktop files");
+    const auto report = QJsonDocument::fromJson(readFile(fixturePath + "/shutdown-result.json")).object();
+    QVERIFY2(!report.isEmpty(), output.constData());
+    QCOMPARE(report.value("prepare_calls").toInt(), 1);
+    QVERIFY(report.value("late_lease_rejected").toBool());
+    QVERIFY(report.value("processes_stopped_before_cleanup").toBool());
+    QVERIFY(report.value("workers_stopped_before_cleanup").toBool());
+    QVERIFY(report.value("removed").toArray().size() >= 1);
+    if (state == "locked-file") {
+        QVERIFY(!report.value("failed").toArray().isEmpty());
+        QCOMPARE(readFile(fixturePath + "/exit-resources/locked.bin"), QByteArray("keep locked contents"));
+    } else {
+        QVERIFY2(report.value("failed").toArray().isEmpty(),
+                 QJsonDocument(report).toJson(QJsonDocument::Compact).constData());
+        QVERIFY(!QFileInfo::exists(fixturePath + "/exit-resources"));
+    }
+    if (state == "large-directory")
+        QVERIFY2(report.value("cleanup_heartbeats").toInt() >= 2,
+                 "The UI event loop must keep responding during recursive cleanup");
+    if (state == "install" || state == "transfer" || state.startsWith("wireless-")) {
+        QVERIFY(report.value("active_process_seen").toBool());
+        QVERIFY(report.value("active_process_stopped").toBool());
+        QCOMPARE(report.value("commands_after_exit_request").toInt(), 0);
+    }
 }
 
 int DeviceOperationTests::exitHelper(QApplication &application, const QStringList &arguments)
@@ -2301,8 +2335,13 @@ int DeviceOperationTests::exitHelper(QApplication &application, const QStringLis
     const QString state = arguments.value(2), evidence = arguments.value(3);
     // cleanupAndExit may remove only this child's disposable resource directory.
     fixturePath = evidence + "/exit-resources";
-    QDir().mkpath(fixturePath);
+    if (!QDir().mkpath(fixturePath) || !putFile(fixturePath + "/download_config.txt", "")) return 80;
     adbOverride = evidence + "/adb.exe"; fastbootOverride = evidence + "/fastboot.exe";
+    qputenv("ORANGE_EXIT_HELPER_EVIDENCE", evidence.toUtf8());
+    QCoreApplication::setOrganizationName("OrangeToolsTests");
+    QCoreApplication::setApplicationName("ExitHelper");
+    QSettings::setDefaultFormat(QSettings::IniFormat);
+    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, evidence + "/settings");
     application.setQuitOnLastWindowClosed(false);
     // Refuse network traffic locally; never contact the cloud in exit regressions.
     QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 1));
@@ -2313,8 +2352,76 @@ int DeviceOperationTests::exitHelper(QApplication &application, const QStringLis
     auto *openlist = repair->openListWindow;
     if (state == "minimized") openlist->showMinimized();
     if (state == "hidden") openlist->hide();
+    // The actual installer runs this test executable's fake ADB. Never reserve
+    // a lease by hand to pretend an install/transfer process is in flight.
+    DeviceManager::instance()->stopMonitoring();
+    auto *installer = openlist->findChild<OpenListInstaller *>();
+    if (!installer) return 81;
+    if (state.startsWith("wireless-")) {
+        if (!QFile::copy(evidence + "/scrcpy.exe", fixturePath + "/scrcpy.exe") ||
+            !putFile(evidence + "/openlist-exit-behavior.txt", state.toUtf8())) return 87;
+        menu.wirelessCastEntry->click();
+        if (!menu.wirelessCastWindow) return 88;
+    }
+    if (state == "install" || state == "transfer") {
+        if (!putFile(evidence + "/mode.txt", "adb") ||
+            !putFile(evidence + "/openlist-exit-behavior.txt", state.toUtf8()) ||
+            !putFile(evidence + "/exit-package.apk", "fixture APK")) return 82;
+    }
+    if (state == "large-directory") {
+        for (int directory = 0; directory < 30; ++directory) {
+            const QString path = fixturePath + QString("/large-%1").arg(directory);
+            if (!QDir().mkpath(path)) return 83;
+            for (int file = 0; file < 100; ++file)
+                if (!putFile(path + QString("/file-%1.txt").arg(file), "cleanup fixture")) return 84;
+        }
+    }
+#ifdef Q_OS_WIN
+    HANDLE locked = INVALID_HANDLE_VALUE;
+    if (state == "locked-file") {
+        const QString file = fixturePath + "/locked.bin";
+        if (!putFile(file, "keep locked contents")) return 85;
+        locked = CreateFileW(reinterpret_cast<LPCWSTR>(file.utf16()), GENERIC_READ,
+                             FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING,
+                             FILE_ATTRIBUTE_NORMAL, nullptr);
+        if (locked == INVALID_HANDLE_VALUE) return 86;
+    }
+    const auto unlock = qScopeGuard([&] { if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked); });
+#endif
     QObject operation(openlist);
-    if (state == "busy" && !DeviceOperationLease::acquire(&operation)) return 90;
+    const bool protectedOperation = state == "busy" || state == "quit-busy";
+    if (protectedOperation && !DeviceOperationLease::acquire(&operation)) return 90;
+    auto *shutdown = ApplicationShutdown::instance();
+    QObject observer;
+    int prepares = 0, cleanupHeartbeats = 0, commandCountAtExit = -1;
+    bool cleaning = false, processesStopped = false, workersStopped = false;
+    bool activeProcessSeen = false;
+    QPointer<QProcess> activeProcess;
+    auto cancellationWorkerStarted = std::make_shared<std::atomic_bool>(false);
+    if (state == "wireless-reconnect") {
+        // Keep the event loop alive beyond the production 1500 ms reconnect
+        // delay, as a slow cancellable I/O operation would during shutdown.
+        if (!ConfigIoService::start("exit-drain-fixture", &observer,
+            [cancellationWorkerStarted](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
+                *cancellationWorkerStarted = true;
+                while (!cancel) QThread::msleep(1);
+                QThread::msleep(1800);
+                return ConfigIoService::Result();
+            }, {})) return 89;
+    }
+    shutdown->registerWindow(&observer, [] { return false; }, [&] { ++prepares; });
+    QObject::connect(shutdown, &ApplicationShutdown::cleanupStarted, &observer, [&] {
+        cleaning = true;
+        processesStopped = !ProcessManager::hasActiveDeviceProcesses() &&
+                           (!activeProcess || activeProcess->state() == QProcess::NotRunning);
+        workersStopped = !ConfigIoService::hasPendingTasks();
+    });
+    QTimer heartbeat;
+    QObject::connect(&heartbeat, &QTimer::timeout, &observer, [&] {
+        if (cleaning) ++cleanupHeartbeats;
+    });
+    heartbeat.start(1);
+    const auto commandCount = [&] { return QDir(evidence).entryList({"command-*.json"}, QDir::Files).size(); };
     QTimer messageCloser;
     QObject::connect(&messageCloser, &QTimer::timeout, &menu, [] {
         for (QWidget *widget : QApplication::topLevelWidgets())
@@ -2324,28 +2431,108 @@ int DeviceOperationTests::exitHelper(QApplication &application, const QStringLis
     QObject::connect(&application, &QCoreApplication::aboutToQuit, &menu, [&] {
         if (!menu.isVisible() && !repair->isVisible() && !openlist->isVisible())
             putFile(evidence + "/exit-result.txt", "all windows closed");
+        const auto &result = shutdown->cleanupResult();
+        QObject lateOperation;
+        const bool rejected = !DeviceOperationLease::acquire(&lateOperation);
+        if (!rejected) DeviceOperationLease::release(&lateOperation);
+        QJsonObject report;
+        report.insert("prepare_calls", prepares);
+        report.insert("late_lease_rejected", rejected);
+        report.insert("processes_stopped_before_cleanup", processesStopped);
+        report.insert("workers_stopped_before_cleanup", workersStopped);
+        report.insert("cleanup_heartbeats", cleanupHeartbeats);
+        report.insert("active_process_seen", activeProcessSeen);
+        report.insert("active_process_stopped", !activeProcess || activeProcess->state() == QProcess::NotRunning);
+        report.insert("commands_after_exit_request", commandCountAtExit < 0 ? 0 : commandCount() - commandCountAtExit);
+        report.insert("removed", QJsonArray::fromStringList(result.removed));
+        report.insert("failed", QJsonArray::fromStringList(result.failed));
+        report.insert("skipped", QJsonArray::fromStringList(result.skipped));
+        putFile(evidence + "/shutdown-result.json", QJsonDocument(report).toJson(QJsonDocument::Compact));
     });
+    const auto requestExit = [&] {
+        commandCountAtExit = int(commandCount());
+        if (state.startsWith("quit")) {
+            QCoreApplication::postEvent(&application, new QEvent(QEvent::Quit));
+            if (state == "quit-repeat") {
+                QCoreApplication::postEvent(&application, new QEvent(QEvent::Quit));
+                QTimer::singleShot(1, &menu, [&] { shutdown->requestExit(); });
+            }
+        } else menu.buttons[MenuWidget::Exit]->click();
+    };
+    QTimer processReady;
+    QObject::connect(&processReady, &QTimer::timeout, &menu, [&] {
+        if (state.startsWith("wireless-")) {
+            if (state == "wireless-connect") {
+                if (!QFile::exists(evidence + "/openlist-process-started.txt")) return;
+                for (QProcess *process : menu.wirelessCastWindow->findChildren<QProcess *>())
+                    if (process->state() == QProcess::Running) activeProcess = process;
+            } else {
+                if (menu.screenCastController->state() != ScreenCastController::Streaming ||
+                    !cancellationWorkerStarted->load()) return;
+                bool scrcpyStarted = false;
+                for (const QString &file : QDir(evidence).entryList({"command-*.json"}, QDir::Files)) {
+                    const auto command = QJsonDocument::fromJson(readFile(evidence + '/' + file)).array();
+                    if (!command.isEmpty() && command.at(0).toString() == "scrcpy")
+                        scrcpyStarted = true;
+                }
+                if (!scrcpyStarted) return;
+                for (QProcess *process : menu.screenCastController->findChildren<QProcess *>())
+                    if (process->state() == QProcess::Running) activeProcess = process;
+            }
+            if (!activeProcess) { application.exit(97); return; }
+            activeProcessSeen = true;
+            processReady.stop();
+            requestExit();
+            return;
+        }
+        if (!QFile::exists(evidence + "/openlist-process-started.txt")) return;
+        for (QProcess *process : installer->findChildren<QProcess *>())
+            if (process->state() == QProcess::Running) activeProcess = process;
+        if (!activeProcess || DeviceOperationLease::owner() != installer ||
+            DeviceOperationLease::blocksApplicationExit()) { application.exit(95); return; }
+        activeProcessSeen = true;
+        processReady.stop();
+        requestExit();
+    });
+    processReady.setInterval(5);
     QTimer::singleShot(50, &menu, [&] {
-        if (state == "download" || state == "install" || state == "transfer") {
+        if (state.startsWith("wireless-")) {
+            auto *page = menu.wirelessCastWindow;
+            auto *ip = page->findChild<QLineEdit *>("wirelessIp");
+            auto *port = page->findChild<QLineEdit *>("wirelessPort");
+            auto *connect = page->findChild<QPushButton *>("wirelessConnectButton");
+            if (!ip || !port || !connect) { application.exit(98); return; }
+            ip->setText("192.0.2.1"); port->setText("37123");
+            connect->click();
+            processReady.start();
+            return;
+        }
+        if (state == "install" || state == "transfer") {
+            const bool started = state == "install"
+                ? installer->install(evidence + "/exit-package.apk", "mock-serial")
+                : installer->transfer(evidence + "/exit-package.apk", "mock-serial");
+            if (!started) { application.exit(96); return; }
+            processReady.start();
+            return;
+        }
+        if (state == "download") {
             auto *button = openlist->findChild<QPushButton *>("openListInstallMt");
             if (!button) { application.exit(93); return; }
             button->click(); // Active download, before the proxy failure is delivered.
             if (!openlist->isBusy() || repair->hasActiveOugaTask()) { application.exit(94); return; }
-            if (state != "download") {
-                auto *installer = openlist->findChild<OpenListInstaller *>();
-                if (!installer || !DeviceOperationLease::acquire(installer)) { application.exit(95); return; }
-                if (DeviceOperationLease::blocksApplicationExit()) { application.exit(96); return; }
-            }
         }
-        menu.buttons[MenuWidget::Exit]->click(); // Exactly one click for Openlist, including active tasks.
-        if (state != "busy") return;
-        if (!menu.isVisible() || !repair->isVisible() || !openlist->isVisible() ||
-            DeviceOperationLease::owner() != &operation) { application.exit(92); return; }
-        putFile(evidence + "/busy-result.txt", "exit blocked");
-        DeviceOperationLease::release(&operation);
-        menu.buttons[MenuWidget::Exit]->click(); // Now idle: exit must succeed.
+        requestExit();
+        if (!protectedOperation) return;
+        QTimer::singleShot(80, &menu, [&] {
+            if (!menu.isVisible() || !repair->isVisible() || !openlist->isVisible() ||
+                DeviceOperationLease::owner() != &operation || shutdown->inProgress() ||
+                DeviceOperationLease::applicationShuttingDown()) { application.exit(92); return; }
+            putFile(evidence + "/busy-result.txt", "exit blocked");
+            DeviceOperationLease::release(&operation);
+            requestExit(); // The same exit path succeeds after protection is released.
+        });
     });
-    QTimer::singleShot(4000, &application, [&] { application.exit(91); });
+    QTimer::singleShot(15000, &application, [&] { application.exit(91); });
     const int result = application.exec();
     return result;
 }
@@ -4181,7 +4368,8 @@ int helperMain(QCoreApplication &application)
     for (const QString &arg : args) command.append(arg);
     // One closed record per command: no shared append races or buffered records
     // hidden while the fake flash deliberately stays running.
-    QFile auditFile(directory + "/command-" + QUuid::createUuid().toString(QUuid::Id128) + ".json");
+    const QString auditDirectory = qEnvironmentVariable("ORANGE_EXIT_HELPER_EVIDENCE", directory);
+    QFile auditFile(auditDirectory + "/command-" + QUuid::createUuid().toString(QUuid::Id128) + ".json");
     if (!auditFile.open(QIODevice::WriteOnly | QIODevice::NewOnly)) return 90;
     const QByteArray record = QJsonDocument(command).toJson(QJsonDocument::Compact);
     if (auditFile.write(record) != record.size() || !auditFile.flush()) return 91;
@@ -4236,6 +4424,19 @@ int helperMain(QCoreApplication &application)
         return putFile(directory + "/target-started.txt", "yes") ? 0 : 94;
     }
     if (args.value(0) == "-s") { args.removeFirst(); args.removeFirst(); }
+    const QByteArray exitBehavior = readFile(directory + "/openlist-exit-behavior.txt");
+    if (base == "adb" &&
+        ((exitBehavior == "wireless-connect" && args.value(0) == "connect") ||
+         (exitBehavior == "transfer" && args.value(0) == "push") ||
+         (exitBehavior == "install" && args.value(0) == "shell" &&
+          args.join(QLatin1Char(' ')).contains("pm install -r")))) {
+        if (!putFile(directory + "/openlist-process-started.txt", QByteArray::number(application.applicationPid()))) return 98;
+        return application.exec();
+    }
+    if (base == "adb" && exitBehavior == "wireless-reconnect" && args.value(0) == "connect") {
+        std::printf("connected to %s\n", args.value(1).toUtf8().constData());
+        return 0;
+    }
     const QByteArray mode = readFile(directory + "/mode.txt");
     if (base == "fastboot" && args.value(0) == "devices") {
         const QByteArray delay = readFile(directory + "/devices-delay-ms.txt");
