@@ -441,7 +441,7 @@ private slots:
         auto *geek = config.findChild<QPushButton *>(QStringLiteral("drawerAction6"));
         auto *compare = config.findChild<QPushButton *>(QStringLiteral("drawerAction9"));
         QVERIFY(directory && geek && compare);
-        QCOMPARE(directory->text(), QStringLiteral("打开程序所在目录"));
+        QCOMPARE(directory->text(), QStringLiteral("打开配置目录"));
         QCOMPARE(directory->geometry().left(), geek->geometry().left());
         QCOMPARE(directory->geometry().right(), compare->geometry().right());
         QVERIFY(directory->geometry().top() > compare->geometry().bottom());
@@ -1694,7 +1694,7 @@ private slots:
         QVERIFY(ndm->y() > geek->y());
         QVERIFY(compare->width() < page.width() / 2);
         QVERIFY(qAbs(compare->width() - ndm->width()) <= 1);
-        QCOMPARE(directory->text(), QStringLiteral("打开程序所在目录"));
+        QCOMPARE(directory->text(), QStringLiteral("打开配置目录"));
         QVERIFY(!directory->icon().isNull());
         QCOMPARE(directory->geometry().left(), geek->geometry().left());
         QCOMPARE(directory->geometry().right(), compare->geometry().right());
@@ -1708,7 +1708,7 @@ private slots:
         QVERIFY2(page.layout()->minimumSize().height() <= page.height(),
                  "config page layout overflows");
     }
-    void configDirectoryEntryOpensApplicationDirectory() {
+    void configDirectoryEntryOpensResourceDirectory() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
         struct RestoreDesktopEnvironment {
             QString currentDirectory = QDir::currentPath();
@@ -1719,8 +1719,11 @@ private slots:
         } restoreEnvironment;
         openedFileUrls.clear();
         QDesktopServices::setUrlHandler(QStringLiteral("file"), this, "captureOpenedFileUrl");
-        QVERIFY(QDir::setCurrent(fixturePath));
-        QVERIFY(QDir::currentPath() != QCoreApplication::applicationDirPath());
+        const QString workingDirectory = fixturePath + "/different-working-directory";
+        QVERIFY(QDir().mkpath(workingDirectory));
+        QVERIFY(QDir::setCurrent(workingDirectory));
+        QVERIFY(ResourceExtractor::getResourcePath() != QDir::currentPath());
+        QVERIFY(ResourceExtractor::getResourcePath() != QCoreApplication::applicationDirPath());
 
         MenuWidget menu;
         freeze(menu);
@@ -1736,7 +1739,8 @@ private slots:
 
         QCOMPARE(openedFileUrls.size(), 1);
         QVERIFY(openedFileUrls.first().isLocalFile());
-        QCOMPARE(openedFileUrls.first().toLocalFile(), QCoreApplication::applicationDirPath());
+        QCOMPARE(openedFileUrls.first().toLocalFile(), ResourceExtractor::getResourcePath());
+        QVERIFY(openedFileUrls.first().toLocalFile() != QCoreApplication::applicationDirPath());
         QVERIFY(openedFileUrls.first().toLocalFile() != QDir::currentPath());
     }
     void mirrorCompareDialogOpensCentered() {

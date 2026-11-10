@@ -104,7 +104,7 @@ void ConfigWindow::setupUI()
     buttonTexts.append("123网盘");
     buttonTexts.append("打开NDM");
     buttonTexts.append("镜像对比");
-    buttonTexts.append("打开程序所在目录");
+    buttonTexts.append("打开配置目录");
 
     buttons = UIHelper::createDrawerButtons(this, mainLayout,
         QStringLiteral("配置与工具"), QStringLiteral(""), buttonTexts,
@@ -146,7 +146,7 @@ void ConfigWindow::onButtonClicked()
     } else if (index == DownloadOptionCount + 3) {
         openMirrorCompare();
     } else if (index == DownloadOptionCount + 4) {
-        openApplicationDirectory();
+        openConfigDirectory();
     }
 }
 
@@ -197,12 +197,12 @@ void ConfigWindow::openMirrorCompare()
     dialog.exec();
 }
 
-void ConfigWindow::openApplicationDirectory()
+void ConfigWindow::openConfigDirectory()
 {
-    const QString directory = QCoreApplication::applicationDirPath();
+    const QString directory = ResourceExtractor::getResourcePath();
     if (!QDesktopServices::openUrl(QUrl::fromLocalFile(directory))) {
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
-            QStringLiteral("无法打开程序所在目录：\n%1").arg(QDir::toNativeSeparators(directory)), this);
+            QStringLiteral("无法打开配置目录：\n%1").arg(QDir::toNativeSeparators(directory)), this);
     }
 }
 

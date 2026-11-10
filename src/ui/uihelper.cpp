@@ -213,7 +213,7 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
             } else {
                 button->setStyleSheet(textButtonStyle());
             }
-            // spanIndex：占满整行（跨两列）的按钮，如配置页的「打开程序所在目录」。
+            // spanIndex：占满整行（跨两列）的按钮，如配置页的「打开配置目录」。
             const int offset = index - begin;
             if (index == spanIndex)
                 grid->addWidget(button, offset / 2 + (offset % 2), 0, 1, 2);

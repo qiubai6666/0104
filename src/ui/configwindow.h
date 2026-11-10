@@ -41,7 +41,7 @@ private:
     void setupUI();
     void openNDM();
     void openMirrorCompare();
-    void openApplicationDirectory();
+    void openConfigDirectory();
     void openWebLink();
     void openGeekFlashTool();
     void downloadConfig();
