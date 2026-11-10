@@ -191,10 +191,10 @@ void XiaomiFlashWindow::setBusy(bool busy) {
 }
 void XiaomiFlashWindow::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
-    if (event->spontaneous()) return;
+    if (event->spontaneous() || !isWindow()) return;
     // Wait for native frame margins before centering on the launcher's screen.
     QTimer::singleShot(0, this, [this] {
-        if (!isVisible() || isMinimized() || isMaximized()) return;
+        if (!isWindow() || !isVisible() || isMinimized() || isMaximized()) return;
         QScreen *targetScreen = m_launcher ? m_launcher->screen() : screen();
         if (!targetScreen) return;
         QRect frame = frameGeometry();

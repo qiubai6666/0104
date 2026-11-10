@@ -1184,14 +1184,16 @@ void VisualFlashWindow::showEvent(QShowEvent *event)
     QWidget::showEvent(event);
     updateMonitoringReference();
     if (event->spontaneous()) return;
-    QTimer::singleShot(0, this, [this] {
-        if (!isVisible() || isMinimized() || isMaximized()) return;
-        QScreen *targetScreen = m_launcher ? m_launcher->screen() : screen();
-        if (!targetScreen) return;
-        QRect frame = frameGeometry();
-        frame.moveCenter(targetScreen->availableGeometry().center());
-        move(frame.topLeft());
-    });
+    if (isWindow()) {
+        QTimer::singleShot(0, this, [this] {
+            if (!isWindow() || !isVisible() || isMinimized() || isMaximized()) return;
+            QScreen *targetScreen = m_launcher ? m_launcher->screen() : screen();
+            if (!targetScreen) return;
+            QRect frame = frameGeometry();
+            frame.moveCenter(targetScreen->availableGeometry().center());
+            move(frame.topLeft());
+        });
+    }
     if (!m_autoReadDone) {
         m_autoReadDone = true;
         QTimer::singleShot(120, this, &VisualFlashWindow::autoReadTable);

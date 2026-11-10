@@ -34,6 +34,7 @@ SOURCES += \
     src/ui/wirelesscastwindow.cpp \
     src/ui/screencastnavbar.cpp \
     src/ui/repairwindow.cpp \
+    src/ui/tool-workspace-window.cpp \
     src/ui/payloadwindow.cpp \
     src/ui/devicecheckwindow.cpp \
     src/ui/configwindow.cpp \
@@ -55,6 +56,7 @@ HEADERS += \
     src/ui/screencastnavbar.h \
     src/ui/passworddialog.h \
     src/ui/repairwindow.h \
+    src/ui/tool-workspace-window.h \
     src/ui/payloadwindow.h \
     src/ui/devicecheckwindow.h \
     src/ui/deviceinfoformat.h \

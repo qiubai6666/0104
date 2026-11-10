@@ -3,6 +3,7 @@
 #include "xiaomiflashwindow.h"
 #include "visualflashwindow.h"
 #include "openlistwindow.h"
+#include "tool-workspace-window.h"
 #include "deviceoperationlease.h"
 #include <QCloseEvent>
 #include "shellcommand.h"
@@ -140,15 +141,12 @@ void RepairWindow::onButtonClicked()
     case OpenList:
         if (!openListWindow) openListWindow = new OpenListWindow(this, openListService);
         openListWindow->prefetchMtVersion();
-        openListWindow->showNormal();
-        openListWindow->raise();
-        openListWindow->activateWindow();
+        openTool(openListWindow, QStringLiteral("Openlist"), QStringLiteral("cloud"));
         break;
     case XiaomiFlash:
         if (!xiaomiWindow) xiaomiWindow = new XiaomiFlashWindow(this);
-        xiaomiWindow->showNormal();
-        xiaomiWindow->raise();
-        xiaomiWindow->activateWindow();
+        openTool(xiaomiWindow, QStringLiteral("小米线刷"), QStringLiteral("zap"),
+                 [this] { return xiaomiWindow->isBusy(); });
         break;
     case OugaFlash:
         if (!ougaWindow) ougaWindow = new OugaFlashWindow(this, nullptr, {}, [] {
@@ -156,23 +154,29 @@ void RepairWindow::onButtonClicked()
         }, [] {
             return DeviceManager::instance()->monitoringEnabled();
         });
-        ougaWindow->showNormal();
-        ougaWindow->raise();
-        ougaWindow->activateWindow();
+        openTool(ougaWindow, QStringLiteral("欧加线刷"), QStringLiteral("cpu"),
+                 [this] { return ougaWindow->isBusy(); });
         break;
     case VisualFlash:
         if (!visualWindow) visualWindow = new VisualFlashWindow(this);
-        visualWindow->showNormal();
-        visualWindow->raise();
-        visualWindow->activateWindow();
+        openTool(visualWindow, QStringLiteral("可视刷写"), QStringLiteral("hard-drive"),
+                 [this] { return visualWindow->isBusy(); });
         break;
     }
 }
 
+void RepairWindow::openTool(QWidget *page, const QString &title, const QString &icon,
+                            std::function<bool()> closeBlocked)
+{
+    if (!toolWorkspace) toolWorkspace = new ToolWorkspaceWindow(this);
+    toolWorkspace->openTool(page, title,
+        UIHelper::menuIcon(icon, QColor(QStringLiteral("#2863b1")), devicePixelRatioF()),
+        std::move(closeBlocked));
+}
+
 bool RepairWindow::ownsToolWindow(const QWidget *window) const
 {
-    // Tool windows intentionally have no native parent for their taskbar entry.
-    return window && (window == ougaWindow || window == xiaomiWindow ||
+    return window && (window == toolWorkspace || window == ougaWindow || window == xiaomiWindow ||
                       window == openListWindow || window == visualWindow);
 }
 
@@ -1036,8 +1040,7 @@ bool RepairWindow::hasActiveOugaTask() const {
     if ((xiaomiWindow && xiaomiWindow->isBusy()) || (ougaWindow && ougaWindow->isBusy()) ||
         (visualWindow && visualWindow->isBusy()))
         return true;
-    // Taskbar flash windows have no QObject parent: protect both launchers
-    // explicitly, including read-only discovery and modal operations.
+    // Include read-only discovery and modal operations owned by a tool service.
     for (QObject *owner = DeviceOperationLease::owner(); owner; owner = owner->parent())
         if (owner == ougaWindow || owner == xiaomiWindow || owner == visualWindow) return true;
     return false;

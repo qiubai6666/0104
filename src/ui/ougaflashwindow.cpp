@@ -711,11 +711,11 @@ void OugaFlashWindow::layoutCards() {
 }
 void OugaFlashWindow::showEvent(QShowEvent *event) {
   QWidget::showEvent(event);
-  if (event->spontaneous())
+  if (event->spontaneous() || !isWindow())
     return;
   // Wait for native frame margins before centering on the launcher's screen.
   QTimer::singleShot(0, this, [this] {
-    if (!isVisible() || isMinimized() || isMaximized())
+    if (!isWindow() || !isVisible() || isMinimized() || isMaximized())
       return;
     QScreen *targetScreen = m_launcher ? m_launcher->screen() : screen();
     if (!targetScreen)

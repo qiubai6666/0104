@@ -17,6 +17,7 @@ SOURCES += $$PWD/screencasttests.cpp \
     $$PWD/../src/ui/screencastnavbar.cpp \
     $$PWD/../src/ui/wirelesscastwindow.cpp \
     $$PWD/../src/ui/repairwindow.cpp \
+    $$PWD/../src/ui/tool-workspace-window.cpp \
     $$PWD/../src/services/screencastcontroller.cpp \
     $$PWD/../src/ui/configwindow.cpp \
     $$PWD/../src/ui/payloadwindow.cpp \
@@ -32,6 +33,7 @@ HEADERS += $$PWD/../src/services/devicemanager.h \
     $$PWD/../src/ui/screencastnavbar.h \
     $$PWD/../src/ui/wirelesscastwindow.h \
     $$PWD/../src/ui/repairwindow.h \
+    $$PWD/../src/ui/tool-workspace-window.h \
     $$PWD/../src/services/screencastcontroller.h \
     $$PWD/../src/ui/configwindow.h \
     $$PWD/../src/ui/payloadwindow.h \

@@ -9,12 +9,14 @@
 #include <QFile>
 #include <QTimer>
 #include <QStringList>
+#include <functional>
 
 class OugaFlashWindow;
 class XiaomiFlashWindow;
 class VisualFlashWindow;
 class OpenListWindow;
 class OpenListService;
+class ToolWorkspaceWindow;
 
 class RepairWindow : public QWidget
 {
@@ -73,7 +75,10 @@ private:
     bool validateAdbOperation();
     void startAdbCommand(const QStringList &arguments);
     QStringList adbArguments(const QStringList &arguments) const;
+    void openTool(QWidget *page, const QString &title, const QString &icon,
+                  std::function<bool()> closeBlocked = {});
 
+    ToolWorkspaceWindow *toolWorkspace = nullptr;
     OugaFlashWindow *ougaWindow = nullptr;
     XiaomiFlashWindow *xiaomiWindow = nullptr;
     VisualFlashWindow *visualWindow = nullptr;

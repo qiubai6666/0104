@@ -1310,9 +1310,9 @@ void OpenListWindow::closeEvent(QCloseEvent *event) {
 
 void OpenListWindow::showEvent(QShowEvent *event) {
     QWidget::showEvent(event);
-    if (event->spontaneous()) return;
+    if (event->spontaneous() || !isWindow()) return;
     QTimer::singleShot(0, this, [this] {
-        if (!isVisible() || isMinimized() || isMaximized()) return;
+        if (!isWindow() || !isVisible() || isMinimized() || isMaximized()) return;
         QScreen *target = m_launcher ? m_launcher->screen() : screen();
         if (!target) return;
         QRect frame = frameGeometry(); frame.moveCenter(target->availableGeometry().center());

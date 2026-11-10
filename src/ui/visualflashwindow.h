@@ -19,7 +19,7 @@ class PartitionFilterProxy;
 class PartitionTableModel;
 class VisualFlashService;
 
-// 「秋白工作室 · 可视刷写」：独立任务栏窗口。
+// 「秋白工作室 · 可视刷写」：支持独立窗口或嵌入工具页。
 // 分区表按行勾选，写入/擦除/回读共用一条串行设备通道。
 class VisualFlashWindow : public QWidget
 {

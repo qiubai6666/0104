@@ -28,6 +28,7 @@
 #include "wirelesscastwindow.h"
 #include "menuwidget.h"
 #include "repairwindow.h"
+#include "tool-workspace-window.h"
 #include "payloadwindow.h"
 #include "uihelper.h"
 #include "ougapackage.h"
@@ -63,6 +64,9 @@
 #include <QLockFile>
 #include <QVBoxLayout>
 #include <QStackedWidget>
+#include <QTabBar>
+#include <QPlainTextEdit>
+#include <QRadioButton>
 #include <QHash>
 #include <QSet>
 #include <QtEndian>
@@ -344,6 +348,10 @@ private slots:
     void payloadRemoteZipModeListsEntries();
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
+    void toolWorkspaceTabsKeepToolState();
+    void toolWorkspaceProtectsHiddenFlashTask();
+    void toolWorkspaceAllowsBackgroundOpenList();
+    void toolWorkspaceProtectsRetainedPage();
     void xiaomiMenuAndSingleWindow();
     void repairToolsEmbeddedPage_data();
     void repairToolsEmbeddedPage();
@@ -1269,12 +1277,14 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
     QVERIFY(first);
     repair.buttons[RepairWindow::OugaFlash]->click();
     QCOMPARE(repair.ougaWindow, first);
-    // The flasher has no native owner so Windows can show its taskbar button.
-    QVERIFY(!first->parentWidget());
-    int flashWindows = 0;
+    QVERIFY(repair.toolWorkspace);
+    QVERIFY(first->parentWidget());
+    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
+    QVERIFY(!repair.toolWorkspace->parentWidget());
+    int workspaceWindows = 0;
     for (QWidget *widget : QApplication::topLevelWidgets())
-        if (qobject_cast<OugaFlashWindow *>(widget)) ++flashWindows;
-    QCOMPARE(flashWindows, 1);
+        if (qobject_cast<ToolWorkspaceWindow *>(widget)) ++workspaceWindows;
+    QCOMPARE(workspaceWindows, 1);
     QObject operation(first);
     QVERIFY(!repair.hasActiveOugaTask());
     QVERIFY(DeviceOperationLease::acquire(&operation));
@@ -1283,12 +1293,161 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
     QVERIFY(repair.close());
     QVERIFY(!repair.isVisible());
     QCOMPARE(DeviceOperationLease::owner(), &operation);
-    QVERIFY(!first->close());
-    first->showMinimized();
+    QVERIFY(!repair.toolWorkspace->closeTool(first));
+    repair.toolWorkspace->showMinimized();
     QVERIFY(DeviceOperationLease::busyFor(&repair));
     DeviceOperationLease::release(&operation);
     QVERIFY(!repair.hasActiveOugaTask());
-    QVERIFY(first->close());
+    QVERIFY(repair.toolWorkspace->closeTool(first));
+}
+
+void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
+{
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    RepairWindow repair;
+    QVERIFY(!repair.toolWorkspace);
+    repair.buttons[RepairWindow::XiaomiFlash]->click();
+    auto *workspace = repair.toolWorkspace;
+    QVERIFY(workspace);
+    auto *tabs = workspace->findChild<QTabBar *>("toolWorkspaceTabs");
+    auto *pages = workspace->findChild<QStackedWidget *>("toolWorkspacePages");
+    QVERIFY(tabs);
+    QVERIFY(pages);
+    QCOMPARE(tabs->count(), 1);
+    QVERIFY(!repair.ougaWindow);
+    QVERIFY(!repair.openListWindow);
+    QVERIFY(!repair.visualWindow);
+    auto *xiaomi = repair.xiaomiWindow;
+    auto *path = xiaomi->findChild<QLineEdit *>("XiaomiFlashScriptPathTextBox");
+    auto *keep = xiaomi->findChild<QRadioButton *>("KeepDataCheckBox");
+    auto *log = xiaomi->findChild<QPlainTextEdit *>("XiaomiFlashLogTextBox");
+    QVERIFY(path);
+    QVERIFY(keep);
+    QVERIFY(log);
+    path->setText("D:/roms/keep-this-selection");
+    keep->setChecked(true);
+    log->appendPlainText("retained log entry");
+
+    repair.buttons[RepairWindow::OugaFlash]->click();
+    repair.buttons[RepairWindow::OpenList]->click();
+    repair.buttons[RepairWindow::VisualFlash]->click();
+    QCOMPARE(repair.toolWorkspace, workspace);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(repair.visualWindow));
+    QTRY_VERIFY_WITH_TIMEOUT(!repair.visualWindow->isBusy(), 5000);
+    for (QWidget *page : {static_cast<QWidget *>(xiaomi),
+                          static_cast<QWidget *>(repair.ougaWindow),
+                          static_cast<QWidget *>(repair.openListWindow),
+                          static_cast<QWidget *>(repair.visualWindow)}) {
+        QVERIFY(!page->isWindow());
+        QCOMPARE(page->window(), static_cast<QWidget *>(workspace));
+        QVERIFY(repair.ownsToolWindow(page));
+        tabs->setCurrentIndex(workspace->indexOf(page));
+        QCoreApplication::processEvents();
+        QCOMPARE(pages->currentWidget(), page);
+        QVERIFY(page->isVisible());
+        // Deferred legacy show handlers must not move an embedded page to screen coordinates.
+        QCOMPARE(page->pos(), QPoint(0, 0));
+        QCOMPARE(page->size(), pages->size());
+    }
+    QVERIFY(repair.ownsToolWindow(workspace));
+    repair.buttons[RepairWindow::XiaomiFlash]->click();
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(xiaomi));
+    QCOMPARE(path->text(), QString("D:/roms/keep-this-selection"));
+    QVERIFY(keep->isChecked());
+    QVERIFY(log->toPlainText().contains("retained log entry"));
+    const QPointer<XiaomiFlashWindow> retained(xiaomi);
+    QWidget *closeButton = tabs->tabButton(workspace->indexOf(xiaomi), QTabBar::RightSide);
+    QVERIFY(closeButton);
+    QTest::mouseClick(closeButton, Qt::LeftButton);
+    QCOMPARE(workspace->indexOf(xiaomi), -1);
+    QCOMPARE(tabs->count(), 3);
+    QVERIFY(retained);
+    QVERIFY(!xiaomi->isVisible());
+    repair.buttons[RepairWindow::XiaomiFlash]->click();
+    QCOMPARE(repair.xiaomiWindow, xiaomi);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(xiaomi));
+    QCOMPARE(path->text(), QString("D:/roms/keep-this-selection"));
+    QVERIFY(keep->isChecked());
+    QVERIFY(log->toPlainText().contains("retained log entry"));
+    QVERIFY(workspace->close());
+    QVERIFY(!workspace->isVisible());
+    repair.buttons[RepairWindow::OugaFlash]->click();
+    QCOMPARE(repair.toolWorkspace, workspace);
+    QCOMPARE(tabs->count(), 4);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(repair.ougaWindow));
+    QVERIFY(workspace->isVisible());
+    if (QGuiApplication::platformName() == QStringLiteral("windows")) {
+        QVERIFY(QTest::qWaitForWindowExposed(workspace, 5000));
+        QTest::qWait(100);
+        const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+        if (!snapshots.isEmpty()) {
+            QVERIFY(QDir().mkpath(snapshots));
+            QVERIFY(workspace->grab().save(snapshots + "/tool-workspace-four-tabs.png"));
+        }
+    }
+}
+
+void DeviceOperationTests::toolWorkspaceProtectsHiddenFlashTask()
+{
+    RepairWindow repair;
+    repair.buttons[RepairWindow::OugaFlash]->click();
+    repair.buttons[RepairWindow::OpenList]->click();
+    auto *workspace = repair.toolWorkspace;
+    auto *pages = workspace->findChild<QStackedWidget *>("toolWorkspacePages");
+    QVERIFY(pages);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(repair.openListWindow));
+    QVERIFY(!repair.ougaWindow->isVisible());
+    QObject operation(repair.ougaWindow);
+    QVERIFY(DeviceOperationLease::acquire(&operation));
+    const auto release = qScopeGuard([&operation] { DeviceOperationLease::release(&operation); });
+    QVERIFY(repair.hasActiveOugaTask());
+    QVERIFY(!workspace->closeTool(repair.ougaWindow));
+    QVERIFY(!workspace->close());
+    QVERIFY(workspace->isVisible());
+    QCOMPARE(DeviceOperationLease::owner(), &operation);
+    QCOMPARE(pages->currentWidget(), static_cast<QWidget *>(repair.openListWindow));
+    DeviceOperationLease::release(&operation);
+    QVERIFY(workspace->closeTool(repair.ougaWindow));
+    QVERIFY(workspace->close());
+}
+
+void DeviceOperationTests::toolWorkspaceAllowsBackgroundOpenList()
+{
+    RepairWindow repair;
+    repair.buttons[RepairWindow::OpenList]->click();
+    auto *workspace = repair.toolWorkspace;
+    auto *page = repair.openListWindow;
+    QObject installer(page);
+    installer.setProperty(DeviceOperationLease::ApplicationExitExemptProperty, true);
+    QVERIFY(DeviceOperationLease::acquire(&installer));
+    const auto release = qScopeGuard([&installer] { DeviceOperationLease::release(&installer); });
+    QVERIFY(!repair.hasActiveOugaTask());
+    QVERIFY(workspace->closeTool(page));
+    QVERIFY(!workspace->isVisible());
+    QCOMPARE(DeviceOperationLease::owner(), &installer);
+    repair.buttons[RepairWindow::OpenList]->click();
+    QCOMPARE(repair.openListWindow, page);
+    QVERIFY(workspace->close());
+    QCOMPARE(DeviceOperationLease::owner(), &installer);
+}
+
+void DeviceOperationTests::toolWorkspaceProtectsRetainedPage()
+{
+    ToolWorkspaceWindow workspace(nullptr);
+    auto *page = new QWidget;
+    auto *other = new QWidget;
+    bool busy = false;
+    workspace.openTool(page, QString("retained"), QIcon(), [&busy] { return busy; });
+    workspace.openTool(other, QString("visible"), QIcon());
+    QVERIFY(workspace.closeTool(page));
+    busy = true;
+    QVERIFY(!workspace.close());
+    QVERIFY(workspace.isVisible());
+    busy = false;
+    QVERIFY(workspace.close());
 }
 
 void DeviceOperationTests::repairToolsEmbeddedPage_data()
@@ -1365,7 +1524,7 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
     repair.buttons[RepairWindow::XiaomiFlash]->click();
     auto first = repair.xiaomiWindow;
     QVERIFY(first);
-    QVERIFY(!first->parentWidget());
+    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
     QVERIFY(first->isVisible());
     repair.buttons[RepairWindow::XiaomiFlash]->click();
     QCOMPARE(repair.xiaomiWindow, first);
@@ -1376,10 +1535,10 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
     QVERIFY(repair.close());
     QVERIFY(!repair.isVisible());
     QCOMPARE(DeviceOperationLease::owner(), &operation);
-    QVERIFY(!first->close());
+    QVERIFY(!repair.toolWorkspace->closeTool(first));
     DeviceOperationLease::release(&operation);
     QVERIFY(!repair.hasActiveOugaTask());
-    QVERIFY(first->close());
+    QVERIFY(repair.toolWorkspace->closeTool(first));
     repair.buttons[RepairWindow::XiaomiFlash]->click();
     QCOMPARE(repair.xiaomiWindow, first);
     QVERIFY(first->isVisible());
@@ -1395,7 +1554,7 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     repair.buttons[RepairWindow::VisualFlash]->click();
     auto first = repair.visualWindow;
     QVERIFY(first);
-    QVERIFY(!first->parentWidget());
+    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
     QVERIFY(first->isVisible());
     QCOMPARE(first->windowTitle(), QString("秋白工作室 · 可视刷写"));
 
@@ -1439,11 +1598,11 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
         QObject operation(first);
         QVERIFY(DeviceOperationLease::acquire(&operation));
         QVERIFY(repair.hasActiveOugaTask());
-        QVERIFY(!first->close());
+        QVERIFY(!repair.toolWorkspace->closeTool(first));
         DeviceOperationLease::release(&operation);
     }
     QVERIFY(!repair.hasActiveOugaTask());
-    QVERIFY(first->close());
+    QVERIFY(repair.toolWorkspace->closeTool(first));
     repair.visualWindow = nullptr;
     delete first;
 }
@@ -2256,17 +2415,17 @@ void DeviceOperationTests::openListMenuAndSingleWindow()
     RepairWindow repair;
     repair.buttons[RepairWindow::OpenList]->click();
     auto *first=repair.openListWindow; QVERIFY(first); QVERIFY(first->isVisible());
-    QVERIFY(!first->parentWidget());
+    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
     repair.buttons[RepairWindow::OpenList]->click(); QCOMPARE(repair.openListWindow,first);
     QCloseEvent close; QApplication::sendEvent(first,&close); QVERIFY(close.isAccepted());
-    QVERIFY(first->close()); QVERIFY(!first->isVisible());
+    QVERIFY(repair.toolWorkspace->closeTool(first)); QVERIFY(!first->isVisible());
     repair.buttons[RepairWindow::OpenList]->click(); QCOMPARE(repair.openListWindow,first); QVERIFY(first->isVisible());
     QObject operation(first); QVERIFY(DeviceOperationLease::acquire(&operation));
     QVERIFY(!repair.hasActiveOugaTask());
-    QVERIFY(!first->close());
+    QVERIFY(!repair.toolWorkspace->closeTool(first));
     QVERIFY(DeviceOperationLease::busyFor(&repair));
     DeviceOperationLease::release(&operation);
-    QVERIFY(first->close());
+    QVERIFY(repair.toolWorkspace->closeTool(first));
 }
 
 void DeviceOperationTests::openListApplicationExit_data()
@@ -2350,8 +2509,8 @@ int DeviceOperationTests::exitHelper(QApplication &application, const QStringLis
     auto *repair = menu.repairWindow;
     repair->buttons[RepairWindow::OpenList]->click();
     auto *openlist = repair->openListWindow;
-    if (state == "minimized") openlist->showMinimized();
-    if (state == "hidden") openlist->hide();
+    if (state == "minimized") repair->toolWorkspace->showMinimized();
+    if (state == "hidden") repair->toolWorkspace->hide();
     // The actual installer runs this test executable's fake ADB. Never reserve
     // a lease by hand to pretend an install/transfer process is in flight.
     DeviceManager::instance()->stopMonitoring();
