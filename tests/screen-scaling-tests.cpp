@@ -58,12 +58,13 @@ private slots:
     {
         QTest::addColumn<QSize>("physicalSize");
         QTest::addColumn<qreal>("expected");
-        QTest::newRow("1366x768") << QSize(1366, 768) << qreal(768.0 / 1080.0);
-        QTest::newRow("1920x1080") << QSize(1920, 1080) << qreal(1);
-        QTest::newRow("2560x1440") << QSize(2560, 1440) << qreal(4.0 / 3.0);
-        QTest::newRow("3840x2160") << QSize(3840, 2160) << qreal(2);
-        QTest::newRow("portrait") << QSize(1080, 1920) << qreal(1080.0 / 1920.0);
-        QTest::newRow("ultrawide") << QSize(3440, 1440) << qreal(4.0 / 3.0);
+        QTest::newRow("1366x768") << QSize(1366, 768) << qreal(768.0 / 864.0);
+        QTest::newRow("1536x864") << QSize(1536, 864) << qreal(1);
+        QTest::newRow("1920x1080") << QSize(1920, 1080) << qreal(1.25);
+        QTest::newRow("2560x1440") << QSize(2560, 1440) << qreal(5.0 / 3.0);
+        QTest::newRow("3840x2160") << QSize(3840, 2160) << qreal(2.5);
+        QTest::newRow("portrait") << QSize(1080, 1920) << qreal(1080.0 / 1536.0);
+        QTest::newRow("ultrawide") << QSize(3440, 1440) << qreal(5.0 / 3.0);
         QTest::newRow("empty") << QSize(0, 0) << qreal(1);
         QTest::newRow("zero-width") << QSize(0, 1080) << qreal(1);
         QTest::newRow("zero-height") << QSize(1920, 0) << qreal(1);
@@ -164,8 +165,12 @@ private slots:
         const qreal baselineAdvance = QFontMetricsF(pointFont).horizontalAdvance(QStringLiteral("Screen scale 文字"));
         const int baselineFontPixels = QFontInfo(pointFont).pixelSize();
         const QSize designSize(300, 164);
-        const QList<qreal> factors = {768.0 / 1080.0, 1, 1.25, 1.5, 2, 1,
-                                     768.0 / 1080.0, 2, 1};
+        const QList<qreal> factors = {
+            ScreenScaling::factorForSize(QSize(1366, 768)), 1,
+            ScreenScaling::factorForSize(QSize(1920, 1080)), 1.5,
+            ScreenScaling::factorForSize(QSize(2560, 1440)),
+            ScreenScaling::factorForSize(QSize(3840, 2160)), 1,
+            ScreenScaling::factorForSize(QSize(1366, 768)), 2.5, 1};
         for (qreal factor : factors) {
             ScreenScaling::applyFactor(screen, factor);
             settleWindows();
@@ -197,6 +202,9 @@ private slots:
             QVERIFY(qAbs(snapshot.width() - qRound(dialog.width() * factor)) <= 1);
             QVERIFY(qAbs(snapshot.height() - qRound(dialog.height() * factor)) <= 1);
             QVERIFY(qAbs(snapshot.devicePixelRatioF() - factor) < 0.000001);
+            // Measured before resolution scaling: 300x164 at 125% on 1080p.
+            if (qFuzzyCompare(factor, ScreenScaling::factorForSize(QSize(1920, 1080))))
+                QCOMPARE(snapshot.size(), QSize(375, 205));
             cancel->setFocus();
             QTest::mouseClick(dialog.windowHandle(), Qt::LeftButton, Qt::NoModifier,
                               input->mapTo(&dialog, input->rect().center()));

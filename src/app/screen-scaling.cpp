@@ -98,8 +98,10 @@ private:
 qreal ScreenScaling::factorForSize(const QSize &physicalSize)
 {
     if (physicalSize.isEmpty()) return 1.0;
-    // One factor preserves the original aspect ratio on wide and portrait monitors too.
-    return qMin(physicalSize.width() / 1920.0, physicalSize.height() / 1080.0);
+    // Preserve the original size at 1920x1080 / 125%, then keep that screen share.
+    // This baseline is fixed; multiplying each monitor's DPI would change the share.
+    constexpr qreal baselineScale = 1.25;
+    return baselineScale * qMin(physicalSize.width() / 1920.0, physicalSize.height() / 1080.0);
 }
 
 void ScreenScaling::applyFactor(QScreen *screen, qreal factor)
