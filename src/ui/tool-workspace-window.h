@@ -9,6 +9,7 @@
 
 class QTabBar;
 class QStackedWidget;
+class ScaledWindowContent;
 
 // Keeps the original tool pages alive while their tabs are switched or closed.
 class ToolWorkspaceWindow : public QWidget
@@ -34,6 +35,7 @@ private:
     void centerOnLauncher();
 
     QPointer<QWidget> m_launcher;
+    ScaledWindowContent *m_contentView;
     QTabBar *m_tabs;
     QStackedWidget *m_pages;
     QVector<ToolPage> m_tools;

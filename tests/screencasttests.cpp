@@ -24,6 +24,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include "menuwidget.h"
+#include "scaled-window-content.h"
 #include "mirrorcomparedialog.h"
 #include <QFocusEvent>
 #include <QStackedWidget>
@@ -268,15 +269,15 @@ private slots:
         QVERIFY(menu.devicePicker);
         QCOMPARE(menu.devicePicker->onlineCount(), 2);
         QCOMPARE(menu.deviceRowButton->height(), 48);
-        QVERIFY(menu.rect().contains(menu.deviceRowButton->geometry()));
+        QVERIFY(menu.contentView->content()->rect().contains(menu.deviceRowButton->geometry()));
         QVERIFY(!menu.devicePicker->isVisible());
 
         menu.deviceRowButton->click();
         QVERIFY(menu.devicePicker->isVisible());
         QCOMPARE(menu.devicePicker->x(), menu.deviceRowButton->x());
         QVERIFY(menu.devicePicker->y() >= menu.deviceRowButton->geometry().bottom());
-        QVERIFY(menu.devicePicker->geometry().right() < menu.width());
-        QVERIFY(menu.devicePicker->geometry().bottom() < menu.height());
+        QVERIFY(menu.devicePicker->geometry().right() < menu.contentView->content()->width());
+        QVERIFY(menu.devicePicker->geometry().bottom() < menu.contentView->content()->height());
 
         auto item = [&menu](const QString &serial) -> QPushButton * {
             for (auto *button : menu.devicePicker->findChildren<QPushButton *>(
@@ -438,8 +439,8 @@ private slots:
         menu.setAttribute(Qt::WA_DontShowOnScreen);
         menu.show();
         menu.layout()->activate();
-        QCOMPARE(menu.width(), int(UIHelper::ControlCenterWidth));
-        QCOMPARE(menu.height(), int(UIHelper::ControlCenterHeight));
+        QCOMPARE(menu.size(), QSize(281, 429));
+        QCOMPARE(menu.contentView->content()->size(), QSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight));
         for (auto *button : menu.buttons) {
             QVERIFY(!button->icon().isNull());
             QVERIFY2(!button->accessibleName().isEmpty(),
@@ -447,7 +448,9 @@ private slots:
             const QString bounds = QString("menu=%1x%2 button=%3,%4 %5x%6")
                 .arg(menu.width()).arg(menu.height()).arg(button->x()).arg(button->y())
                 .arg(button->width()).arg(button->height());
-            QVERIFY2(menu.rect().contains(button->geometry()), qPrintable(bounds));
+            const QPoint topLeft = menu.contentView->mapFromContent(button, QPoint());
+            const QPoint bottomRight = menu.contentView->mapFromContent(button, button->rect().bottomRight());
+            QVERIFY2(menu.rect().contains(QRect(topLeft, bottomRight)), qPrintable(bounds));
         }
         RepairWindow repair;
         PayloadWindow payload;
@@ -533,7 +536,7 @@ private slots:
             QPainter painter(&sheet);
             painter.setPen(QColor("#385565"));
             painter.setFont(QFont("Microsoft YaHei", 10));
-            painter.drawText(16, 26, QStringLiteral("控制中心 296 × 452px / 嵌入子页（真实样式）+ 独立抽屉（测试替身）"));
+            painter.drawText(16, 26, QStringLiteral("控制中心 281 × 429px / 嵌入子页（真实样式）+ 独立抽屉（测试替身）"));
             menu.render(&painter, QPoint(menuX, menuY));
             for (int i = 0; i < drawers.size(); ++i) {
                 const int centeredY = menuY + (menu.height() - drawers[i]->height()) / 2;

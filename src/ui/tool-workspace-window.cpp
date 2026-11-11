@@ -1,6 +1,7 @@
 #include "tool-workspace-window.h"
 #include "deviceoperationlease.h"
 #include "uihelper.h"
+#include "scaled-window-content.h"
 #include <QCloseEvent>
 #include <QGuiApplication>
 #include <QHBoxLayout>
@@ -11,7 +12,8 @@
 #include <QVBoxLayout>
 
 ToolWorkspaceWindow::ToolWorkspaceWindow(QWidget *launcher)
-    : QWidget(nullptr), m_launcher(launcher), m_tabs(new QTabBar(this)),
+    : QWidget(nullptr), m_launcher(launcher), m_contentView(new ScaledWindowContent(this, 0.90)),
+      m_tabs(new QTabBar(this)),
       m_pages(new QStackedWidget(this))
 {
     // A single taskbar window, independent of the always-on-top launcher.
@@ -22,10 +24,11 @@ ToolWorkspaceWindow::ToolWorkspaceWindow(QWidget *launcher)
     setAttribute(Qt::WA_QuitOnClose, false);
     if (launcher) connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
 
-    auto *layout = new QVBoxLayout(this);
+    QWidget *content = m_contentView->content();
+    auto *layout = new QVBoxLayout(content);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
-    auto *strip = new QWidget(this);
+    auto *strip = new QWidget(content);
     strip->setObjectName(QStringLiteral("toolWorkspaceStrip"));
     strip->setAttribute(Qt::WA_StyledBackground);
     strip->setStyleSheet(QStringLiteral(
@@ -70,7 +73,9 @@ void ToolWorkspaceWindow::openTool(QWidget *page, const QString &title, const QI
         page->setAttribute(Qt::WA_StyledBackground);
         m_pages->addWidget(page);
         m_tools.append({page, std::move(closeBlocked)});
-        resize(size().expandedTo(contentSize + QSize(0, m_tabs->sizeHint().height() + 10)));
+        m_contentView->updateConstraints();
+        m_contentView->resizeContent(m_contentView->content()->size().expandedTo(
+            contentSize + QSize(0, m_tabs->sizeHint().height() + 10)));
     }
     int index = indexOf(page);
     if (index < 0) {

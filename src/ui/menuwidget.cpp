@@ -14,6 +14,7 @@
 #include "resourceextractor.h"
 #include "devicemanager.h"
 #include "uihelper.h"
+#include "scaled-window-content.h"
 #include "wirelesscastwindow.h"
 #include "version.h"
 
@@ -513,16 +514,19 @@ MenuWidget::~MenuWidget()
 
 void MenuWidget::setupUI()
 {
-    setFixedSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight);
-    UIHelper::applyControlCenterSurface(this);
+    contentView = new ScaledWindowContent(this, 0.95);
+    QWidget *content = contentView->content();
+    content->setFixedSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight);
+    setFixedSize(content->size() * contentView->contentScale());
+    UIHelper::applyControlCenterSurface(content);
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
 
-    mainLayout = new QVBoxLayout(this);
+    mainLayout = new QVBoxLayout(content);
     mainLayout->setContentsMargins(0, 0, 0, 0);
     mainLayout->setSpacing(0);
 
     // 共享子页头部：主页隐藏，仅翻页显示。
-    header = new QWidget(this);
+    header = new QWidget(content);
     header->setFixedHeight(46);
     auto *headerLayout = new QHBoxLayout(header);
     headerLayout->setContentsMargins(12, 8, 14, 6);
@@ -555,7 +559,7 @@ void MenuWidget::setupUI()
         showHome();
     });
 
-    pages = new QStackedWidget(this);
+    pages = new QStackedWidget(content);
     mainLayout->addWidget(pages, 1);
 
     homePage = buildHomePage();
@@ -1183,7 +1187,8 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
     }
     if (type == QEvent::KeyPress) {
         auto *widget = qobject_cast<QWidget *>(watched);
-        if (widget && isVisible() && widget->window() == this &&
+        if (widget && isVisible() && (widget->window() == this ||
+            widget->window() == contentView->content()) &&
             static_cast<QKeyEvent *>(event)->key() == Qt::Key_Escape) {
             if (wirelessCastWindow && pages->currentWidget() == wirelessCastWindow &&
                 wirelessCastWindow->dismissOverlay())

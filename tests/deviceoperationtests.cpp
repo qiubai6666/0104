@@ -45,6 +45,7 @@
 #include "processmanager.h"
 #include "application-shutdown.h"
 #include "screen-scaling.h"
+#include "scaled-window-content.h"
 #include "resourceextractor.h"
 #include "shellcommand.h"
 #include "ougaflashwindow.h"
@@ -1286,12 +1287,31 @@ void DeviceOperationTests::ougaSingleWindowAndLease()
     QCOMPARE(repair.ougaWindow, first);
     QVERIFY(repair.toolWorkspace);
     QVERIFY(first->parentWidget());
-    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
+    QCOMPARE(first->window()->parentWidget(), static_cast<QWidget *>(repair.toolWorkspace));
     QVERIFY(!repair.toolWorkspace->parentWidget());
     int workspaceWindows = 0;
     for (QWidget *widget : QApplication::topLevelWidgets())
         if (qobject_cast<ToolWorkspaceWindow *>(widget)) ++workspaceWindows;
     QCOMPARE(workspaceWindows, 1);
+    auto *contentView = static_cast<ScaledWindowContent *>(
+        repair.toolWorkspace->findChild<QGraphicsView *>("scaledWindowView"));
+    QVERIFY(contentView);
+    QVERIFY(QTest::qWaitForWindowExposed(repair.toolWorkspace));
+    auto *afterSales = first->findChild<QCheckBox *>("AfterSalesPackageModeCheckBox");
+    QVERIFY(afterSales);
+    afterSales->setChecked(true);
+    const QPoint dropPoint = contentView->viewport()->mapFrom(repair.toolWorkspace,
+        contentView->mapFromContent(first, QPoint(2, 2)));
+    QMimeData folder;
+    folder.setUrls({QUrl::fromLocalFile(fixturePath)});
+    QDragEnterEvent enter(dropPoint, Qt::CopyAction, &folder, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(contentView->viewport(), &enter);
+    QVERIFY(enter.isAccepted());
+    QDragMoveEvent move(dropPoint, Qt::CopyAction, &folder, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(contentView->viewport(), &move);
+    QVERIFY(move.isAccepted());
+    QDragLeaveEvent leave;
+    QApplication::sendEvent(contentView->viewport(), &leave);
     QObject operation(first);
     QVERIFY(!repair.hasActiveOugaTask());
     QVERIFY(DeviceOperationLease::acquire(&operation));
@@ -1331,8 +1351,19 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
     QVERIFY(path);
     QVERIFY(keep);
     QVERIFY(log);
-    path->setText("D:/roms/keep-this-selection");
-    keep->setChecked(true);
+    auto *contentView = static_cast<ScaledWindowContent *>(
+        workspace->findChild<QGraphicsView *>("scaledWindowView"));
+    QVERIFY(contentView);
+    QVERIFY(QTest::qWaitForWindowExposed(workspace));
+    const auto clickContent = [contentView, workspace](QWidget *widget, const QPoint &point) {
+        QTest::mouseClick(contentView->viewport(), Qt::LeftButton, Qt::NoModifier,
+            contentView->viewport()->mapFrom(workspace, contentView->mapFromContent(widget, point)));
+    };
+    clickContent(path, path->rect().center());
+    QVERIFY(path->hasFocus());
+    QTest::keyClicks(contentView, "D:/roms/keep-this-selection");
+    clickContent(keep, QPoint(10, keep->height() / 2));
+    QVERIFY(keep->isChecked());
     log->appendPlainText("retained log entry");
 
     repair.buttons[RepairWindow::OugaFlash]->click();
@@ -1348,9 +1379,9 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
                           static_cast<QWidget *>(repair.openListWindow),
                           static_cast<QWidget *>(repair.visualWindow)}) {
         QVERIFY(!page->isWindow());
-        QCOMPARE(page->window(), static_cast<QWidget *>(workspace));
+        QCOMPARE(page->window()->parentWidget(), static_cast<QWidget *>(workspace));
         QVERIFY(repair.ownsToolWindow(page));
-        tabs->setCurrentIndex(workspace->indexOf(page));
+        clickContent(tabs, tabs->tabRect(workspace->indexOf(page)).center());
         QCoreApplication::processEvents();
         QCOMPARE(pages->currentWidget(), page);
         QVERIFY(page->isVisible());
@@ -1370,7 +1401,7 @@ void DeviceOperationTests::toolWorkspaceTabsKeepToolState()
     QVERIFY(closeSlot);
     auto *closeButton = closeSlot->findChild<QToolButton *>();
     QVERIFY(closeButton);
-    QTest::mouseClick(closeButton, Qt::LeftButton);
+    clickContent(closeButton, closeButton->rect().center());
     QCOMPARE(workspace->indexOf(xiaomi), -1);
     QCOMPARE(tabs->count(), 3);
     QVERIFY(retained);
@@ -1414,10 +1445,24 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
     MenuWidget menu;
     menu.show();
     QVERIFY(QTest::qWaitForWindowExposed(&menu));
-    QCOMPARE(menu.size(), QSize(296, 452));
-    menu.buttons[MenuWidget::RepairTools]->click();
+    QCOMPARE(menu.size(), QSize(281, 429));
+    QCOMPARE(menu.contentView->content()->size(), QSize(296, 452));
+    const auto clickMenu = [&menu](QWidget *widget) {
+        QTest::mouseClick(menu.contentView->viewport(), Qt::LeftButton, Qt::NoModifier,
+            menu.contentView->viewport()->mapFrom(&menu,
+                menu.contentView->mapFromContent(widget, widget->rect().center())));
+    };
+    clickMenu(menu.buttons[MenuWidget::RepairTools]);
     auto *repair = menu.repairWindow;
     QVERIFY(repair);
+    QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(repair));
+    QTest::keyClick(menu.contentView, Qt::Key_Escape);
+    QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+    QVERIFY(!menu.isVisible());
+    menu.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&menu));
+    clickMenu(menu.buttons[MenuWidget::RepairTools]);
+    QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(repair));
     for (auto action : {RepairWindow::OugaFlash, RepairWindow::XiaomiFlash,
                         RepairWindow::OpenList, RepairWindow::VisualFlash})
         repair->buttons[action]->click();
@@ -1429,8 +1474,17 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
     QVERIFY(pages);
     QCOMPARE(tabs->count(), 4);
     QVERIFY(QTest::qWaitForWindowExposed(workspace));
+    auto *contentView = static_cast<ScaledWindowContent *>(
+        workspace->findChild<QGraphicsView *>("scaledWindowView"));
+    QVERIFY(contentView);
+    QCOMPARE(workspace->size(), contentView->content()->size() * 0.90);
     QTRY_COMPARE_WITH_TIMEOUT(repair->visualWindow->m_model->rowCount(), 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!repair->visualWindow->isBusy(), 5000);
+    auto *refresh = repair->openListWindow->findChild<QPushButton *>("openListRefresh");
+    QVERIFY(refresh);
+    // Capture stable content, after the offline listing request finishes.
+    QTRY_VERIFY_WITH_TIMEOUT(refresh->isEnabled(), 5000);
+    QTest::mouseMove(menu.contentView->viewport(), QPoint(0, 0));
     QTest::qWait(100);
 
     struct LayoutSnapshot {
@@ -1494,8 +1548,8 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
         QVERIFY(closeGeometry(QRect(QPoint(), workspace->size()), QRect(QPoint(), workspaceSize)));
         QVERIFY(closeGeometry(tabs->geometry(), tabsGeometry));
         QVERIFY(closeGeometry(pages->geometry(), pagesGeometry));
-        QCOMPARE(menu.minimumSize(), QSize(296, 452));
-        QCOMPARE(menu.maximumSize(), QSize(296, 452));
+        QCOMPARE(menu.minimumSize(), QSize(281, 429));
+        QCOMPARE(menu.maximumSize(), QSize(281, 429));
 #ifdef Q_OS_WIN
         // Check the actual native client, not just Qt's logical geometry.
         for (QWidget *window : {static_cast<QWidget *>(&menu), static_cast<QWidget *>(workspace)}) {
@@ -1503,7 +1557,7 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
             QVERIFY(GetClientRect(reinterpret_cast<HWND>(window->winId()), &client));
             QVERIFY(qAbs(int(client.right - client.left) - qRound(window->width() * factor)) <= 1);
             QVERIFY(qAbs(int(client.bottom - client.top) - qRound(window->height() * factor)) <= 1);
-            const QSize designSize = window == &menu ? QSize(296, 452) : workspaceSize;
+            const QSize designSize = window == &menu ? QSize(281, 429) : workspaceSize;
             // Preserve the original screen share at 1080p / 125%, including after
             // scaling back down. Allow fractional native rounding and 1366:768's
             // small departure from 16:9 without accepting a logical-size change.
@@ -1530,17 +1584,25 @@ void DeviceOperationTests::wholeUiScalingPreservesToolLayouts()
             for (auto it = baseline.geometry.cbegin(); it != baseline.geometry.cend(); ++it) {
                 QWidget *child = it.key();
                 QVERIFY2(closeGeometry(child->geometry(), it.value()),
-                         qPrintable(QString("%1/%2 geometry changed at scale %3: %4,%5 %6x%7")
-                             .arg(baseline.name, child->objectName()).arg(factor)
-                             .arg(child->x()).arg(child->y()).arg(child->width()).arg(child->height())));
+                         qPrintable(QString("%1/%2 (%3) geometry changed at scale %4: %5,%6 %7x%8, expected %9,%10 %11x%12")
+                             .arg(baseline.name, child->objectName(), child->metaObject()->className()).arg(factor)
+                             .arg(child->x()).arg(child->y()).arg(child->width()).arg(child->height())
+                             .arg(it.value().x()).arg(it.value().y()).arg(it.value().width()).arg(it.value().height())));
                 QCOMPARE(child->font(), baseline.font.value(child));
                 QCOMPARE(QFontInfo(child->font()).pixelSize(), baseline.fontPixels.value(child));
             }
             for (auto it = baseline.icons.cbegin(); it != baseline.icons.cend(); ++it) {
                 QPushButton *button = it.key();
                 QCOMPARE(button->iconSize(), it.value());
-                const QRect bounds(button->mapTo(root, QPoint()), button->size());
-                QVERIFY2(root->rect().contains(bounds), qPrintable(baseline.name + '/' + button->objectName()));
+                if (root == &menu) {
+                    const QPoint topLeft = menu.contentView->mapFromContent(button, QPoint());
+                    const QPoint bottomRight = menu.contentView->mapFromContent(button, button->rect().bottomRight());
+                    QVERIFY2(menu.contentView->viewport()->rect().contains(QRect(topLeft, bottomRight)),
+                             qPrintable(baseline.name + '/' + button->objectName()));
+                } else {
+                    const QRect bounds(button->mapTo(root, QPoint()), button->size());
+                    QVERIFY2(root->rect().contains(bounds), qPrintable(baseline.name + '/' + button->objectName()));
+                }
             }
             // Tables and logs retain their own scrolling; the page itself stays in the stack.
             for (QWidget *child : root->findChildren<QWidget *>()) {
@@ -1652,7 +1714,7 @@ void DeviceOperationTests::repairToolsEmbeddedPage()
     QCOMPARE(repair->buttons.size(), 8);
     QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(repair));
     QCOMPARE(menu.pageTitle->text(), QString("秋白工作室"));
-    QCOMPARE(menu.size(), QSize(296, 452));
+    QCOMPARE(menu.size(), QSize(281, 429));
     QVERIFY(!repair->isWindow());
     QTest::qWait(100);
     const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
@@ -1695,7 +1757,7 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
     repair.buttons[RepairWindow::XiaomiFlash]->click();
     auto first = repair.xiaomiWindow;
     QVERIFY(first);
-    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
+    QCOMPARE(first->window()->parentWidget(), static_cast<QWidget *>(repair.toolWorkspace));
     QVERIFY(first->isVisible());
     repair.buttons[RepairWindow::XiaomiFlash]->click();
     QCOMPARE(repair.xiaomiWindow, first);
@@ -1725,7 +1787,7 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     repair.buttons[RepairWindow::VisualFlash]->click();
     auto first = repair.visualWindow;
     QVERIFY(first);
-    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
+    QCOMPARE(first->window()->parentWidget(), static_cast<QWidget *>(repair.toolWorkspace));
     QVERIFY(first->isVisible());
     QCOMPARE(first->windowTitle(), QString("秋白工作室 · 可视刷写"));
 
@@ -2586,7 +2648,7 @@ void DeviceOperationTests::openListMenuAndSingleWindow()
     RepairWindow repair;
     repair.buttons[RepairWindow::OpenList]->click();
     auto *first=repair.openListWindow; QVERIFY(first); QVERIFY(first->isVisible());
-    QCOMPARE(first->window(), static_cast<QWidget *>(repair.toolWorkspace));
+    QCOMPARE(first->window()->parentWidget(), static_cast<QWidget *>(repair.toolWorkspace));
     repair.buttons[RepairWindow::OpenList]->click(); QCOMPARE(repair.openListWindow,first);
     QCloseEvent close; QApplication::sendEvent(first,&close); QVERIFY(close.isAccepted());
     QVERIFY(repair.toolWorkspace->closeTool(first)); QVERIFY(!first->isVisible());

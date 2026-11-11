@@ -9,6 +9,8 @@ function Get-ReleaseRegressionRegistry {
         @('deviceinformationtests', 'DeviceInformationTests'),
         @('screencasttests', 'ScreenCastTests'),
         @('screen-scaling-tests', 'ScreenScalingTests'),
+        @('scaled-window-content-tests', 'ScaledWindowContentTests'),
+        @('scaled-window-dialog-tests', 'ScaledWindowDialogTests'),
         @('wirelessdiscoverytests', 'WirelessDiscoveryTests'),
         @('configdownloadtests', 'ConfigDownloadTests'),
         @('imagecomparetests', 'ImageCompareTests'),
@@ -24,9 +26,9 @@ function Get-ReleaseRegressionRegistry {
     )
     foreach ($definition in $definitions) {
         # Ouga, OpenList and ScreenCast assert native HWND/taskbar behavior;
-        # VisualFlash checks native appearance; ScreenScaling checks physical pixels.
+        # VisualFlash checks native appearance; scaling suites check native pixels/input.
         # The offscreen plugin cannot satisfy these Windows-specific checks.
-        $arguments = if ($definition[1] -in @('OugaTests', 'OpenListTests', 'ScreenCastTests', 'ScreenScalingTests', 'VisualFlashTests')) { @('-platform', 'windows') } else { @() }
+        $arguments = if ($definition[1] -in @('OugaTests', 'OpenListTests', 'ScreenCastTests', 'ScreenScalingTests', 'DeviceOperationTests', 'ScaledWindowContentTests', 'ScaledWindowDialogTests', 'VisualFlashTests')) { @('-platform', 'windows') } else { @() }
         $excluded = @()
         if ($definition[1] -eq 'OpenListTests') {
             $excluded = @(
