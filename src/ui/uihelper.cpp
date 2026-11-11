@@ -11,6 +11,7 @@
 #include <QLabel>
 #include <QGridLayout>
 #include <QCryptographicHash>
+#include <QCache>
 #include <QIconEngine>
 #include <QPixmapCache>
 #include <QStyle>
@@ -164,14 +165,24 @@ QIcon UIHelper::menuIcon(const QString &name, qreal ratio)
 QIcon UIHelper::menuIcon(const QString &name, const QColor &color, qreal ratio)
 {
     Q_UNUSED(ratio);
+    // Share the immutable vector engine across hover updates and page creation.
+    // DPR, palette and style remain part of the rendered pixmap cache above.
+    static QCache<QString, QIcon> icons(256);
+    const QString rgb = color.name(QColor::HexRgb);
+    const QString key = name + QLatin1Char(':') + rgb;
+    if (const QIcon *cached = icons.object(key)) return *cached;
+
     QFile file(":/menu-icons/" + name + ".svg");
     if (!file.open(QIODevice::ReadOnly)) return {};
     QByteArray svg = file.readAll();
-    svg.replace("currentColor", color.name(QColor::HexRgb).toLatin1());
+    if (svg.isEmpty()) return {};
+    svg.replace("currentColor", rgb.toLatin1());
 
     // Retain vector data across screen changes; render through QtSvg directly
     // so the deployed application does not require the SVG icon plugin.
-    return QIcon(new MenuSvgIconEngine(svg));
+    const QIcon icon(new MenuSvgIconEngine(svg));
+    icons.insert(key, new QIcon(icon));
+    return icon;
 }
 
 QFont UIHelper::uiFont(int pixelSize, QFont::Weight weight)

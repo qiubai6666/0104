@@ -10,10 +10,13 @@
 #include <QLineEdit>
 #include <QMimeData>
 #include <QMenu>
+#include <QPaintEvent>
+#include <QPainter>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
 #include <QSignalSpy>
+#include <QStackedWidget>
 #include <QVBoxLayout>
 #include "scaled-window-content.h"
 
@@ -98,12 +101,111 @@ protected:
     }
 };
 
+class PaintProbe final : public QWidget
+{
+public:
+    explicit PaintProbe(QWidget *parent) : QWidget(parent) {}
+    int paints = 0;
+    QRegion paintedRegion;
+    QColor color = Qt::blue;
+
+    void reset()
+    {
+        paints = 0;
+        paintedRegion = QRegion();
+    }
+
+protected:
+    void paintEvent(QPaintEvent *event) override
+    {
+        ++paints;
+        paintedRegion += event->region();
+        QPainter painter(this);
+        painter.fillRect(rect(), color);
+    }
+};
+
 }
 
 class ScaledWindowContentTests final : public QObject
 {
     Q_OBJECT
 private slots:
+    void localUpdatesDoNotRepaintUnrelatedWidgets_data()
+    {
+        QTest::addColumn<qreal>("scale");
+        QTest::newRow("tool-window") << qreal(0.90);
+        QTest::newRow("menu") << qreal(0.95);
+    }
+
+    void localUpdatesDoNotRepaintUnrelatedWidgets()
+    {
+        QFETCH(qreal, scale);
+        QWidget host;
+        host.setWindowFlags(Qt::FramelessWindowHint);
+        host.setAttribute(Qt::WA_TranslucentBackground);
+        ScaledWindowContent view(&host, scale);
+        view.content()->setFixedSize(400, 260);
+        PaintProbe target(view.content());
+        PaintProbe sibling(view.content());
+        target.setGeometry(20, 20, 120, 80);
+        sibling.setGeometry(240, 160, 120, 80);
+        view.resizeContent(view.content()->size());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        settle();
+        // Warm the scene's first partial update separately from the measurement.
+        target.update(QRect(20, 20, 20, 20));
+        settle();
+        target.update(QRect(20, 20, 20, 20));
+        settle();
+        target.reset();
+        sibling.reset();
+
+        const QRect dirty(20, 20, 20, 20);
+        target.update(dirty);
+        QTRY_VERIFY(target.paints > 0);
+        settle();
+        QCOMPARE(sibling.paints, 0);
+        QVERIFY(target.paintedRegion.contains(dirty));
+        // Fractional scaling expands the region slightly for antialiasing.
+        QVERIFY(target.paintedRegion.boundingRect().width() < target.width() / 2);
+        QVERIFY(target.paintedRegion.boundingRect().height() < target.height() / 2);
+    }
+
+    void pageSwitchRepaintsNewPageAfterLocalUpdate()
+    {
+        QWidget host;
+        ScaledWindowContent view(&host, 0.90);
+        view.content()->setFixedSize(400, 260);
+        auto *layout = new QVBoxLayout(view.content());
+        auto *pages = new QStackedWidget(view.content());
+        layout->addWidget(pages);
+        auto *first = new PaintProbe(pages);
+        auto *second = new PaintProbe(pages);
+        second->color = Qt::red;
+        pages->addWidget(first);
+        pages->addWidget(second);
+        view.resizeContent(view.content()->size());
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        settle();
+        first->update(QRect(20, 20, 20, 20));
+        settle();
+
+        for (int index : {1, 0, 1}) {
+            auto *current = index == 0 ? first : second;
+            auto *hidden = index == 0 ? second : first;
+            first->reset();
+            second->reset();
+            pages->setCurrentIndex(index);
+            QTRY_VERIFY(current->paints > 0);
+            settle();
+            QVERIFY(current->paintedRegion.contains(current->rect()));
+            QCOMPARE(hidden->paints, 0);
+        }
+    }
+
     void inputKeepsOriginalCoordinates_data()
     {
         QTest::addColumn<qreal>("scale");

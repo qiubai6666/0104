@@ -148,6 +148,24 @@ private slots:
             QCOMPARE(mismatches, 0);
         }
     }
+    void repeatedIconRequestsReuseVectorData()
+    {
+        const QColor color("#385565");
+        const QIcon original = UIHelper::menuIcon("power", color, 1.0);
+        QVERIFY(!original.isNull());
+        QCOMPARE(UIHelper::menuIcon("power", color, 2.5).cacheKey(), original.cacheKey());
+        QColor translucent = color;
+        translucent.setAlpha(96);
+        // SVG recoloring uses RGB; alpha does not create a different vector.
+        QCOMPARE(UIHelper::menuIcon("power", translucent).cacheKey(), original.cacheKey());
+
+        const QIcon recolored = UIHelper::menuIcon("power", QColor("#ff0000"));
+        QVERIFY(recolored.cacheKey() != original.cacheKey());
+        QCOMPARE(strokeColor(recolored.pixmap(24, 24).toImage()), QColor("#ff0000"));
+        const QIcon other = UIHelper::menuIcon("smartphone", color);
+        QVERIFY(other.cacheKey() != original.cacheKey());
+        QVERIFY(other.pixmap(24, 24).toImage() != original.pixmap(24, 24).toImage());
+    }
     void repeatedIconRequestsReusePixmap()
     {
         const QColor color("#385565");
@@ -170,6 +188,10 @@ private slots:
         detached.setIsMask(true);
         QVERIFY(detached.isMask());
         QVERIFY(!original.isMask());
+        const QIcon requestedAgain = UIHelper::menuIcon("power", 2.5);
+        QVERIFY(!requestedAgain.isMask());
+        QCOMPARE(requestedAgain.cacheKey(), original.cacheKey());
+        QVERIFY(detached.cacheKey() != original.cacheKey());
         QCOMPARE(detached.pixmap(QSize(24, 24), 2.5).toImage(),
                  original.pixmap(QSize(24, 24), 2.5).toImage());
         QCOMPARE(detached.pixmap(QSize(24, 24), 2.5).size(), QSize(60, 60));

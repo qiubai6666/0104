@@ -63,6 +63,9 @@ ScaledWindowContent::ScaledWindowContent(QWidget *host, qreal scale)
     auto *graphicsScene = new QGraphicsScene(this);
     setScene(graphicsScene);
     m_proxy = graphicsScene->addWidget(m_content, Qt::FramelessWindowHint);
+    // QGraphicsProxyWidget renders the widget tree inside exposedRect. Without
+    // this flag even a small hover update exposes the entire embedded window.
+    m_proxy->setFlag(QGraphicsItem::ItemUsesExtendedStyleOption);
     m_proxy->setPos(0, 0);
     setTransform(QTransform::fromScale(m_scale, m_scale));
 
