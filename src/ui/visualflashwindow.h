@@ -18,6 +18,7 @@ class QTableView;
 class PartitionFilterProxy;
 class PartitionTableModel;
 class VisualFlashService;
+class LogUpdateBuffer;
 
 // 「秋白工作室 · 可视刷写」：支持独立窗口或嵌入工具页。
 // 分区表按行勾选，写入/擦除/回读共用一条串行设备通道。
@@ -91,6 +92,7 @@ private:
     QLabel *m_progressInfo = nullptr;
     QProgressBar *m_progress = nullptr;
     QPlainTextEdit *m_log = nullptr;
+    LogUpdateBuffer *m_logUpdates = nullptr;
 
     QHash<QString, QTextBlock> m_stepBlocks;
     VisualFlash::TableSnapshot m_snapshot;

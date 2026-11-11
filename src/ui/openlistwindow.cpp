@@ -12,6 +12,7 @@
 #include <QShortcut>
 #include <QStyle>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QDir>
 #include <QTime>
 #include <QFileInfo>
@@ -32,6 +33,7 @@
 #include <QPushButton>
 #include <QScrollBar>
 #include <QScrollArea>
+#include <QSignalBlocker>
 #include <QTableWidget>
 #include <QVBoxLayout>
 #include <QTimer>
@@ -145,10 +147,20 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     m_renderTimer->setSingleShot(true);
     m_renderTimer->setInterval(80);
     connect(m_renderTimer, &QTimer::timeout, this, [this] { render(true); });
+    m_searchTimer = new QTimer(this);
+    m_searchTimer->setSingleShot(true);
+    m_searchTimer->setInterval(150);
+    connect(m_searchTimer, &QTimer::timeout, this, [this] { render(); });
+    m_progressTimer = new QTimer(this);
+    m_progressTimer->setSingleShot(true);
+    m_progressTimer->setInterval(50);
+    m_progressTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_progressTimer, &QTimer::timeout, this, &OpenListWindow::showRunProgress);
     setupUi();
     connect(m_refresh,&QPushButton::clicked,this,&OpenListWindow::refresh);
     connect(m_cancel,&QPushButton::clicked,this,[this] {
         if (!m_busy || m_installingBatch) return;
+        clearRunProgress();
         m_cancelled = true;
         if (m_downloading) m_service->cancel();
         else if (m_mtTask) m_mtService->cancel();
@@ -176,6 +188,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     });
     connect(m_mtService,&MtManagerService::versionReady,this,[this](const QString &version) {
         if (!m_mtTask) return;
+        clearRunProgress();
         m_runFileSub->setText(QStringLiteral("正在连接下载服务器…"));
         m_status->setText(QStringLiteral("已获取 MT 管理器版本 %1，正在准备下载…").arg(version));
     });
@@ -183,6 +196,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     connect(m_mtService,&MtManagerService::failed,this,[this](const QString &message) { if (!m_mtTask) return; m_mtTask=false; finish(message,false); });
     connect(m_mtService,&MtManagerService::ready,this,[this](const QString &version,const QString &file) {
         if (!m_mtTask) return;
+        clearRunProgress();
         m_progress->setRange(0,100); m_progress->setValue(100); m_mtFile=file;
         m_runPercent->setText(QStringLiteral("100%"));
         m_runFileSub->setText(QStringLiteral("下载完成，正在检测手机…"));
@@ -196,7 +210,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
         if (!m_busy) m_status->setText(QStringLiteral("已显示缓存 · 正在更新…"));
     });
     connect(m_service,&OpenListService::listingUpdated,this,[this](const QList<OpenList::Entry> &entries) {
-        if (appendListingEntries(entries)) m_renderTimer->start();
+        if (appendListingEntries(entries) && !m_searchTimer->isActive()) m_renderTimer->start();
         if (!m_busy && !m_listingComplete) m_status->setText(QStringLiteral("正在加载资源…"));
     });
     connect(m_service,&OpenListService::listingReady,this,[this](const QList<OpenList::Entry> &entries,const QString &error) {
@@ -219,6 +233,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
         }
     });
     connect(m_service,&OpenListService::progress,this,[this](qint64 received,qint64 total,double speed) {
+        if (!m_busy || !m_downloading || m_mtTask) return;
         if (m_batchMode == BatchMode::DesktopTransfer)
             updateRunProgress(received, total, speed, QStringLiteral("正在下载到电脑桌面（%1/%2）：%3")
                 .arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name));
@@ -229,12 +244,16 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     connect(m_service,&OpenListService::log,this,&OpenListWindow::log);
     connect(m_service,&OpenListService::failed,this,[this](const QString &error) {
         if (!m_busy || !m_downloading) return;
+        clearRunProgress();
         m_downloading = false; ++m_failed;
         log(QStringLiteral("%1：%2").arg(m_selected.name,error));
         QTimer::singleShot(0,this,&OpenListWindow::advanceBatch);
     });
     connect(m_service,&OpenListService::ready,this,[this](const OpenList::Entry &entry,const QString &file) {
         if (!m_busy || !m_downloading) return;
+        clearRunProgress();
+        m_progress->setRange(0,100); m_progress->setValue(100);
+        m_runPercent->setText(QStringLiteral("100%"));
         m_downloading = false;
         m_usedLocalFiles.insert(localPathKey(file));
         m_downloaded.append({entry,file});
@@ -412,10 +431,17 @@ void OpenListWindow::setupUi() {
     cardFooterLayout->addWidget(m_count); cardFooterLayout->addStretch();
     cardLayout->addWidget(cardFooter);
 
-    connect(m_search,&QLineEdit::textChanged,this,[this,searchKbd] { searchKbd->setVisible(m_search->text().isEmpty()); render(); });
+    connect(m_search,&QLineEdit::textChanged,this,[this,searchKbd] {
+        searchKbd->setVisible(m_search->text().isEmpty());
+        ++m_renderGeneration;
+        setRendering(true);
+        m_renderTimer->stop();
+        m_searchTimer->start();
+    });
     connect(table,&QTableWidget::cellDoubleClicked,this,[this](int row,int) { activate(row); });
     // 选中状态以 remotePath 集合为准：切换目录 / 搜索后重新渲染时回显，跨目录保留。
     connect(table,&QTableWidget::itemSelectionChanged,this,[this] {
+        if (m_rendering) return;
         for (int row = 0; row < m_table->rowCount(); ++row) {
             const auto *item = m_table->item(row,0);
             if (!item) continue;
@@ -429,7 +455,7 @@ void OpenListWindow::setupUi() {
     });
     // 点击原生复选框：把勾选状态同步为该行的选中状态（选中集合仍是唯一真源）。
     connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item) {
-        if (!item || item->column() != 0) return;
+        if (m_rendering || !item || item->column() != 0) return;
         const int index = item->data(Qt::UserRole).toInt();
         if (index < 0 || index >= m_entries.size()) return;
         const bool checked = item->checkState() == Qt::Checked;
@@ -916,27 +942,65 @@ void OpenListWindow::pruneSelection() {
     updateCount();
 }
 void OpenListWindow::render(bool preserveScroll) {
+    m_renderTimer->stop();
+    m_searchTimer->stop();
+    const quint64 generation = ++m_renderGeneration;
     auto *table = m_table;
-    const int scrollValue = preserveScroll ? table->verticalScrollBar()->value() : 0;
+    m_renderScrollValue = preserveScroll ? table->verticalScrollBar()->value() : 0;
     const auto filter = m_search->text().trimmed();
-    QList<int> visible;
+    m_visibleEntries.clear();
     if (filter.isEmpty()) {
-        visible = m_childrenByParent.value(m_currentDirectory);
+        m_visibleEntries = m_childrenByParent.value(m_currentDirectory);
     } else {
-        visible.reserve(m_entries.size());
+        m_visibleEntries.reserve(m_entries.size());
         for (int index = 0; index < m_entries.size(); ++index)
-            if (m_entries[index].relativePath.contains(filter, Qt::CaseInsensitive)) visible.append(index);
+            if (m_entries[index].relativePath.contains(filter, Qt::CaseInsensitive)) m_visibleEntries.append(index);
     }
-    table->setUpdatesEnabled(false);
-    table->blockSignals(true);
-    table->setRowCount(0);
+    setRendering(true);
+    {
+        const QSignalBlocker blocker(table);
+        table->clearSelection();
+        // Keep existing items: repeated searches and listing snapshots reuse allocations.
+        table->setRowCount(m_visibleEntries.size());
+    }
+    m_nextRenderRow = 0;
     m_up->setEnabled(!m_busy && !m_currentDirectory.isEmpty());
     m_directory->setText(m_currentDirectory.isEmpty() ? QStringLiteral("秋白工作室")
                                                      : QStringLiteral("秋白工作室 / %1").arg(m_currentDirectory));
-    for (int index : visible) {
+    fillRenderRows(generation);
+}
+
+void OpenListWindow::setRendering(bool rendering) {
+    m_rendering = rendering;
+    // Keep one repaint boundary across all batches instead of redrawing the
+    // entire table after every small group of rows.
+    m_table->setUpdatesEnabled(!rendering);
+    m_table->setEnabled(!m_busy && !rendering);
+    m_selectAll->setEnabled(!m_busy && !rendering);
+    m_installSelected->setEnabled(!m_busy && !rendering);
+    m_transferSelected->setEnabled(!m_busy && !rendering);
+    m_transferDesktop->setEnabled(!m_busy && !rendering);
+}
+
+void OpenListWindow::fillRenderRows(quint64 generation) {
+    if (generation != m_renderGeneration) return;
+    auto *table = m_table;
+    const QSignalBlocker blocker(table);
+    QElapsedTimer budget;
+    budget.start();
+    int filled = 0;
+    while (m_nextRenderRow < m_visibleEntries.size()) {
+        const int row = m_nextRenderRow++;
+        const int index = m_visibleEntries[row];
         const auto &entry = m_entries[index];
-        const int row = table->rowCount(); table->insertRow(row);
-        auto *name = new QTableWidgetItem(entry.name);
+        auto cell = [table, row](int column, const QString &text) {
+            auto *item = table->item(row, column);
+            if (!item) { item = new QTableWidgetItem; table->setItem(row, column, item); }
+            item->setText(text);
+            item->setSelected(false);
+            return item;
+        };
+        auto *name = cell(0, entry.name);
         // 目录行 accent 蓝文件夹图标；文件按类型着色（APK 绿 / ZIP 蓝 / SH 琥珀 / 其他墨灰）。
         if (entry.directory) {
             name->setIcon(glyphPixmap(QStringLiteral("folder"), QColor(QStringLiteral("#2F80ED")), 20));
@@ -952,11 +1016,9 @@ void OpenListWindow::render(bool preserveScroll) {
         name->setData(Qt::UserRole + 1, entry.directory);
         name->setFlags(name->flags() | Qt::ItemIsUserCheckable);
         name->setCheckState(m_selectedPaths.contains(entry.remotePath) ? Qt::Checked : Qt::Unchecked);
-        table->setItem(row,0,name);
         QString dir = relativeParent(entry.relativePath); if (dir.isEmpty()) dir = QStringLiteral("根目录");
-        auto *dirItem = new QTableWidgetItem(dir);
+        auto *dirItem = cell(1, dir);
         dirItem->setForeground(QColor("#5E7287")); dirItem->setToolTip(dir);
-        table->setItem(row,1,dirItem);
         QString sizeText;
         if (entry.directory) {
             const int children = m_childrenByParent.value(entry.relativePath).size();
@@ -965,25 +1027,28 @@ void OpenListWindow::render(bool preserveScroll) {
         } else {
             sizeText = entry.size < 0 ? QStringLiteral("未知") : QLocale().formattedDataSize(entry.size);
         }
-        auto *sizeItem = new QTableWidgetItem(sizeText);
+        auto *sizeItem = cell(2, sizeText);
         sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         sizeItem->setForeground(QColor("#5E7287"));
         sizeItem->setToolTip(sizeText);
-        table->setItem(row,2,sizeItem);
         const auto date = QDateTime::fromString(entry.modified,Qt::ISODateWithMs);
-        auto *dateItem = new QTableWidgetItem(date.isValid() ? date.toLocalTime().toString("MM-dd HH:mm") : QStringLiteral("—"));
+        auto *dateItem = cell(3, date.isValid() ? date.toLocalTime().toString("MM-dd HH:mm") : QStringLiteral("—"));
         dateItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
         dateItem->setForeground(QColor("#9BABBB"));
-        if (date.isValid()) dateItem->setToolTip(date.toLocalTime().toString("yyyy-MM-dd HH:mm"));
-        table->setItem(row,3,dateItem);
+        dateItem->setToolTip(date.isValid() ? date.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString());
         if (m_selectedPaths.contains(entry.remotePath)) {
             for (int col=0;col<4;++col) table->item(row,col)->setSelected(true);
         }
+        ++filled;
+        // Small lists stay immediate; larger lists yield before delaying input.
+        if (m_visibleEntries.size() > 32 && (filled >= 128 || budget.elapsed() >= 4)) break;
     }
-    table->blockSignals(false);
-    table->setUpdatesEnabled(true);
-    if (preserveScroll) table->verticalScrollBar()->setValue(scrollValue);
-    syncChecks();
+    if (m_nextRenderRow < m_visibleEntries.size()) {
+        QTimer::singleShot(0, this, [this, generation] { fillRenderRows(generation); });
+        return;
+    }
+    table->verticalScrollBar()->setValue(m_renderScrollValue);
+    setRendering(false);
     updateCount();
 }
 void OpenListWindow::updateCount() {
@@ -1007,7 +1072,7 @@ void OpenListWindow::updateCount() {
     updateSelectionPanel();
 }
 void OpenListWindow::activate(int row) {
-    if (m_busy || row < 0 || row >= m_table->rowCount()) return;
+    if (m_busy || m_rendering || row < 0 || row >= m_table->rowCount() || !m_table->item(row,0)) return;
     const int index = m_table->item(row,0)->data(Qt::UserRole).toInt();
     if (index < 0 || index >= m_entries.size()) return;
     const auto entry = m_entries[index];
@@ -1044,7 +1109,7 @@ void OpenListWindow::clearSelectionState() {
     updateCount();
 }
 void OpenListWindow::startSelection(BatchMode mode) {
-    if (m_busy) return;
+    if (m_busy || m_rendering) return;
     QList<OpenList::Entry> selected;
     // 按勾选顺序收集，而不是按服务器列表顺序；批量下载和安装都沿用该顺序。
     for (const auto &path : m_selectionOrder) {
@@ -1147,6 +1212,7 @@ void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode
 void OpenListWindow::advanceBatch() {
     if (DeviceOperationLease::applicationShuttingDown()) return;
     if (!m_busy || m_downloading || m_installer->busy()) return;
+    clearRunProgress();
     const bool desktop = m_batchMode == BatchMode::DesktopTransfer;
     const bool phone = m_batchMode == BatchMode::PhoneTransfer;
     if (m_cancelled) {
@@ -1241,8 +1307,9 @@ void OpenListWindow::advanceBatch() {
     finish(summary,m_failed == 0);
 }
 void OpenListWindow::setBusy(bool busy) {
+    clearRunProgress();
     m_busy = busy; m_refresh->setEnabled(!busy && m_pending == 0); m_installSelected->setEnabled(!busy); m_transferSelected->setEnabled(!busy); m_transferDesktop->setEnabled(!busy); m_installMt->setEnabled(!busy);
-    m_table->setEnabled(!busy); m_search->setEnabled(!busy); m_up->setEnabled(!busy && !m_currentDirectory.isEmpty());
+    setRendering(m_rendering); m_search->setEnabled(!busy); m_up->setEnabled(!busy && !m_currentDirectory.isEmpty());
     m_cancel->setEnabled(busy && m_downloading);
     if (busy) {
         stylePill(m_statusPill, QStringLiteral("● 执行中"), "#B27317", "#FFF8EC", "#F8E9CE");
@@ -1474,6 +1541,25 @@ void OpenListWindow::showTaskView(int view) {
 }
 
 void OpenListWindow::updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer) {
+    m_pendingProgress.received = received;
+    m_pendingProgress.total = total;
+    m_pendingProgress.speed = speed;
+    m_pendingProgress.footer = footer;
+    m_hasPendingProgress = true;
+    if (!m_progressTimer->isActive()) m_progressTimer->start();
+}
+
+void OpenListWindow::clearRunProgress() {
+    m_progressTimer->stop();
+    m_hasPendingProgress = false;
+}
+
+void OpenListWindow::showRunProgress() {
+    if (!m_hasPendingProgress || !m_busy || (!m_downloading && !m_mtTask)) return;
+    m_hasPendingProgress = false;
+    const auto progress = m_pendingProgress;
+    const qint64 received = progress.received, total = progress.total;
+    const double speed = progress.speed;
     m_progress->setRange(0, total > 0 ? 100 : 0);
     if (total > 0) {
         const int percent = received >= total ? 100 : qMin(99, int(received * 100 / total));
@@ -1488,14 +1574,20 @@ void OpenListWindow::updateRunProgress(qint64 received, qint64 total, double spe
     if (speed > 1 && total > received)
         right += QStringLiteral(" · 剩余 %1s").arg(qMax<qint64>(1, qint64((total - received) / speed)));
     m_runStatsRight->setText(right);
-    m_status->setText(footer);
+    m_status->setText(progress.footer);
 }
 
 void OpenListWindow::rebuildQueue() {
     auto *layout = static_cast<QVBoxLayout*>(m_queueBox->layout());
-    while (QLayoutItem *item = layout->takeAt(0)) {
-        if (auto *widget = item->widget()) widget->deleteLater();
-        delete item;
+    bool sameQueue = m_queueRows.size() == m_queue.size();
+    for (int i = 0; sameQueue && i < m_queue.size(); ++i)
+        sameQueue = m_queueRows[i].path == m_queue[i].remotePath;
+    if (!sameQueue) {
+        while (QLayoutItem *item = layout->takeAt(0)) {
+            if (auto *widget = item->widget()) widget->deleteLater();
+            delete item;
+        }
+        m_queueRows.clear();
     }
     if (m_queue.isEmpty()) {
         m_queueBox->setVisible(false);
@@ -1510,11 +1602,34 @@ void OpenListWindow::rebuildQueue() {
     for (int i = 0; i < m_queue.size(); ++i) {
         const bool done = i < m_queueIndex - 1 || m_installingBatch;
         const bool active = !done && i == m_queueIndex - 1 && !m_installingBatch;
-        auto *row = new QWidget(m_queueBox);
-        row->setFixedHeight(QueueRowHeight);
-        if (active) activeRow = row;
-        auto *rowLayout = new QHBoxLayout(row); rowLayout->setContentsMargins(0,0,0,0); rowLayout->setSpacing(6);
-        auto *state = new QLabel(row); state->setFixedSize(14,14); state->setAlignment(Qt::AlignCenter);
+        if (i >= m_queueRows.size()) {
+            auto *row = new QWidget(m_queueBox);
+            row->setFixedHeight(QueueRowHeight);
+            auto *rowLayout = new QHBoxLayout(row); rowLayout->setContentsMargins(0,0,0,0); rowLayout->setSpacing(6);
+            auto *state = new QLabel(row); state->setFixedSize(14,14); state->setAlignment(Qt::AlignCenter);
+            auto *name = new QLabel(row);
+            auto *size = new QLabel(row);
+            size->setStyleSheet("font-size:9px;color:#B0BECB;");
+            rowLayout->addWidget(state); rowLayout->addWidget(name,1); rowLayout->addWidget(size);
+            layout->addWidget(row);
+            m_queueRows.append({row, state, name, size, m_queue[i].remotePath, QString(), -2, -1});
+        }
+        auto &queueRow = m_queueRows[i];
+        if (queueRow.title != m_queue[i].name) {
+            queueRow.title = m_queue[i].name;
+            queueRow.name->setText(QFontMetrics(queueRow.name->font()).elidedText(queueRow.title, Qt::ElideMiddle, 180));
+        }
+        if (queueRow.bytes != m_queue[i].size) {
+            queueRow.bytes = m_queue[i].size;
+            queueRow.size->setText(queueRow.bytes >= 0 ? QLocale().formattedDataSize(queueRow.bytes) : QStringLiteral("—"));
+        }
+        if (active) activeRow = queueRow.widget;
+        const int status = done ? 2 : active ? 1 : 0;
+        if (queueRow.status == status) continue;
+        queueRow.status = status;
+        auto *state = queueRow.state;
+        state->clear();
+        state->setStyleSheet(QString());
         if (done) {
             state->setPixmap(tilePixmap("check", QColor("#FFFFFF"), QColor("#25B970"), QColor(), 14, 7));
         } else {
@@ -1522,16 +1637,8 @@ void OpenListWindow::rebuildQueue() {
                 ? "border:1px solid #9CCAFB;background:#EEF7FF;border-radius:7px;"
                 : "border:1px solid #DDE8F2;background:#F8FBFD;border-radius:7px;");
         }
-        auto *name = new QLabel(row);
-        QFontMetrics metrics(name->font());
-        name->setText(metrics.elidedText(m_queue[i].name, Qt::ElideMiddle, 180));
-        name->setStyleSheet(QStringLiteral("font-size:9.5px;color:%1;%2").arg(
+        queueRow.name->setStyleSheet(QStringLiteral("font-size:9.5px;color:%1;%2").arg(
             active ? "#5D738A" : "#8FA0B1", active ? "font-weight:600;" : QString()));
-        auto *size = new QLabel(row);
-        size->setText(m_queue[i].size >= 0 ? QLocale().formattedDataSize(m_queue[i].size) : QStringLiteral("—"));
-        size->setStyleSheet("font-size:9px;color:#B0BECB;");
-        rowLayout->addWidget(state); rowLayout->addWidget(name,1); rowLayout->addWidget(size);
-        layout->addWidget(row);
     }
     layout->activate();
     // 内容高度由任务面板剩余空间约束；超出时滚动查看，不再压缩行或覆盖按钮。

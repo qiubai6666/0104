@@ -1,4 +1,5 @@
 #include "ougaflashwindow.h"
+#include "log-update-buffer.h"
 #include "ougaflashservice.h"
 #include "ougapreparation.h"
 #include "ougaromservice.h"
@@ -13,6 +14,7 @@
 #include <QGridLayout>
 #include <QGroupBox>
 #include <QHeaderView>
+#include <QHideEvent>
 #include <QIcon>
 #include <QKeyEvent>
 #include <QLabel>
@@ -121,19 +123,24 @@ void exclusiveOptions(const QList<QCheckBox *> &boxes, QObject *context) {
 class MarqueeCheckBox : public QCheckBox {
 public:
   explicit MarqueeCheckBox(QWidget *parent)
-      : QCheckBox("自动救砖模式", parent) {
+      : QCheckBox("自动救砖模式", parent), timer(this) {
     setToolTip("自动救砖模式");
     setAccessibleName(text());
     clock.start();
-    auto timer = new QTimer(this);
-    QObject::connect(timer, &QTimer::timeout, this, [this] {
-      if (isVisible())
-        update();
-    });
-    timer->start(33);
+    timer.setObjectName("ougaMarqueeTimer");
+    timer.setInterval(33);
+    QObject::connect(&timer, &QTimer::timeout, this, [this] { update(); });
   }
 
 protected:
+  void showEvent(QShowEvent *event) override {
+    QCheckBox::showEvent(event);
+    timer.start();
+  }
+  void hideEvent(QHideEvent *event) override {
+    timer.stop();
+    QCheckBox::hideEvent(event);
+  }
   void paintEvent(QPaintEvent *) override {
     QStyleOptionButton opt;
     initStyleOption(&opt);
@@ -157,6 +164,7 @@ protected:
 
 private:
   QElapsedTimer clock;
+  QTimer timer;
 };
 class CheckDelegate : public QStyledItemDelegate {
 public:
@@ -235,14 +243,11 @@ protected:
 
 class OugaFlashOverlay : public QWidget {
 public:
-  explicit OugaFlashOverlay(QWidget *parent) : QWidget(parent) {
+  explicit OugaFlashOverlay(QWidget *parent) : QWidget(parent), timer(this) {
     setObjectName("OugaFlashOverlay");
-    auto timer = new QTimer(this);
-    QObject::connect(timer, &QTimer::timeout, this, [this] {
-      if (isVisible())
-        update();
-    });
-    timer->start(250);
+    timer.setObjectName("ougaOverlayTimer");
+    timer.setInterval(250);
+    QObject::connect(&timer, &QTimer::timeout, this, [this] { update(); });
     hide();
   }
   void begin() {
@@ -259,6 +264,14 @@ public:
   }
 
 protected:
+  void showEvent(QShowEvent *event) override {
+    QWidget::showEvent(event);
+    timer.start();
+  }
+  void hideEvent(QHideEvent *event) override {
+    timer.stop();
+    QWidget::hideEvent(event);
+  }
   void paintEvent(QPaintEvent *) override {
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
@@ -300,6 +313,7 @@ private:
   int percent = 0;
   QString detail;
   QElapsedTimer clock;
+  QTimer timer;
 };
 
 OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
@@ -475,6 +489,7 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
   m_log->setObjectName("OugaFlashLogTextBox");
   m_log->setReadOnly(true);
   m_log->setMaximumBlockCount(5000);
+  m_logUpdates = new LogUpdateBuffer(m_log);
   m_log->setLineWrapMode(QPlainTextEdit::WidgetWidth);
   logs->addWidget(m_log);
   m_progress = new TransferProgress(m_canvas);
@@ -884,8 +899,7 @@ void OugaFlashWindow::log(const QString &message) {
     cursor.mergeCharFormat(content);
     cursor.setPosition(end);
   }
-  m_log->setTextCursor(cursor);
-  m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+  m_logUpdates->requestScroll();
 }
 void OugaFlashWindow::flashLogStart(const QString &title) {
   log(title + " ...");
@@ -911,7 +925,7 @@ void OugaFlashWindow::flashLogFinish(bool success) {
   const bool slot = m_flashLogBlock.text().contains("设置槽位：");
   cursor.insertText(success ? (slot ? "Done" : "OK") : "Error", format);
   m_flashLogBlock = QTextBlock();
-  m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+  m_logUpdates->requestScroll();
 }
 void OugaFlashWindow::flashNativeLog(const QString &text, bool error) {
   QTextCursor cursor(m_log->document());
@@ -932,8 +946,7 @@ void OugaFlashWindow::flashNativeLog(const QString &text, bool error) {
       cursor.mergeCharFormat(format);
     }
   }
-  m_log->setTextCursor(cursor);
-  m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+  m_logUpdates->requestScroll();
 }
 void OugaFlashWindow::payloadLogStart(const QString &name) {
   if (m_payloadLogBlocks.contains(name)) return;
@@ -960,7 +973,7 @@ void OugaFlashWindow::payloadLogFinish(const QString &name, bool success) {
   format.setForeground(QColor(success ? "#4F7F5B" : "#9A5558"));
   format.setFontWeight(QFont::Bold);
   cursor.insertText(success ? " OK" : " 失败", format);
-  m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+  m_logUpdates->requestScroll();
 }
 void OugaFlashWindow::display(const QVector<Partition> &images,
                               const QString &directory) {

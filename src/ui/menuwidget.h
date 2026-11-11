@@ -80,6 +80,7 @@ private:
     void cleanupAndExit();
     void openAuthorImage();
     void updateDeviceRow();
+    void scheduleDeviceRowUpdate();
     QString targetDisplayName() const;
     bool isTargetLocked() const;
     void refreshDeviceRowChrome();
@@ -116,6 +117,14 @@ private:
     ElidedLabel *deviceNameLabel = nullptr;
     DevicePicker *devicePicker = nullptr;
     bool deviceRowOpen = false;
+    bool deviceRowUpdatePending = false;
+    bool deviceChromeOpen = false;
+    bool deviceChromeLocked = false;
+    quint64 deviceChromePalette = 0;
+    qreal deviceChromeRatio = 0;
+    QString castIconTone;
+    quint64 castIconPalette = 0;
+    qreal castIconRatio = 0;
     QLabel *deviceToast = nullptr;
     QTimer *deviceToastTimer = nullptr;
     QHash<QWidget *, QString> pageTitles;

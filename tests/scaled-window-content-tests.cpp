@@ -9,6 +9,7 @@
 #include <QGraphicsProxyWidget>
 #include <QLineEdit>
 #include <QMimeData>
+#include <QMenu>
 #include <QPointer>
 #include <QPushButton>
 #include <QScrollBar>
@@ -247,6 +248,70 @@ private slots:
         settle();
         QCOMPARE(host.size(), QSize(360, 234));
         QCOMPARE(view.content()->size(), QSize(400, 260));
+    }
+
+    void popupTracksGeometryAcrossRepeatedOpenings()
+    {
+        Form form(0.90);
+        QVERIFY(form.show());
+        for (int opening = 0; opening < 3; ++opening) {
+            form.combo->showPopup();
+            settle();
+            auto *popup = form.combo->view()->window()->graphicsProxyWidget();
+            QVERIFY(popup);
+            auto insideViewport = [&] {
+                const QRect bounds = form.view->mapFromScene(popup->sceneBoundingRect()).boundingRect();
+                return form.view->viewport()->rect().adjusted(-1, -1, 1, 1).contains(bounds);
+            };
+            QVERIFY(insideViewport());
+            popup->setPos(QPointF(900, 700));
+            QTRY_VERIFY(insideViewport());
+            popup->resize(900, 700);
+            QTRY_VERIFY(insideViewport());
+            popup->setPos(QPointF(-300, -200));
+            QTRY_VERIFY(insideViewport());
+            form.combo->hidePopup();
+            settle();
+        }
+    }
+
+    void nestedMenuPopupsStayInsideScaledViewport()
+    {
+        Form form(0.95);
+        QVERIFY(form.show());
+        QMenu menu(form.button);
+        QMenu *nested = menu.addMenu(QStringLiteral("More actions"));
+        nested->addAction(QStringLiteral("Inspect selected partition"));
+        menu.popup(form.button->mapToGlobal(form.button->rect().bottomRight()));
+        settle();
+        nested->popup(menu.mapToGlobal(menu.rect().bottomRight()));
+        settle();
+        for (QMenu *entry : {&menu, nested}) {
+            auto *popup = entry->graphicsProxyWidget();
+            QVERIFY(popup);
+            QVERIFY(popup->isVisible());
+            const QRect bounds = form.view->mapFromScene(popup->sceneBoundingRect()).boundingRect();
+            QVERIFY(form.view->viewport()->rect().adjusted(-1, -1, 1, 1).contains(bounds));
+        }
+        nested->hide();
+        menu.hide();
+    }
+
+    void deletingPopupBeforeDeferredTrackingIsSafe()
+    {
+        Form form(0.90);
+        QVERIFY(form.show());
+        auto *combo = new QComboBox(form.view->content());
+        combo->addItems({QStringLiteral("First"), QStringLiteral("Second")});
+        combo->setGeometry(20, 20, 100, 24);
+        combo->show();
+        combo->showPopup();
+        delete combo;
+        settle();
+        QVERIFY(form.host.isVisible());
+        form.combo->showPopup();
+        settle();
+        QVERIFY(form.combo->view()->isVisible());
     }
 
     void transparentCornersStayTransparent()

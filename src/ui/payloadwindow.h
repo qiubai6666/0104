@@ -2,6 +2,7 @@
 #define PAYLOADWINDOW_H
 
 #include <atomic>
+#include <functional>
 
 #include <QDialog>
 #include <QCheckBox>
@@ -36,6 +37,12 @@ struct PayloadExtractionResult {
     // the user can download individual entries instead of failing.
     bool zipMode = false;
     QVector<OugaZipEntry> zipEntries;
+    // Local preflight shares the task watcher with extraction and commit.
+    bool manifestParsed = false;
+    QHash<QString, QByteArray> expectedHashes;
+    QHash<QString, quint64> expectedSizes;
+    QStringList missingPartitions;
+    quint64 generation = 0;
 };
 
 struct PayloadTaskState {
@@ -66,6 +73,7 @@ public:
     ~PayloadWindow();
 #ifdef ORANGE_PAYLOAD_TEST_HOOKS
     static void setOutputRootForTest(const QString &path);
+    static void setLocalProbeHookForTest(std::function<void()> hook);
 #endif
 
 protected:
@@ -85,10 +93,12 @@ private:
     void consumeProgressChunk(const QByteArray &chunk);
     void appendErrorOutput(const QByteArray &chunk);
     // 通用 ZIP 模式：无 payload.bin 的 OTA ZIP（如小米 .new.dat.br 包）。
-    bool tryEnterZipModeFromLocal(const QString &path);
+    void startLocalPreparation(const QString &path, const QStringList &targets);
     void enterZipMode(const QVector<OugaZipEntry> &entries, const QString &source);
     void leaveZipMode();
     void rebuildZipRows();
+    void appendZipRows(quint64 generation);
+    void clearZipRows();
     void updateZipSelection();
     QStringList selectedZipNames() const;
     void startZipDownload(const QString &source, const QStringList &names);
@@ -122,6 +132,8 @@ private:
     QVector<OugaZipEntry> m_zipEntries;
     QString m_zipSource;
     bool m_zipMode = false;
+    bool m_zipBuilding = false;
+    quint64 m_zipBuildGeneration = 0;
     int m_zipPanelIndex = -1;
     int m_stretchIndex = -1;
 
@@ -136,7 +148,10 @@ private:
     QHash<QString, quint64> m_expectedSizes;
     bool m_hasExpectedHashes = false;
     bool m_taskRunning = false;
+    bool m_preparingLocal = false;
+    quint64 m_taskGeneration = 0;
     bool m_localFinishHandled = false;
+    QString m_taskSource;
     QString m_outputPath;
     QStringList m_targets;
 };

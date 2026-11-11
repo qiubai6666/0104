@@ -14,6 +14,7 @@
 #include <QFontInfo>
 #include <QScreen>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QWindow>
 #include <QTemporaryDir>
 #include <QScopeGuard>
@@ -21,6 +22,7 @@
 #include <QTcpSocket>
 #include <QHostAddress>
 #include <QThread>
+#include <QSemaphore>
 #include <memory>
 #include <cstdio>
 #include <cstdlib>
@@ -353,6 +355,12 @@ private slots:
     void payloadRemoteHashMismatchKeepsOldImage();
     void payloadZipModeSwitchesAndDownloads();
     void payloadRemoteZipModeListsEntries();
+    void payloadLocalProbeRemainsResponsiveAndCapturesInputs();
+    void payloadLocalProbeCancellation_data();
+    void payloadLocalProbeCancellation();
+    void payloadLargeZipBuildYieldsAndPreservesSelection();
+    void payloadZipBuildCancellation_data();
+    void payloadZipBuildCancellation();
     void payloadWindowRendersNativeSurface();
     void ougaSingleWindowAndLease();
     void toolWorkspaceTabsKeepToolState();
@@ -365,6 +373,7 @@ private slots:
     void repairToolsEmbeddedPage();
     void hiddenEmbeddedPageReturnsHome();
     void visualFlashMenuAndSingleWindow();
+    void visualFlashLogKeepsPartitionResultsInOrder();
     void visualFlashReadbackRunsAndFinishes();
     void visualFlashReadbackStopsAsynchronously_data();
     void visualFlashReadbackStopsAsynchronously();
@@ -1047,6 +1056,7 @@ void DeviceOperationTests::payloadExtractionCancelsWithoutPublishing()
     QVERIFY(cancel);
     extract->click();
     QTRY_VERIFY_WITH_TIMEOUT(!extract->isEnabled(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(audit().contains(QStringLiteral("payload-dumper-go")), 5000);
     // 提取工具仍在运行时，正式旧镜像不能被预先删除或截断。
     QCOMPARE(readFile(output.path() + "/boot.img"), old);
     cancel->click();
@@ -1192,6 +1202,7 @@ void DeviceOperationTests::payloadZipModeSwitchesAndDownloads()
     extract->click();
 
     QTRY_COMPARE_WITH_TIMEOUT(extract->text(), QStringLiteral("开始下载"), 10000);
+    QTRY_VERIFY(window.findChild<QPushButton *>("PayloadZipSelectAll")->isEnabled());
     auto *zipPanel = window.findChild<QWidget *>("PayloadZipPanel");
     QVERIFY(zipPanel && zipPanel->isVisible());
     QVERIFY(!extract->isEnabled());
@@ -1241,6 +1252,7 @@ void DeviceOperationTests::payloadRemoteZipModeListsEntries()
     // switch to the entry list instead of reporting a missing payload.
     extract->click();
     QTRY_COMPARE_WITH_TIMEOUT(extract->text(), QStringLiteral("开始下载"), 15000);
+    QTRY_VERIFY(window.findChild<QPushButton *>("PayloadZipSelectAll")->isEnabled());
     QVERIFY(lastMessage.isEmpty());
     const QList<QWidget *> rows = window.findChildren<QWidget *>("PayloadZipRow");
     QCOMPARE(rows.size(), 2);
@@ -1256,6 +1268,224 @@ void DeviceOperationTests::payloadRemoteZipModeListsEntries()
     QVERIFY(lastMessage.isEmpty());
 }
 
+void DeviceOperationTests::payloadLocalProbeRemainsResponsiveAndCapturesInputs()
+{
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    const QByteArray image = payloadTestImage();
+    QVERIFY(putFile(fixturePath + "/expected-boot.img", image));
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", image)));
+    auto entered = QSharedPointer<std::atomic_int>::create(0);
+    auto gate = QSharedPointer<QSemaphore>::create();
+    PayloadWindow::setLocalProbeHookForTest([entered, gate] {
+        entered->fetch_add(1);
+        gate->tryAcquire(1, 5000);
+    });
+    const auto release = qScopeGuard([gate] {
+        gate->release(10);
+        PayloadWindow::setLocalProbeHookForTest({});
+    });
+    PayloadWindow window;
+    window.show();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(fixturePath + "/payload.bin");
+    auto *targets = window.findChild<QLineEdit *>("PayloadCustomPartitionsEdit");
+    targets->setText("boot");
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    int beats = 0;
+    QTimer heartbeat;
+    connect(&heartbeat, &QTimer::timeout, &window, [&] { ++beats; });
+    heartbeat.start(1);
+    QElapsedTimer clickTime;
+    clickTime.start();
+    extract->click();
+    QVERIFY2(clickTime.elapsed() < 1000, "Local preflight blocked the click handler");
+    QTRY_COMPARE(entered->load(), 1);
+    QTRY_VERIFY(beats >= 2);
+    QVERIFY(!extract->isEnabled());
+    QVERIFY(QMetaObject::invokeMethod(&window, "onExtractClicked", Qt::DirectConnection));
+    QCOMPARE(entered->load(), 1);
+    targets->setText("vendor"); // An active task must retain its original selection.
+    QSignalSpy finished(&window, &QDialog::finished);
+    gate->release();
+    QTRY_COMPARE_WITH_TIMEOUT(finished.count(), 1, 10000);
+    QCOMPARE(readFile(output.path() + "/boot.img"), image);
+    QVERIFY(!QFile::exists(output.path() + "/vendor.img"));
+    QCOMPARE(entered->load(), 1);
+    QVERIFY(lastMessage.isEmpty());
+}
+
+void DeviceOperationTests::payloadLocalProbeCancellation_data()
+{
+    QTest::addColumn<QString>("action");
+    QTest::newRow("change-source") << QString("change-source");
+    QTest::newRow("close") << QString("close");
+    QTest::newRow("destroy") << QString("destroy");
+}
+
+void DeviceOperationTests::payloadLocalProbeCancellation()
+{
+    QFETCH(QString, action);
+    QTemporaryDir output;
+    QVERIFY(output.isValid());
+    PayloadWindow::setOutputRootForTest(output.path());
+    QVERIFY(putFile(fixturePath + "/payload.bin", payloadWithImage("boot", payloadTestImage())));
+    QVERIFY(putFile(fixturePath + "/next.zip", storedZip({{"next.img", "next"}})));
+    auto entered = QSharedPointer<std::atomic_bool>::create(false);
+    auto gate = QSharedPointer<QSemaphore>::create();
+    PayloadWindow::setLocalProbeHookForTest([entered, gate] {
+        entered->store(true);
+        gate->tryAcquire(1, 5000);
+    });
+    const auto release = qScopeGuard([gate] {
+        gate->release(10);
+        PayloadWindow::setLocalProbeHookForTest({});
+    });
+    std::unique_ptr<PayloadWindow> window(new PayloadWindow);
+    window->show();
+    auto *source = window->findChild<QLineEdit *>("PayloadUrlEdit");
+    source->setText(fixturePath + "/payload.bin");
+    window->findChild<QLineEdit *>("PayloadCustomPartitionsEdit")->setText("boot");
+    auto *extract = window->findChild<QPushButton *>("PayloadExtractButton");
+    extract->click();
+    QTRY_VERIFY(entered->load());
+    auto *watcher = window->findChild<QFutureWatcherBase *>();
+    QVERIFY(watcher);
+    const auto future = static_cast<QFutureWatcher<PayloadExtractionResult> *>(watcher)->future();
+    if (action == "change-source") source->setText(fixturePath + "/next.zip");
+    else if (action == "close") window->close();
+    else window.reset();
+    gate->release();
+    QTRY_VERIFY_WITH_TIMEOUT(future.isFinished(), 5000);
+    if (window) {
+        QTRY_VERIFY(extract->isEnabled());
+        QCOMPARE(window->findChildren<QWidget *>("PayloadZipRow").size(), 0);
+        if (action == "close") QVERIFY(!window->isVisible());
+    }
+    QVERIFY(!audit().contains(QStringLiteral("payload-dumper-go")));
+    QVERIFY(!QFile::exists(output.path() + "/boot.img"));
+    QVERIFY(lastMessage.isEmpty());
+    if (action == "change-source") {
+        PayloadWindow::setLocalProbeHookForTest({});
+        extract->click();
+        QTRY_VERIFY(window->findChild<QPushButton *>("PayloadZipSelectAll")->isEnabled());
+        const auto rows = window->findChildren<QWidget *>("PayloadZipRow");
+        QCOMPARE(rows.size(), 1);
+        QCOMPARE(rows.first()->accessibleName(), QStringLiteral("next.img"));
+    }
+}
+
+void DeviceOperationTests::payloadLargeZipBuildYieldsAndPreservesSelection()
+{
+    constexpr int entryCount = 1024;
+    QVector<QPair<QByteArray, QByteArray>> entries;
+    for (int i = 0; i < entryCount; ++i)
+        entries.append({QByteArray("folder/item-") + QByteArray::number(i) + ".img", "data"});
+    QVERIFY(putFile(fixturePath + "/large.zip", storedZip(entries)));
+    QWidget host;
+    host.setFixedSize(UIHelper::ControlCenterWidth, UIHelper::ControlCenterHeight);
+    auto *layout = new QVBoxLayout(&host);
+    PayloadWindow window(&host);
+    layout->addWidget(&window);
+    host.show();
+    auto *extract = window.findChild<QPushButton *>("PayloadExtractButton");
+    auto *all = window.findChild<QPushButton *>("PayloadZipSelectAll");
+    auto *clear = window.findChild<QPushButton *>("PayloadZipClear");
+    auto *panel = window.findChild<QWidget *>("PayloadZipPanel");
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(fixturePath + "/large.zip");
+    int buildBeats = 0;
+    bool sawPartial = false;
+    QElapsedTimer gaps;
+    qint64 maxGap = 0;
+    gaps.start();
+    QTimer heartbeat;
+    connect(&heartbeat, &QTimer::timeout, &window, [&] {
+        const qint64 gap = gaps.restart();
+        if (!panel->isVisible() || all->isEnabled()) return;
+        maxGap = qMax(maxGap, gap);
+        ++buildBeats;
+        const int rows = window.findChildren<QWidget *>("PayloadZipRow").size();
+        sawPartial |= rows > 0 && rows < entryCount;
+    });
+    heartbeat.start(1);
+    extract->click();
+    QTRY_VERIFY_WITH_TIMEOUT(panel->isVisible() && all->isEnabled(), 30000);
+    heartbeat.stop();
+    QCOMPARE(window.findChildren<QWidget *>("PayloadZipRow").size(), entryCount);
+    QVERIFY(sawPartial);
+    QVERIFY(buildBeats >= 2);
+    QVERIFY2(maxGap < 1000, qPrintable(QString("ZIP build heartbeat gap: %1 ms").arg(maxGap)));
+    auto *rowsHost = window.findChild<QWidget *>("PayloadZipRowsHost");
+    QVERIFY(rowsHost->updatesEnabled());
+    QVERIFY(rowsHost->layout()->isEnabled());
+    QVERIFY(!extract->isEnabled());
+    QVERIFY(!clear->isEnabled());
+    all->click();
+    QVERIFY(extract->isEnabled());
+    QVERIFY(clear->isEnabled());
+    QVERIFY(window.findChild<QLabel *>("PayloadZipCount")->text().contains("1024"));
+    QVERIFY(window.findChild<QLabel *>("PayloadZipTotal")->text().contains("4.0 KB"));
+    clear->click();
+    QVERIFY(!extract->isEnabled());
+    QVERIFY(!clear->isEnabled());
+    QVERIFY(all->isEnabled());
+    qInfo("ZIP UI fixture: entries=%d, build heartbeats=%d, max gap=%lld ms", entryCount, buildBeats, maxGap);
+    QElapsedTimer clearTime;
+    clearTime.start();
+    window.findChild<QLineEdit *>("PayloadUrlEdit")->setText(fixturePath + "/next.zip");
+    QVERIFY2(clearTime.elapsed() < 1000, "Leaving a completed ZIP directory blocked the UI");
+    QCOMPARE(window.findChildren<QWidget *>("PayloadZipRow").size(), 0);
+}
+
+void DeviceOperationTests::payloadZipBuildCancellation_data()
+{
+    QTest::addColumn<bool>("closeWindow");
+    QTest::newRow("change-source") << false;
+    QTest::newRow("close") << true;
+}
+
+void DeviceOperationTests::payloadZipBuildCancellation()
+{
+    QFETCH(bool, closeWindow);
+    QVector<QPair<QByteArray, QByteArray>> entries;
+    for (int i = 0; i < 1024; ++i)
+        entries.append({QByteArray("item-") + QByteArray::number(i) + ".img", "data"});
+    QVERIFY(putFile(fixturePath + "/large.zip", storedZip(entries)));
+    PayloadWindow window;
+    window.show();
+    auto *source = window.findChild<QLineEdit *>("PayloadUrlEdit");
+    source->setText(fixturePath + "/large.zip");
+    bool cancelledPartial = false;
+    bool actionsLocked = false;
+    QTimer interrupt;
+    connect(&interrupt, &QTimer::timeout, &window, [&] {
+        const int count = window.findChildren<QWidget *>("PayloadZipRow").size();
+        if (count == 0 || count >= entries.size()) return;
+        actionsLocked = !window.findChild<QPushButton *>("PayloadExtractButton")->isEnabled() &&
+            !window.findChild<QPushButton *>("PayloadZipSelectAll")->isEnabled() &&
+            !window.findChild<QPushButton *>("PayloadZipClear")->isEnabled();
+        auto *rowsHost = window.findChild<QWidget *>("PayloadZipRowsHost");
+        actionsLocked &= !rowsHost->updatesEnabled() && !rowsHost->layout()->isEnabled();
+        interrupt.stop();
+        cancelledPartial = true;
+        if (closeWindow) window.close();
+        else source->setText(fixturePath + "/another.zip");
+    });
+    interrupt.start(1);
+    window.findChild<QPushButton *>("PayloadExtractButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(cancelledPartial, 10000);
+    QVERIFY(actionsLocked);
+    QTest::qWait(40);
+    QCOMPARE(window.findChildren<QWidget *>("PayloadZipRow").size(), 0);
+    QVERIFY(!window.findChild<QWidget *>("PayloadZipPanel")->isVisible());
+    QVERIFY(window.findChild<QPushButton *>("PayloadExtractButton")->isEnabled());
+    auto *rowsHost = window.findChild<QWidget *>("PayloadZipRowsHost");
+    QVERIFY(rowsHost->updatesEnabled());
+    QVERIFY(rowsHost->layout()->isEnabled());
+    if (closeWindow) QVERIFY(!window.isVisible());
+    QVERIFY(lastMessage.isEmpty());
+}
+
 void DeviceOperationTests::payloadWindowRendersNativeSurface()
 {
     if (QGuiApplication::platformName() != QStringLiteral("windows")) {
@@ -1268,13 +1498,45 @@ void DeviceOperationTests::payloadWindowRendersNativeSurface()
     QTest::qWait(100);
     const QPixmap shot = window.grab();
     QVERIFY(!shot.isNull());
-    QVERIFY(shot.width() >= 300);
+    QVERIFY2(shot.width() >= UIHelper::DrawerWidth,
+             qPrintable(QString("Native payload width: %1").arg(shot.width())));
     QVERIFY(shot.height() >= 200);
     const QString directory = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
     if (!directory.isEmpty()) {
         QVERIFY(QDir().mkpath(directory));
         QVERIFY(shot.save(directory + "/payload-safety.png"));
     }
+}
+
+void DeviceOperationTests::visualFlashLogKeepsPartitionResultsInOrder()
+{
+    VisualFlashWindow window;
+    window.m_autoReadDone = true;
+    window.show();
+    auto *service = window.m_service;
+    emit service->log(QStringLiteral("before steps"));
+    emit service->itemStarted(QStringLiteral("boot"), QStringLiteral("write"));
+    emit service->log(QStringLiteral("between steps"));
+    emit service->itemStarted(QStringLiteral("vendor"), QStringLiteral("write"));
+    emit service->log(QStringLiteral("after starts"));
+    emit service->itemFinished(QStringLiteral("vendor"), false, QStringLiteral("vendor failure"));
+    emit service->itemFinished(QStringLiteral("boot"), true, QString());
+    const QString text = window.m_log->toPlainText();
+    const auto lines = text.split(QLatin1Char('\n'));
+    QCOMPARE(lines.size(), 6);
+    QVERIFY(lines.at(0).endsWith(QStringLiteral("before steps")));
+    QVERIFY(lines.at(1).endsWith(QStringLiteral("[write] boot ... OK")));
+    QVERIFY(lines.at(2).endsWith(QStringLiteral("between steps")));
+    QVERIFY(lines.at(3).endsWith(QStringLiteral("[write] vendor ... Error")));
+    QVERIFY(lines.at(4).endsWith(QStringLiteral("after starts")));
+    QVERIFY(lines.at(5).endsWith(QStringLiteral("vendor：vendor failure")));
+    QTest::qWait(70);
+    QCOMPARE(window.m_log->toPlainText(), text);
+    for (int i = 0; i < 100; ++i)
+        emit service->log(QStringLiteral("tail-%1").arg(i));
+    emit service->finished(false, QStringLiteral("finished summary"));
+    QCOMPARE(window.m_log->verticalScrollBar()->value(), window.m_log->verticalScrollBar()->maximum());
+    QVERIFY(window.m_log->toPlainText().endsWith(QStringLiteral("finished summary")));
 }
 
 void DeviceOperationTests::ougaSingleWindowAndLease()
@@ -2979,6 +3241,7 @@ void DeviceOperationTests::cleanup()
     manager->setDetectedDevice(DeviceManager::None, {});
     manager->m_snapshot = {};
     PayloadWindow::setOutputRootForTest(QString());
+    PayloadWindow::setLocalProbeHookForTest({});
     fixture.reset();
     QVERIFY2(!sessionLeaked, "CMD console session leaked across tests");
 }

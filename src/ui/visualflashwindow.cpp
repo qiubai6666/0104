@@ -1,4 +1,5 @@
 #include "visualflashwindow.h"
+#include "log-update-buffer.h"
 
 #include "devicemanager.h"
 #include "elidedlabel.h"
@@ -312,6 +313,7 @@ void VisualFlashWindow::setupUi()
     m_log->setObjectName(QStringLiteral("VisualFlashLogTextBox"));
     m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(4000);
+    m_logUpdates = new LogUpdateBuffer(m_log);
     QFont mono(QStringLiteral("Cascadia Mono"));
     mono.setStyleHint(QFont::Monospace);
     mono.setPixelSize(11);
@@ -1110,6 +1112,7 @@ void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
     }
     m_status->setText(summary);
     appendLog(summary);
+    m_logUpdates->flush();
     if (!m_backupDirectory.isEmpty()) {
         if (success)
             QDesktopServices::openUrl(QUrl::fromLocalFile(m_backupDirectory));
@@ -1133,8 +1136,7 @@ void VisualFlashWindow::appendLog(const QString &text)
     QTextCharFormat content;
     content.setForeground(logColor(line));
     cursor.insertText(line, content);
-    m_log->setTextCursor(cursor);
-    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    m_logUpdates->requestScroll();
 }
 
 void VisualFlashWindow::beginStep(const QString &partition, const QString &action)
@@ -1154,8 +1156,7 @@ void VisualFlashWindow::beginStep(const QString &partition, const QString &actio
     body.setForeground(QColor(QStringLiteral("#334155")));
     cursor.insertText(partition + QStringLiteral(" ..."), body);
     m_stepBlocks.insert(partition, m_log->document()->lastBlock());
-    m_log->setTextCursor(cursor);
-    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    m_logUpdates->requestScroll();
     m_model->setStatus(partition, VisualFlash::RowStatus::Running);
     m_status->setText(QStringLiteral("%1 %2 …").arg(action, partition));
     updateActions();
@@ -1173,7 +1174,7 @@ void VisualFlashWindow::endStep(const QString &partition, bool success,
                                             : QStringLiteral("#D64545")));
         format.setFontWeight(QFont::Bold);
         cursor.insertText(success ? QStringLiteral(" OK") : QStringLiteral(" Error"), format);
-        m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+        m_logUpdates->requestScroll();
     }
     if (!success && !detail.isEmpty() && detail != QStringLiteral("已跳过"))
         appendLog(QStringLiteral("%1：%2").arg(partition, detail));

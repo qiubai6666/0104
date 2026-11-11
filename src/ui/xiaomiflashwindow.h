@@ -9,6 +9,7 @@ class QPushButton;
 class QRadioButton;
 class QProgressBar;
 class QPlainTextEdit;
+class LogUpdateBuffer;
 class XiaomiFlashWindow : public QWidget {
     Q_OBJECT
 public:
@@ -26,6 +27,7 @@ private:
     QProgressBar *m_progress;
     QLabel *m_status, *m_warning;
     QPlainTextEdit *m_log;
+    LogUpdateBuffer *m_logUpdates;
     Xiaomi::Mode mode() const;
     void startFlash();
     void setBusy(bool busy);

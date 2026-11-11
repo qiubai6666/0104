@@ -84,6 +84,8 @@ private:
     void beginListing();
     void refresh();
     void render(bool preserveScroll = false);
+    void fillRenderRows(quint64 generation);
+    void setRendering(bool rendering);
     void setListingEntries(const QList<OpenList::Entry> &entries);
     bool appendListingEntries(const QList<OpenList::Entry> &entries);
     void rebuildEntryIndexes();
@@ -109,11 +111,30 @@ private:
     mutable QHash<QString, QPixmap> m_glyphCache;
     mutable QHash<QString, QPixmap> m_tileCache;
     QTimer *m_renderTimer = nullptr;
+    QTimer *m_searchTimer = nullptr;
+    QList<int> m_visibleEntries;
+    int m_nextRenderRow = 0, m_renderScrollValue = 0;
+    quint64 m_renderGeneration = 0;
+    bool m_rendering = false;
     void syncChecks();
     void updateSelectionPanel();
     void showTaskView(int view); // 0 空闲选择 / 1 执行中 / 2 结束态。
     void updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer);
+    void showRunProgress();
+    void clearRunProgress();
+    QTimer *m_progressTimer = nullptr;
+    struct RunProgress { qint64 received = 0, total = 0; double speed = 0; QString footer; };
+    RunProgress m_pendingProgress;
+    bool m_hasPendingProgress = false;
     void rebuildQueue();
+    struct QueueRow {
+        QWidget *widget;
+        QLabel *state, *name, *size;
+        QString path, title;
+        qint64 bytes;
+        int status;
+    };
+    QList<QueueRow> m_queueRows;
     void appendLogHtml(const LogEntry &entry);
     void renderLog();
     void setLogFilter(int filter);

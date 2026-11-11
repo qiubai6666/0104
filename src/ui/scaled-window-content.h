@@ -3,6 +3,7 @@
 
 #include <QGraphicsView>
 #include <QPointer>
+#include <QVector>
 
 class QGraphicsProxyWidget;
 
@@ -28,14 +29,18 @@ protected:
 private:
     void synchronizeContentSize();
     void updateSceneGeometry();
+    void trackPopup(QWidget *widget);
+    void schedulePopupConstraints();
     void constrainPopups();
 
     QPointer<QWidget> m_host;
     QPointer<QWidget> m_content;
     QPointer<QGraphicsProxyWidget> m_proxy;
+    QVector<QPointer<QGraphicsProxyWidget>> m_popups;
     qreal m_scale;
     bool m_synchronizing = false;
     bool m_constrainingPopups = false;
+    bool m_popupConstraintsPending = false;
 };
 
 #endif // SCALED_WINDOW_CONTENT_H

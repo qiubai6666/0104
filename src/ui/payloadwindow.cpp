@@ -6,6 +6,7 @@
 #include <QCryptographicHash>
 #include <QCoreApplication>
 #include <QEnterEvent>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QFontMetrics>
@@ -36,6 +37,7 @@ namespace {
 #ifdef ORANGE_PAYLOAD_TEST_HOOKS
 QString s_outputRootOverride;
 bool s_openOutput = true;
+std::function<void()> s_localProbeHook;
 #endif
 
 constexpr qint64 copyChunkSize = 1024 * 1024;
@@ -81,6 +83,36 @@ bool validExpectedHashes(const QHash<QString, QByteArray> &hashes,
             return false;
     }
     return true;
+}
+
+PayloadExtractionResult prepareLocalSource(
+    const QString &source, const QStringList &targets,
+    const QSharedPointer<PayloadTaskState> &state, quint64 generation)
+{
+    PayloadExtractionResult result;
+    result.generation = generation;
+    if (state->cancel.load()) {
+        result.cancelled = true;
+        return result;
+    }
+    OugaLocalFileReader reader(source, nullptr);
+    quint64 offset = 0, size = 0;
+    if (reader.valid() && OugaPayloadExtractor::locate(reader, &offset, &size) ==
+                              OugaPayloadExtractor::Zip::Other &&
+        !state->cancel.load()) {
+        if (OugaZipArchive::list(reader, &result.zipEntries) ==
+                OugaZipArchive::List::Ok && !result.zipEntries.isEmpty())
+            result.zipMode = true;
+    }
+    if (!result.zipMode && !targets.isEmpty() && !state->cancel.load()) {
+        const LocalExpected expected = readLocalExpected(source, targets);
+        result.manifestParsed = expected.parsed;
+        result.expectedHashes = expected.hashes;
+        result.expectedSizes = expected.sizes;
+        result.missingPartitions = expected.missing;
+    }
+    result.cancelled = state->cancel.load();
+    return result;
 }
 
 PayloadExtractionResult commitStagedImages(
@@ -487,6 +519,11 @@ void PayloadWindow::setOutputRootForTest(const QString &path)
     s_outputRootOverride = path;
     s_openOutput = path.isEmpty();
 }
+
+void PayloadWindow::setLocalProbeHookForTest(std::function<void()> hook)
+{
+    s_localProbeHook = std::move(hook);
+}
 #endif
 
 void PayloadWindow::setupUI()
@@ -628,10 +665,12 @@ void PayloadWindow::setupUI()
         "QPushButton:disabled { color:#A9C7F1; }");
     zipSelectAllButton = new QPushButton("全选", zipHead);
     zipSelectAllButton->setObjectName("PayloadZipSelectAll");
+    zipSelectAllButton->setEnabled(false);
     zipSelectAllButton->setStyleSheet(zipLinkStyle);
     zipSelectAllButton->setCursor(Qt::PointingHandCursor);
     zipClearButton = new QPushButton("清空", zipHead);
     zipClearButton->setObjectName("PayloadZipClear");
+    zipClearButton->setEnabled(false);
     zipClearButton->setStyleSheet(zipLinkStyle);
     zipClearButton->setCursor(Qt::PointingHandCursor);
     zipHeadLayout->addWidget(zipListTitle);
@@ -661,6 +700,7 @@ void PayloadWindow::setupUI()
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical"
         " { background:transparent; }"));
     zipRowsHost = new QWidget(zipScroll);
+    zipRowsHost->setObjectName("PayloadZipRowsHost");
     zipRowsLayout = new QVBoxLayout(zipRowsHost);
     zipRowsLayout->setContentsMargins(0, 0, 0, 0);
     zipRowsLayout->setSpacing(0);
@@ -698,6 +738,8 @@ void PayloadWindow::setupUI()
         updateZipSelection();
     });
     connect(urlEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
+        if (m_preparingLocal && text.trimmed() != m_taskSource)
+            requestCancellation();
         if (m_zipMode && !m_taskRunning &&
             text.trimmed() != m_zipSource)
             leaveZipMode();
@@ -833,12 +875,13 @@ QString PayloadWindow::getOutputPath()
 void PayloadWindow::reject()
 {
     requestCancellation();
+    if (m_zipBuilding) leaveZipMode();
     QDialog::reject();
 }
 
 void PayloadWindow::onExtractClicked()
 {
-    if (m_taskRunning)
+    if (m_taskRunning || m_zipBuilding)
         return;
 
     QString url = urlEdit->text().trimmed();
@@ -881,41 +924,39 @@ void PayloadWindow::onExtractClicked()
 
     const bool remote = url.startsWith("http://", Qt::CaseInsensitive) ||
                         url.startsWith("https://", Qt::CaseInsensitive);
-    // 本地 ZIP 若没有可用的 payload.bin，直接切到通用 ZIP 列表，
-    // 而不是等外部工具失败后再报错。
-    if (!remote && tryEnterZipModeFromLocal(url))
-        return;
-    if (!remote && targets.isEmpty()) {
-        QMessageBox::warning(this, "警告", "请至少勾选一个镜像或输入自定义分区名！");
-        return;
-    }
-
     // 远程链接：HTTP Range 流式云提取，不落盘完整文件。
     if (remote) {
         startRemoteExtraction(url, targets);
         return;
     }
 
-    runExtractor(url, targets);
+    startLocalPreparation(url, targets);
 }
 
-bool PayloadWindow::tryEnterZipModeFromLocal(const QString &path)
+void PayloadWindow::startLocalPreparation(const QString &path,
+                                          const QStringList &targets)
 {
-    OugaLocalFileReader reader(path, nullptr);
-    if (!reader.valid())
-        return false;
-    quint64 offset = 0, size = 0;
-    // Only a ZIP that cannot be read in place needs the directory list; a
-    // STORED payload.bin keeps the existing external-tool path.
-    if (OugaPayloadExtractor::locate(reader, &offset, &size) !=
-        OugaPayloadExtractor::Zip::Other)
-        return false;
-    QVector<OugaZipEntry> entries;
-    if (OugaZipArchive::list(reader, &entries) != OugaZipArchive::List::Ok ||
-        entries.isEmpty())
-        return false;
-    enterZipMode(entries, path);
-    return true;
+    m_taskSource = path;
+    m_targets = targets;
+    beginTask();
+    m_preparingLocal = true;
+    extractButton->setText(QStringLiteral("读取中..."));
+    progressBar->setRange(0, 0);
+    const auto state = m_state;
+    const quint64 generation = m_taskGeneration;
+#ifdef ORANGE_PAYLOAD_TEST_HOOKS
+    const auto hook = s_localProbeHook;
+#endif
+    m_watcher->setFuture(QtConcurrent::run([path, targets, state, generation
+#ifdef ORANGE_PAYLOAD_TEST_HOOKS
+                                           , hook
+#endif
+    ] {
+#ifdef ORANGE_PAYLOAD_TEST_HOOKS
+        if (hook) hook();
+#endif
+        return prepareLocalSource(path, targets, state, generation);
+    }));
 }
 
 void PayloadWindow::enterZipMode(const QVector<OugaZipEntry> &entries,
@@ -945,17 +986,11 @@ void PayloadWindow::leaveZipMode()
     if (!m_zipMode)
         return;
     m_zipMode = false;
+    m_zipBuilding = false;
+    ++m_zipBuildGeneration;
     m_zipSource.clear();
     m_zipEntries.clear();
-    while (QLayoutItem *item = zipRowsLayout->takeAt(0)) {
-        if (QWidget *widget = item->widget()) {
-            widget->hide();
-            widget->setParent(nullptr);
-            widget->deleteLater();
-        }
-        delete item;
-    }
-    m_zipRows.clear();
+    clearZipRows();
     zipPanel->hide();
     payloadSection->show();
     if (m_zipPanelIndex >= 0)
@@ -969,8 +1004,10 @@ void PayloadWindow::leaveZipMode()
     infoLabel->setText(QStringLiteral("输出路径：桌面/IMG 文件夹"));
 }
 
-void PayloadWindow::rebuildZipRows()
+void PayloadWindow::clearZipRows()
 {
+    zipRowsLayout->setEnabled(false);
+    zipRowsHost->setUpdatesEnabled(false);
     while (QLayoutItem *item = zipRowsLayout->takeAt(0)) {
         if (QWidget *widget = item->widget()) {
             widget->hide();
@@ -980,14 +1017,56 @@ void PayloadWindow::rebuildZipRows()
         delete item;
     }
     m_zipRows.clear();
-    for (int i = 0; i < m_zipEntries.size(); ++i) {
+    zipRowsLayout->setEnabled(true);
+    zipRowsHost->setUpdatesEnabled(true);
+    zipSelectAllButton->setEnabled(false);
+    zipClearButton->setEnabled(false);
+}
+
+void PayloadWindow::rebuildZipRows()
+{
+    clearZipRows();
+    m_zipBuilding = true;
+    const quint64 generation = ++m_zipBuildGeneration;
+    // Lay out the completed directory once; activating after each batch
+    // repeatedly measures every row and becomes costly for large archives.
+    zipRowsLayout->setEnabled(false);
+    zipRowsHost->setUpdatesEnabled(false);
+    zipRowsLayout->addStretch(1);
+    QTimer::singleShot(0, this, [this, generation] { appendZipRows(generation); });
+}
+
+void PayloadWindow::appendZipRows(quint64 generation)
+{
+    if (!m_zipMode || !m_zipBuilding || generation != m_zipBuildGeneration)
+        return;
+    QElapsedTimer budget;
+    budget.start();
+    int added = 0;
+    while (m_zipRows.size() < m_zipEntries.size() && added < 32 &&
+           (added == 0 || budget.elapsed() < 4)) {
+        const int i = m_zipRows.size();
         auto *row = new ZipEntryRow(
             i, m_zipEntries[i].name, m_zipEntries[i].uncompressed,
             [this] { updateZipSelection(); }, zipRowsHost);
         m_zipRows << row;
-        zipRowsLayout->addWidget(row);
+        // Keep layout insertion from queuing a show for every row. Polish and
+        // show within this batch so the remaining work obeys the same budget.
+        row->hide();
+        zipRowsLayout->insertWidget(zipRowsLayout->count() - 1, row);
+        row->ensurePolished();
+        row->show();
+        ++added;
     }
-    zipRowsLayout->addStretch(1);
+    if (m_zipRows.size() < m_zipEntries.size()) {
+        QTimer::singleShot(0, this, [this, generation] { appendZipRows(generation); });
+        return;
+    }
+    m_zipBuilding = false;
+    zipRowsLayout->setEnabled(true);
+    zipRowsLayout->activate();
+    zipRowsHost->setUpdatesEnabled(true);
+    updateZipSelection();
 }
 
 void PayloadWindow::updateZipSelection()
@@ -1004,10 +1083,10 @@ void PayloadWindow::updateZipSelection()
         QStringLiteral("已选 <b>%1</b> 项").arg(count));
     zipTotalLabel->setText(
         QStringLiteral("合计 <b>%1</b>").arg(humanSize(total)));
-    zipSelectAllButton->setEnabled(count < m_zipRows.size());
-    zipClearButton->setEnabled(count > 0);
+    zipSelectAllButton->setEnabled(!m_zipBuilding && !m_taskRunning && count < m_zipRows.size());
+    zipClearButton->setEnabled(!m_zipBuilding && !m_taskRunning && count > 0);
     if (m_zipMode)
-        extractButton->setEnabled(count > 0 && !m_taskRunning);
+        extractButton->setEnabled(count > 0 && !m_taskRunning && !m_zipBuilding);
 }
 
 QStringList PayloadWindow::selectedZipNames() const
@@ -1023,6 +1102,7 @@ QStringList PayloadWindow::selectedZipNames() const
 void PayloadWindow::startZipDownload(const QString &source,
                                      const QStringList &names)
 {
+    m_taskSource = source;
     m_outputPath = getOutputPath();
     m_targets = names;
     beginTask();
@@ -1123,7 +1203,9 @@ void PayloadWindow::startZipDownload(const QString &source,
 
 void PayloadWindow::beginTask()
 {
+    ++m_taskGeneration;
     m_taskRunning = true;
+    m_preparingLocal = false;
     m_localFinishHandled = false;
     m_progressBuffer.clear();
     m_stderrTail.clear();
@@ -1135,6 +1217,7 @@ void PayloadWindow::beginTask()
     progressBar->setValue(0);
     progressBar->show();
     m_progressTimer->start();
+    if (m_zipMode) updateZipSelection();
 }
 
 void PayloadWindow::completeTask(const PayloadExtractionResult &result)
@@ -1142,6 +1225,7 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
     if (!m_taskRunning)
         return;
     m_taskRunning = false;
+    m_preparingLocal = false;
     m_progressTimer->stop();
     if (m_localProcess) {
         m_localProcess->disconnect(this);
@@ -1159,12 +1243,8 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
     infoLabel->setText(m_zipMode
         ? QStringLiteral("输出路径：桌面/IMG 文件夹（保留 ZIP 内目录结构）")
         : QStringLiteral("输出路径：桌面/IMG 文件夹"));
+    if (m_zipMode) updateZipSelection();
 
-    // 源是无 payload.bin 的 OTA ZIP：切换为条目下载列表，不算失败。
-    if (result.zipMode) {
-        enterZipMode(result.zipEntries, urlEdit->text().trimmed());
-        return;
-    }
     if (result.cancelled) {
         if (!result.committed.isEmpty()) {
             QMessageBox::information(this, "已取消",
@@ -1173,6 +1253,12 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
                      : QStringLiteral("提取已取消。以下镜像在取消前已完成安全替换：\n%1"))
                     .arg(result.committed.join(QStringLiteral("\n"))));
         }
+        return;
+    }
+    // Bind the directory to the captured source, even if the input changed.
+    if (result.zipMode) {
+        if (urlEdit->text().trimmed() == m_taskSource)
+            enterZipMode(result.zipEntries, m_taskSource);
         return;
     }
     if (!result.error.isEmpty()) {
@@ -1201,6 +1287,7 @@ void PayloadWindow::requestCancellation()
         return;
     if (m_state)
         m_state->cancel.store(true);
+    ++m_taskGeneration;
     if (m_localProcess && !m_localFinishHandled &&
         m_localProcess->state() != QProcess::NotRunning) {
         QProcess *process = m_localProcess;
@@ -1263,6 +1350,7 @@ void PayloadWindow::appendErrorOutput(const QByteArray &chunk)
 
 void PayloadWindow::startRemoteExtraction(const QString &url, const QStringList &targets)
 {
+    m_taskSource = url;
     m_outputPath = getOutputPath();
     m_targets = targets;
     m_expectedHashes.clear();
@@ -1283,25 +1371,17 @@ void PayloadWindow::runExtractor(const QString &localPayloadFile, const QStringL
     const QString payloadTool =
         ResourceExtractor::getResourcePath() + "/payload-dumper-go.exe";
     if (!QFile::exists(payloadTool)) {
+        PayloadExtractionResult cancelled;
+        cancelled.cancelled = true;
+        completeTask(cancelled);
         QMessageBox::warning(this, "错误", "找不到 payload-dumper-go.exe 文件！");
         return;
     }
 
     m_outputPath = getOutputPath();
     m_targets = targets;
-    const LocalExpected expected = readLocalExpected(localPayloadFile, targets);
-    if (expected.parsed && !expected.missing.isEmpty()) {
-        QMessageBox::warning(this, "警告",
-            QStringLiteral("Payload 中没有所请求的分区：%1")
-                .arg(expected.missing.join(QStringLiteral(", "))));
-        return;
-    }
-    m_expectedHashes = expected.hashes;
-    m_expectedSizes = expected.sizes;
-    m_hasExpectedHashes =
-        expected.parsed && validExpectedHashes(expected.hashes, targets);
-
-    beginTask();
+    extractButton->setText(QStringLiteral("提取中..."));
+    progressBar->setRange(0, 100);
     m_staging = QSharedPointer<QTemporaryDir>::create(
         m_outputPath + "/.payload-stage-XXXXXX");
     if (!m_staging->isValid()) {
@@ -1416,5 +1496,35 @@ void PayloadWindow::onTaskFinished()
 {
     if (!m_taskRunning || !m_watcher->isFinished())
         return;
-    completeTask(m_watcher->result());
+    PayloadExtractionResult result = m_watcher->result();
+    if (m_state && m_state->cancel.load()) result.cancelled = true;
+    if (m_preparingLocal) {
+        m_preparingLocal = false;
+        if (result.generation != m_taskGeneration ||
+            m_taskSource != urlEdit->text().trimmed())
+            result.cancelled = true;
+        if (result.cancelled || result.zipMode) {
+            completeTask(result);
+            return;
+        }
+        QString warning;
+        if (m_targets.isEmpty())
+            warning = QStringLiteral("请至少勾选一个镜像或输入自定义分区名！");
+        else if (result.manifestParsed && !result.missingPartitions.isEmpty())
+            warning = QStringLiteral("Payload 中没有所请求的分区：%1")
+                          .arg(result.missingPartitions.join(QStringLiteral(", ")));
+        if (!warning.isEmpty()) {
+            result.cancelled = true;
+            completeTask(result);
+            QMessageBox::warning(this, "警告", warning);
+            return;
+        }
+        m_expectedHashes = result.expectedHashes;
+        m_expectedSizes = result.expectedSizes;
+        m_hasExpectedHashes = result.manifestParsed &&
+            validExpectedHashes(result.expectedHashes, m_targets);
+        runExtractor(m_taskSource, m_targets);
+        return;
+    }
+    completeTask(result);
 }

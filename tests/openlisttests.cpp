@@ -25,6 +25,7 @@
 #include <QStyleOptionViewItem>
 #include <QItemSelectionModel>
 #include <QProcess>
+#include <QProgressBar>
 #include <QThread>
 #include <QScopeGuard>
 #include <cstdio>
@@ -137,6 +138,136 @@ class OpenListTests final : public QObject {
     Q_OBJECT
 private slots:
     void cleanup(){ QVERIFY(!DeviceOperationLease::owner()); }
+    void largeListingYieldsAndCancelsObsoleteRows() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        auto *table = window.findChild<QTableWidget *>("openListFiles"); QVERIFY(table);
+        QList<OpenList::Entry> entries;
+        for (int i = 0; i < 1000; ++i) entries.append(resourceEntry(QString("file-%1.apk").arg(i)));
+        emit service.listingReady(entries, {});
+        QCOMPARE(table->rowCount(), 1000);
+        QVERIFY(!table->isEnabled());
+        QVERIFY(!table->updatesEnabled());
+        QVERIFY(!table->item(999, 0));
+        emit table->cellDoubleClicked(999, 0);
+        QVERIFY(!window.isBusy());
+        bool inputDelivered = false;
+        QTimer::singleShot(0, &window, [&] { inputDelivered = true; });
+        QTRY_VERIFY(inputDelivered);
+        const auto replacement = resourceEntry("replacement.apk");
+        emit service.listingReady({replacement}, {});
+        QVERIFY(table->isEnabled());
+        QVERIFY(table->updatesEnabled());
+        QTest::qWait(50);
+        QCOMPARE(table->rowCount(), 1);
+        QCOMPARE(table->item(0, 0)->text(), replacement.name);
+        QVERIFY(table->item(0, 0)->data(Qt::UserRole).toInt() == 0);
+        emit service.listingReady({}, {});
+        QVERIFY(table->updatesEnabled());
+        QVERIFY(table->isEnabled());
+        QCOMPARE(table->rowCount(), 0);
+    }
+
+    void searchDebouncesAndPreservesSelection() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *search = window.findChild<QLineEdit *>("openListSearch"); QVERIFY(table && search);
+        QList<OpenList::Entry> entries;
+        for (int i = 0; i < 200; ++i) entries.append(resourceEntry(QString("file-%1.apk").arg(i)));
+        emit service.listingReady(entries, {});
+        QTRY_VERIFY(table->isEnabled());
+        table->selectRow(0);
+        auto *firstCell = table->item(0, 0);
+        search->setText("file-1"); search->setText("file-19"); search->setText("file-199");
+        QVERIFY(!table->isEnabled());
+        QTest::qWait(80);
+        QCOMPARE(table->rowCount(), 200);
+        QTRY_COMPARE(table->rowCount(), 1);
+        QTRY_VERIFY(table->isEnabled());
+        QCOMPARE(table->item(0, 0), firstCell);
+        QCOMPARE(table->item(0, 0)->text(), QString("file-199.apk"));
+        QVERIFY(!table->item(0, 0)->isSelected());
+        search->clear();
+        QTRY_COMPARE(table->rowCount(), 200);
+        QTRY_VERIFY(table->isEnabled());
+        QVERIFY(table->item(0, 0)->isSelected());
+        QCOMPARE(table->selectedItems().size(), 4);
+    }
+
+    void progressCoalescesAndQueueRowsAreReused() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QList<QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list")
+                return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get")
+                return new Reply(r, api({{"raw_url", "https://files.example.com/" + body.value("path").toString().section('/', -1)}, {"size", 3}}), 200);
+            auto *reply = new Reply(r, QByteArray("abc"), 200, {}, true);
+            downloads.append(reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        OpenListWindow window(nullptr, &service, nullptr, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("first.txt"), resourceEntry("second.txt")}, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
+        auto *progress = window.findChild<QProgressBar *>("openListProgress");
+        auto *queue = window.findChild<QScrollArea *>("openListQueueScroll");
+        QVERIFY(table && transfer && progress && queue);
+        table->selectAll(); transfer->click();
+        QTRY_COMPARE(downloads.size(), 1);
+        const auto rows = queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
+        QCOMPARE(rows.size(), 2);
+        QPointer<QWidget> firstRow(rows.first());
+        QSignalSpy changes(progress, &QProgressBar::valueChanged);
+        for (int i = 1; i < 90; ++i) emit service.progress(i, 100, 1000);
+        QCOMPARE(progress->value(), 0);
+        QTRY_COMPARE(progress->value(), 89);
+        QCOMPARE(changes.size(), 1);
+        emit service.progress(99, 100, 1000);
+        downloads[0]->finishNow();
+        QTRY_COMPARE(downloads.size(), 2);
+        QTest::qWait(80);
+        QVERIFY(firstRow);
+        QCOMPARE(queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).first(), firstRow.data());
+        QCOMPARE(progress->value(), 0); // First file's pending 99% must not reach the second.
+        emit service.progress(1, -1, 1000);
+        QTRY_COMPARE(progress->maximum(), 0);
+        emit service.progress(50, 100, 1000);
+        QTRY_COMPARE(progress->value(), 50);
+        downloads[1]->finishNow();
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(progress->value(), 100);
+        QTest::qWait(80);
+        QCOMPARE(progress->value(), 100);
+        auto updatedFirst = resourceEntry("first.txt"), updatedSecond = resourceEntry("second.txt");
+        updatedFirst.size = 5; updatedSecond.size = 7;
+        emit service.listingReady({updatedFirst, updatedSecond}, {});
+        table->selectAll(); transfer->click();
+        QVERIFY(window.isBusy());
+        QVERIFY(firstRow);
+        bool freshSize = false;
+        for (auto *label : firstRow->findChildren<QLabel *>())
+            freshSize |= label->text() == QLocale().formattedDataSize(5);
+        QVERIFY(freshSize); // Reused paths must still pick up changed listing metadata.
+        window.findChild<QPushButton *>("openListCancel")->click();
+        QTRY_VERIFY(!window.isBusy());
+    }
     void applicationExitPolicy() {
         class ExitReceiver final : public QObject {
         public:
@@ -1923,7 +2054,7 @@ private slots:
         emit service.listingReady(entries, {});
         auto *table = window.findChild<QTableWidget*>("openListFiles");
         auto *search = window.findChild<QLineEdit*>(); QVERIFY(table); QVERIFY(search);
-        search->setText("folder"); QCOMPARE(table->rowCount(), 6);
+        search->setText("folder"); QTRY_COMPARE(table->rowCount(), 6);
         // 子文件和子目录先选，再选父目录；最终每个云端条目只传输一次。
         for (int row : {4, 1, 0, 2, 3, 5})
             table->selectionModel()->select(table->model()->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
@@ -1960,7 +2091,7 @@ private slots:
             QVERIFY(QFileInfo(QDir(destination).filePath(QStringLiteral("folder/nested/空目录"))).isDir());
             QVERIFY(runner.calls.isEmpty());
             // 保留目录结构后，再次传输准确复用每个子目录中的本地文件。
-            search->clear(); table->selectAll(); button->click();
+            search->clear(); QTRY_VERIFY(table->isEnabled()); table->selectAll(); button->click();
             QTRY_VERIFY(!window.isBusy()); QCOMPARE(requested.size(), 3);
         }
         QVERIFY(table->selectedItems().isEmpty());
@@ -1984,6 +2115,7 @@ private slots:
         const QString existing = dir.filePath("desktop/Tools Folder/bundle/same.txt");
         QVERIFY(writeFile(existing, "old"));
         window.findChild<QLineEdit*>()->setText("bundle");
+        QTRY_VERIFY(window.findChild<QTableWidget*>("openListFiles")->isEnabled());
         window.findChild<QTableWidget*>("openListFiles")->selectAll();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QTRY_VERIFY(!window.isBusy());
@@ -2353,7 +2485,7 @@ private slots:
         emit table->cellDoubleClicked(1, 0); QCOMPARE(table->rowCount(), 0); QVERIFY(!w.isBusy());
         up->click();
         auto *search = table->parentWidget()->findChild<QLineEdit*>(); QVERIFY(search);
-        search->setText("same.apk"); QCOMPARE(table->rowCount(), 1);
+        search->setText("same.apk"); QTRY_COMPARE(table->rowCount(), 1);
         QSignalSpy failed(service, &OpenListService::failed);
         QVERIFY(!service->download(dir)); QVERIFY(failed.isEmpty());
         w.close();

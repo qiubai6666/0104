@@ -349,19 +349,32 @@ private:
 class Spinner final : public QWidget
 {
 public:
-    explicit Spinner(QWidget *parent = nullptr) : QWidget(parent)
+    explicit Spinner(QWidget *parent = nullptr) : QWidget(parent), m_timer(this)
     {
+        setObjectName(QStringLiteral("wirelessConnectingSpinner"));
         setFixedSize(26, 26);
         setAttribute(Qt::WA_TransparentForMouseEvents);
+        m_timer.setObjectName(QStringLiteral("wirelessConnectingSpinnerTimer"));
         m_timer.setInterval(40);
         QObject::connect(&m_timer, &QTimer::timeout, this, [this] {
             m_angle = (m_angle + 18) % 360;
             update();
         });
-        m_timer.start();
     }
 
 protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        if (!m_timer.isActive()) m_timer.start();
+    }
+
+    void hideEvent(QHideEvent *event) override
+    {
+        m_timer.stop();
+        QWidget::hideEvent(event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);

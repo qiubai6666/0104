@@ -1,4 +1,5 @@
 #include "xiaomiflashwindow.h"
+#include "log-update-buffer.h"
 #include "resourceextractor.h"
 #include "deviceoperationlease.h"
 #include <QCloseEvent>
@@ -90,6 +91,7 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
     root->addWidget(new QLabel("线刷日志", this));
     m_log = new QPlainTextEdit(this); m_log->setObjectName("XiaomiFlashLogTextBox"); m_log->setReadOnly(true);
     m_log->setMaximumBlockCount(6000);
+    m_logUpdates = new LogUpdateBuffer(m_log);
     m_log->setMinimumHeight(240); root->addWidget(m_log, 1);
     auto notice = new QLabel("刷写中不提供强制停止：请勿拔线、关闭程序或结束进程。", this);
     notice->setStyleSheet("color:#B45309;font-size:12px;"); root->addWidget(notice);
@@ -120,9 +122,7 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
         if (checking) m_progress->setFormat("检测设备中，尚未开始刷机");
     });
     connect(m_service, &XiaomiFlashService::log, this, [this](const QString &text) {
-        m_log->moveCursor(QTextCursor::End); m_log->insertPlainText(text);
-        if (!text.endsWith('\n')) m_log->insertPlainText("\n");
-        m_log->ensureCursorVisible();
+        m_logUpdates->append(text);
     });
     connect(m_service, &XiaomiFlashService::progress, this, [this](int percent) {
         m_progress->setRange(0, percent < 0 ? 0 : 100);
@@ -134,6 +134,7 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
         m_warning->setText(text); m_warning->show();
     });
     connect(m_service, &XiaomiFlashService::finished, this, [this](bool success, const QString &) {
+        m_logUpdates->flush();
         m_progress->setRange(0, 100);
         m_progress->setFormat(success ? "脚本执行完成，请核对日志" :
             (m_service->hasStartedScript() ? "未成功，请检查日志" : "未开始刷机，请检查日志")); setBusy(false);
@@ -177,6 +178,7 @@ void XiaomiFlashWindow::startFlash() {
         package.scriptSha256 != confirmed.scriptSha256) {
         QMessageBox::warning(this, "刷机包已变化", "检查后刷机包已变化，请重新确认。" + error); return;
     }
+    m_logUpdates->discard();
     m_log->clear(); m_warning->clear(); m_warning->hide();
     m_progress->setRange(0, 100); m_progress->setValue(0);
     m_service->configure(ResourceExtractor::getFastbootPath());

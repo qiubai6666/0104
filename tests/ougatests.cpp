@@ -899,6 +899,34 @@ class OugaTests : public QObject {
     s.configure(dir + "/fake-fastboot.exe", dir + "/logs");
   }
 private slots:
+  void decorativeTimersFollowVisibility() {
+    FakeRunner runner;
+    OugaFlashWindow window(nullptr, &runner, dir + "/logs");
+    auto marquee = window.findChild<QTimer *>("ougaMarqueeTimer");
+    auto overlayTimer = window.findChild<QTimer *>("ougaOverlayTimer");
+    auto overlay = window.findChild<QWidget *>("OugaFlashOverlay");
+    QVERIFY(marquee && overlayTimer && overlay);
+    QVERIFY(!marquee->isActive());
+    QVERIFY(!overlayTimer->isActive());
+    QSignalSpy marqueeTicks(marquee, &QTimer::timeout);
+    QSignalSpy overlayTicks(overlayTimer, &QTimer::timeout);
+    window.findChild<QCheckBox *>("AfterSalesPackageModeCheckBox")->setChecked(true);
+    for (int i = 0; i < 3; ++i) {
+      window.show();
+      QVERIFY(marquee->isActive());
+      overlay->show();
+      QVERIFY(overlayTimer->isActive());
+      window.hide();
+      QVERIFY(!marquee->isActive());
+      QVERIFY(!overlayTimer->isActive());
+    }
+    marqueeTicks.clear();
+    overlayTicks.clear();
+    QTest::qWait(100);
+    QCOMPARE(marqueeTicks.count(), 0);
+    QCOMPARE(overlayTicks.count(), 0);
+    QVERIFY(runner.trace.isEmpty());
+  }
   void referenceFullSlotResolution_data() {
     QTest::addColumn<QString>("scenario");
     QTest::addColumn<bool>("normalMode");

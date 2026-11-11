@@ -2,6 +2,7 @@
 #include "ougaflashplanner.h"
 #include "ougaflashservice.h"
 #include "ougaflashwindow.h"
+#include "log-update-buffer.h"
 #include "ougapackage.h"
 #include "ougapayloadextractor.h"
 #include "ougapreparation.h"
@@ -94,7 +95,7 @@ void OugaFlashWindow::initializeServices(OugaCommandRunner *runner) {
     format.setFontWeight(state ? QFont::Bold : QFont::DemiBold);
     cursor.insertText(result, format);
     if (state) m_deviceWaitLogBlock = QTextBlock();
-    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    m_logUpdates->requestScroll();
   });
   connect(m_service, &OugaFlashService::coolingProgress, this, [this](int remaining) {
     if (remaining == 120) {
@@ -253,6 +254,7 @@ void OugaFlashWindow::endTask(bool success, const QString &message) {
     m_progress->setProperty("rate", success ? (payloadComplete ? "完成" : "阶段完成") : "已停止");
   m_progress->update();
   updateBusy();
+  m_logUpdates->flush();
 }
 void OugaFlashWindow::resetFlashProgress() {
   m_progress->setRange(0, 100);

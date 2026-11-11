@@ -22,6 +22,7 @@ class OugaFlashService;
 class OugaPreparation;
 class OugaRomService;
 class OugaFlashOverlay;
+class LogUpdateBuffer;
 class OugaFlashWindow : public QWidget {
   Q_OBJECT
 public:
@@ -95,6 +96,7 @@ private:
             *m_validateOff = nullptr, *m_selectAll = nullptr;
   QTableWidget *m_table = nullptr;
   QPlainTextEdit *m_log = nullptr;
+  LogUpdateBuffer *m_logUpdates = nullptr;
   QProgressBar *m_progress = nullptr;
   QPushButton *m_stop = nullptr;
   OugaFlashOverlay *m_overlay = nullptr;

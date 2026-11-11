@@ -16,6 +16,7 @@
 #include <QPointer>
 #include <QPushButton>
 #include <QScreen>
+#include <QScopeGuard>
 #include <QSettings>
 #include <QTemporaryDir>
 #include <QUrl>
@@ -251,6 +252,106 @@ private slots:
         QVERIFY2(counter.updates <= 2, "Idle panel continuously requests repaints");
         QVERIFY(!menu.screenCastSpinnerTimer->isActive());
     }
+    void unchangedMenuStatusReusesStylesAndIcons() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        PolishCounter style;
+        MenuWidget menu;
+        freeze(menu);
+        const QList<QWidget *> styledWidgets = {menu.deviceRowButton,
+            menu.deviceAvatar, menu.deviceEndmark, menu.screenCastIconLabel};
+        for (QWidget *widget : styledWidgets) {
+            widget->setStyle(&style);
+            widget->ensurePolished();
+        }
+        menu.updateDeviceRow();
+        const qint64 castIcon = menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey();
+        const qint64 avatar = menu.deviceAvatar->pixmap().cacheKey();
+        const qint64 endmark = menu.deviceEndmark->pixmap().cacheKey();
+        style.polishes = style.unpolishes = 0;
+        for (int update = 0; update < 20; ++update) menu.updateDeviceRow();
+        QCOMPARE(style.polishes, 0);
+        QCOMPARE(style.unpolishes, 0);
+        QCOMPARE(menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey(), castIcon);
+        QCOMPARE(menu.deviceAvatar->pixmap().cacheKey(), avatar);
+        QCOMPARE(menu.deviceEndmark->pixmap().cacheKey(), endmark);
+    }
+    void deviceStatusSignalsUseLatestSnapshot() {
+        QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
+        MenuWidget menu;
+        freeze(menu);
+        menu.updateDeviceRow();
+        auto *manager = DeviceManager::instance();
+        manager->setDetectedEntries(DeviceManager::ADB, {
+            {QStringLiteral("serial-a"), QStringLiteral("Phone A"), QStringLiteral("device")}});
+        manager->setDetectedEntries(DeviceManager::ADB, {
+            {QStringLiteral("serial-b"), QStringLiteral("Phone B"), QStringLiteral("device")}});
+        QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("未连接"));
+        QTRY_COMPARE(menu.deviceSerialLabel->text(), QStringLiteral("serial-b"));
+        QCOMPARE(menu.deviceNameLabel->text(), QStringLiteral("Phone B"));
+        QCOMPARE(menu.devicePill->text(), QStringLiteral("已连接"));
+        QVERIFY(menu.screenCastSubtitle->text().contains(QStringLiteral("Phone B")));
+    }
+    void loadingStatusRefreshKeepsSpinnerDeadline() {
+        MenuWidget menu;
+        freeze(menu);
+        menu.buttons[MenuWidget::ScreenCast]->click();
+        QCOMPARE(menu.screenCastController->state(), ScreenCastController::WaitingForDevice);
+        QVERIFY(menu.screenCastSpinnerTimer->isActive());
+        const int timerId = menu.screenCastSpinnerTimer->timerId();
+        const qint64 icon = menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey();
+        for (int update = 0; update < 20; ++update) menu.updateDeviceRow();
+        QCOMPARE(menu.screenCastSpinnerTimer->timerId(), timerId);
+        QCOMPARE(menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey(), icon);
+        menu.buttons[MenuWidget::ScreenCast]->click();
+        QVERIFY(!menu.screenCastSpinnerTimer->isActive());
+    }
+    void menuVisualCacheTracksPaletteAndDpiEvents() {
+        const QPalette original = QApplication::palette();
+        const auto restorePalette = qScopeGuard([&] { QApplication::setPalette(original); });
+        MenuWidget menu;
+        freeze(menu);
+        menu.updateDeviceRow();
+        const QString originalRowStyle = menu.deviceRowButton->styleSheet();
+        QPalette palette = original;
+        palette.setColor(QPalette::Window, original.color(QPalette::Window).lightness() < 128
+            ? QColor(Qt::white) : QColor(Qt::black));
+        QApplication::setPalette(palette);
+        QTRY_VERIFY(menu.deviceRowButton->styleSheet() != originalRowStyle);
+        const qint64 icon = menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey();
+        QEvent dpiChange(QEvent::DevicePixelRatioChange);
+        QApplication::sendEvent(&menu, &dpiChange);
+        QTRY_VERIFY(menu.buttons[MenuWidget::ScreenCast]->icon().cacheKey() != icon);
+        QApplication::setPalette(original);
+        QTRY_COMPARE(menu.deviceRowButton->styleSheet(), originalRowStyle);
+    }
+    void wirelessConnectingSpinnerFollowsVisibility() {
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        auto *wireless = menu.ensureWirelessCastWindow();
+        auto *timer = wireless->findChild<QTimer *>(QStringLiteral("wirelessConnectingSpinnerTimer"));
+        QVERIFY(timer);
+        QVERIFY(!timer->isActive());
+        menu.showSubmenu(MenuWidget::WirelessCast, wireless);
+        QVERIFY(!timer->isActive());
+        wireless->m_wantsSession = true;
+        wireless->setView(WirelessCastWindow::View::Connecting);
+        QVERIFY(timer->isActive());
+        menu.showHome();
+        QVERIFY(!timer->isActive());
+        menu.showSubmenu(MenuWidget::WirelessCast, wireless);
+        QVERIFY(timer->isActive());
+        menu.hide();
+        QVERIFY(!timer->isActive());
+        menu.show();
+        QVERIFY(timer->isActive());
+        wireless->setView(WirelessCastWindow::View::Streaming);
+        QVERIFY(!timer->isActive());
+        wireless->setView(WirelessCastWindow::View::Connecting);
+        QVERIFY(timer->isActive());
+        wireless->setView(WirelessCastWindow::View::Error);
+        QVERIFY(!timer->isActive());
+    }
     void deviceTargetPickerSelectsAndCloses() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
         MenuWidget menu;
@@ -263,7 +364,7 @@ private slots:
             {QStringLiteral("serial-a"), QStringLiteral("Phone A"), QStringLiteral("device")},
             {QStringLiteral("serial-b"), QStringLiteral("Phone B"), QStringLiteral("device")}});
         QCOMPARE(manager->deviceSerial(), QStringLiteral("serial-a"));
-        QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("serial-a"));
+        QTRY_COMPARE(menu.deviceSerialLabel->text(), QStringLiteral("serial-a"));
         QCOMPARE(menu.deviceNameLabel->text(), QStringLiteral("Phone A"));
         QCOMPARE(menu.devicePill->text(), QStringLiteral("2 台在线"));
         QVERIFY(menu.devicePicker);
@@ -386,7 +487,7 @@ private slots:
         manager->setDetectedEntries(DeviceManager::Fastboot, {
             {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("fastboot")}});
         QCOMPARE(manager->deviceSerial(), QStringLiteral("fastboot-a"));
-        QCOMPARE(menu.devicePill->text(), QStringLiteral("Fastboot"));
+        QTRY_COMPARE(menu.devicePill->text(), QStringLiteral("Fastboot"));
         QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("warn"));
         QVERIFY(menu.devicePresenceDot->property("fastboot").toBool());
         QVERIFY(menu.devicePresenceDot->styleSheet().contains(QStringLiteral("#D28B22")));
@@ -399,7 +500,7 @@ private slots:
         manager->setDetectedEntries(DeviceManager::Fastboot, {
             {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("fastboot")},
             {QStringLiteral("fastboot-b"), QStringLiteral("Fastboot Pad"), QStringLiteral("fastboot")}});
-        QCOMPARE(menu.devicePill->text(), QStringLiteral("2 台 Fastboot"));
+        QTRY_COMPARE(menu.devicePill->text(), QStringLiteral("2 台 Fastboot"));
         QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("warn"));
         if (!snapshotDir.isEmpty()) {
             QCoreApplication::processEvents();
@@ -407,7 +508,7 @@ private slots:
         }
         manager->setDetectedEntries(DeviceManager::ADB, {
             {QStringLiteral("fastboot-a"), QStringLiteral("Fastboot Phone"), QStringLiteral("device")}});
-        QCOMPARE(menu.devicePill->text(), QStringLiteral("已连接"));
+        QTRY_COMPARE(menu.devicePill->text(), QStringLiteral("已连接"));
         QCOMPARE(menu.devicePill->property("state").toString(), QStringLiteral("ok"));
         QVERIFY(!menu.devicePresenceDot->property("fastboot").toBool());
         QVERIFY(menu.devicePresenceDot->styleSheet().contains(QStringLiteral("#1C9D5B")));
@@ -419,7 +520,7 @@ private slots:
         auto *manager = DeviceManager::instance();
         QTRY_COMPARE(manager->deviceSerials().size(), 2);
         QVERIFY(manager->selectDevice(QStringLiteral("PHONE_B")));
-        QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("PHONE_B"));
+        QTRY_COMPARE(menu.deviceSerialLabel->text(), QStringLiteral("PHONE_B"));
 
         menu.buttons[MenuWidget::ScreenCast]->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Streaming);

@@ -10,6 +10,7 @@
 #include <QResizeEvent>
 #include <QScopedValueRollback>
 #include <QShowEvent>
+#include <QTimer>
 #include <QVBoxLayout>
 #include <QtMath>
 
@@ -61,7 +62,6 @@ ScaledWindowContent::ScaledWindowContent(QWidget *host, qreal scale)
     m_content->hide();
     auto *graphicsScene = new QGraphicsScene(this);
     setScene(graphicsScene);
-    connect(graphicsScene, &QGraphicsScene::changed, this, [this] { constrainPopups(); });
     m_proxy = graphicsScene->addWidget(m_content, Qt::FramelessWindowHint);
     m_proxy->setPos(0, 0);
     setTransform(QTransform::fromScale(m_scale, m_scale));
@@ -120,6 +120,15 @@ QPoint ScaledWindowContent::mapFromContent(QWidget *widget, const QPoint &point)
 
 bool ScaledWindowContent::eventFilter(QObject *object, QEvent *event)
 {
+    if (event->type() == QEvent::Show) {
+        auto *widget = qobject_cast<QWidget *>(object);
+        if (widget && widget->windowType() == Qt::Popup) {
+            // The proxy is created while Qt handles Show, after application filters.
+            QTimer::singleShot(0, this, [this, popup = QPointer<QWidget>(widget)] {
+                if (popup) trackPopup(popup);
+            });
+        }
+    }
     if (event->type() == QEvent::DragMove) {
         auto *widget = qobject_cast<QWidget *>(object);
         if (widget && widget->acceptDrops() && widget->window() == m_content) {
@@ -197,8 +206,9 @@ void ScaledWindowContent::constrainPopups()
     const QScopedValueRollback<bool> constraining(m_constrainingPopups, true);
     // Qt places embedded combo/menu popups against the native monitor bounds.
     // Keep only their graphics proxies inside this smaller native viewport.
-    for (QGraphicsItem *item : scene()->items()) {
-        auto *popup = qgraphicsitem_cast<QGraphicsProxyWidget *>(item);
+    m_popups.removeIf([](const QPointer<QGraphicsProxyWidget> &popup) { return popup.isNull(); });
+    for (const auto &entry : m_popups) {
+        auto *popup = entry.data();
         if (!popup || !popup->isVisible() || popup->windowType() != Qt::Popup
             || !m_proxy->isAncestorOf(popup)) continue;
         QRectF bounds = popup->sceneBoundingRect();
@@ -220,4 +230,32 @@ void ScaledWindowContent::constrainPopups()
                           - parent->mapFromScene(bounds.topLeft()));
         }
     }
+}
+
+void ScaledWindowContent::trackPopup(QWidget *widget)
+{
+    auto *popup = widget->graphicsProxyWidget();
+    if (!popup || !m_proxy || !m_proxy->isAncestorOf(popup)) return;
+    if (!m_popups.contains(popup)) {
+        m_popups.append(popup);
+        connect(popup, &QGraphicsWidget::geometryChanged,
+                this, &ScaledWindowContent::schedulePopupConstraints);
+        connect(popup, &QGraphicsObject::xChanged,
+                this, &ScaledWindowContent::schedulePopupConstraints);
+        connect(popup, &QGraphicsObject::yChanged,
+                this, &ScaledWindowContent::schedulePopupConstraints);
+        connect(popup, &QGraphicsObject::visibleChanged,
+                this, &ScaledWindowContent::schedulePopupConstraints);
+    }
+    constrainPopups();
+}
+
+void ScaledWindowContent::schedulePopupConstraints()
+{
+    if (m_constrainingPopups || m_popupConstraintsPending || !isVisible()) return;
+    m_popupConstraintsPending = true;
+    QTimer::singleShot(0, this, [this] {
+        m_popupConstraintsPending = false;
+        constrainPopups();
+    });
 }

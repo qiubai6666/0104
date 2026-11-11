@@ -55,6 +55,11 @@
 #include <functional>
 
 namespace {
+void setStyleSheetIfChanged(QWidget *widget, const QString &style)
+{
+    if (widget->styleSheet() != style) widget->setStyleSheet(style);
+}
+
 // 控制中心行按钮：图标与文字由兄弟 QLabel 渲染（投屏 spinner/状态需要独立刷新），
 // 按钮本体只负责点击区域、底色与选中描边，因此不绘制 QIcon 内容。
 class RowButton : public QPushButton
@@ -215,6 +220,7 @@ public:
 
     void setState(const QString &value)
     {
+        if (property("state").toString() == value) return;
         setProperty("state", value);
         update();
     }
@@ -581,8 +587,6 @@ void MenuWidget::setupUI()
         }
     });
     connect(screenCastController, &ScreenCastController::stateChanged,
-            this, &MenuWidget::updateScreenCastButton);
-    connect(screenCastController, &ScreenCastController::stateChanged,
             this, &MenuWidget::updateDeviceRow);
     // 导航条跟随投屏会话：按键请求转回控制器发送，会话窗口出现/结束驱动显隐。
     screenCastNavBar = new ScreenCastNavBar;
@@ -594,17 +598,16 @@ void MenuWidget::setupUI()
             screenCastNavBar, &ScreenCastNavBar::detach);
     auto *deviceManager = DeviceManager::instance();
     connect(deviceManager, &DeviceManager::deviceModeChanged,
-            this, &MenuWidget::updateDeviceRow);
+            this, &MenuWidget::scheduleDeviceRowUpdate);
     connect(deviceManager, &DeviceManager::deviceListChanged,
-            this, &MenuWidget::updateDeviceRow);
+            this, &MenuWidget::scheduleDeviceRowUpdate);
     connect(deviceManager, &DeviceManager::deviceSelectionChanged,
-            this, [this](const QString &) { updateDeviceRow(); });
+            this, &MenuWidget::scheduleDeviceRowUpdate);
     connect(deviceManager, &DeviceManager::deviceSnapshotUpdated,
-            this, [this] { updateDeviceRow(); });
+            this, &MenuWidget::scheduleDeviceRowUpdate);
     connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed,
             this, [this](bool held) { if (held) closeDevicePicker(); });
     updateDeviceRow();
-    updateScreenCastButton();
     // 主页不显示返回头部，仅进入子页时展示。
     showHome();
 }
@@ -907,6 +910,7 @@ QWidget *MenuWidget::buildHomePage()
     devicePicker->hide();
     connect(devicePicker, &DevicePicker::deviceSelected, this, [this](const QString &serial) {
         closeDevicePicker();
+        updateDeviceRow();
         QString name = targetDisplayName();
         if (name.isEmpty()) name = serial;
         showDeviceToast(QStringLiteral("已切换：%1").arg(name));
@@ -1138,6 +1142,12 @@ bool MenuWidget::handleFileDrop(QWidget *surface, QEvent *event)
 bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    if ((type == QEvent::PaletteChange || type == QEvent::ApplicationPaletteChange ||
+         type == QEvent::StyleChange || type == QEvent::DevicePixelRatioChange) &&
+        (watched == this || (contentView && watched == contentView->content()))) {
+        deviceChromeRatio = castIconRatio = 0;
+        scheduleDeviceRowUpdate();
+    }
     if (type == QEvent::DynamicPropertyChange) {
         const QByteArray name = static_cast<QDynamicPropertyChangeEvent *>(event)->propertyName();
         // Qt 的内部样式属性和业务元数据不能触发再次 polish。
@@ -1279,6 +1289,7 @@ void MenuWidget::updateScreenCastButton()
     const QString tone = streaming ? QStringLiteral("live")
                                    : loading ? QStringLiteral("pending")
                                              : QStringLiteral("idle");
+    const bool toneChanged = button->property("castTone").toString() != tone;
     button->setProperty("screenCastLoading", loading);
     button->setProperty("castTone", tone);
     button->setProperty("menuSelected", loading || streaming);
@@ -1288,7 +1299,7 @@ void MenuWidget::updateScreenCastButton()
     button->setEnabled(true);
     button->setAccessibleName(QStringLiteral("投屏"));
     button->setAccessibleDescription(screenCastController->statusText());
-    button->update();
+    if (toneChanged) button->update();
 
     QString castSubtitle = screenCastController->statusText();
     if (state == ScreenCastController::Idle) {
@@ -1304,18 +1315,26 @@ void MenuWidget::updateScreenCastButton()
     pill->setState(streaming ? QStringLiteral("ok")
                              : loading ? QStringLiteral("loading") : QStringLiteral("off"));
 
-    screenCastIconLabel->setStyleSheet(castWellStyle(tone, dark));
+    setStyleSheetIfChanged(screenCastIconLabel, castWellStyle(tone, dark));
     if (ball) {
         ball->setCastState(loading ? FloatingBall::Loading
                          : streaming ? FloatingBall::Streaming : FloatingBall::Idle);
     }
+    const quint64 paletteKey = QApplication::palette().cacheKey();
+    const qreal ratio = devicePixelRatioF();
+    const bool iconChanged = castIconTone != tone || castIconPalette != paletteKey ||
+                             !qFuzzyCompare(castIconRatio, ratio);
+    castIconTone = tone;
+    castIconPalette = paletteKey;
+    castIconRatio = ratio;
     if (loading) {
         button->setText(QString());
-        paintScreenCastSpinner();
-        screenCastSpinnerTimer->start();
+        if (iconChanged || !screenCastSpinnerTimer->isActive()) paintScreenCastSpinner();
+        if (!screenCastSpinnerTimer->isActive()) screenCastSpinnerTimer->start();
     } else {
         screenCastSpinnerTimer->stop();
         button->setText(QString());
+        if (!iconChanged) return;
         const QColor iconColor = streaming
             ? (dark ? QColor("#7ee2a8") : QColor("#127645"))
             : (dark ? QColor("#63a7e6") : QColor("#2E74B7"));
@@ -1341,6 +1360,7 @@ QString MenuWidget::targetDisplayName() const
 
 void MenuWidget::updateDeviceRow()
 {
+    deviceRowUpdatePending = false;
     auto *manager = DeviceManager::instance();
     const QVector<DeviceManager::DeviceEntry> entries = manager->deviceEntries();
     const QString serial = manager->deviceSerial();
@@ -1377,7 +1397,6 @@ void MenuWidget::updateDeviceRow()
     deviceSerialLabel->setToolTip(target ? target->serial : QString());
     deviceNameLabel->setText(target ? name : QStringLiteral("未检测到设备"));
     deviceNameLabel->setToolTip(target ? name : QString());
-    deviceNameLabel->update();
 
     // Fastboot 使用琥珀色和模式名，避免与 ADB 的绿色“已连接”混淆。
     const bool fastboot = operable > 0 && manager->currentMode() == DeviceManager::Fastboot;
@@ -1401,14 +1420,12 @@ void MenuWidget::updateDeviceRow()
     const bool locked = isTargetLocked();
     if (locked && devicePicker && devicePicker->isVisible()) closeDevicePicker();
     if (devicePresenceDot) {
-        if (devicePresenceDot->property("fastboot").toBool() != fastboot) {
-            devicePresenceDot->setProperty("fastboot", fastboot);
-            devicePresenceDot->setStyleSheet(QStringLiteral(
+        devicePresenceDot->setProperty("fastboot", fastboot);
+        setStyleSheetIfChanged(devicePresenceDot, QStringLiteral(
                 "background:%1; border:1px solid %2; border-radius:3px;")
                 .arg(fastboot ? QStringLiteral("#D28B22") : QStringLiteral("#1C9D5B"),
                      QApplication::palette().color(QPalette::Window).lightness() < 128
                          ? QStringLiteral("#1a2732") : QStringLiteral("#FBFDFE")));
-        }
         devicePresenceDot->setVisible(target && target->isOperable());
     }
     const bool streaming = screenCastController &&
@@ -1432,6 +1449,15 @@ void MenuWidget::updateDeviceRow()
     }
     refreshDeviceRowChrome();
     updateScreenCastButton();
+}
+
+void MenuWidget::scheduleDeviceRowUpdate()
+{
+    if (deviceRowUpdatePending) return;
+    deviceRowUpdatePending = true;
+    QTimer::singleShot(0, this, [this] {
+        if (deviceRowUpdatePending) updateDeviceRow();
+    });
 }
 
 void MenuWidget::toggleDevicePicker()
@@ -1490,6 +1516,14 @@ void MenuWidget::refreshDeviceRowChrome()
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
     const bool locked = isTargetLocked();
     const bool open = deviceRowOpen && !locked;
+    const quint64 paletteKey = QApplication::palette().cacheKey();
+    const qreal ratio = devicePixelRatioF();
+    if (deviceChromeOpen == open && deviceChromeLocked == locked &&
+        deviceChromePalette == paletteKey && qFuzzyCompare(deviceChromeRatio, ratio)) return;
+    deviceChromeOpen = open;
+    deviceChromeLocked = locked;
+    deviceChromePalette = paletteKey;
+    deviceChromeRatio = ratio;
     const QColor accent = dark ? QColor("#63a7e6") : QColor("#1F63C7");
 
     QString rowStyle;
@@ -1536,17 +1570,17 @@ void MenuWidget::refreshDeviceRowChrome()
                              " border-color:rgba(47,126,235,69); }"
                              "QPushButton#deviceRowButton:pressed { background:rgba(139,165,182,41); }");
     }
-    deviceRowButton->setStyleSheet(rowStyle);
+    setStyleSheetIfChanged(deviceRowButton, rowStyle);
     deviceRowButton->setCursor(locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
 
     if (open) {
-        deviceAvatar->setStyleSheet(dark
+        setStyleSheetIfChanged(deviceAvatar, dark
             ? QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2b3a48, stop:1 #24384a);"
                              " border:1px solid rgba(63,140,242,60); border-radius:9px;")
             : QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #F8FBFF, stop:1 #E7F1FD);"
                              " border:1px solid rgba(47,126,235,41); border-radius:9px;"));
     } else {
-        deviceAvatar->setStyleSheet(dark
+        setStyleSheetIfChanged(deviceAvatar, dark
             ? QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2b3a46, stop:1 #26343f);"
                              " border:1px solid rgba(146,166,181,40); border-radius:9px;")
             : QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #F9FBFD, stop:1 #EAF2F8);"
@@ -1558,14 +1592,14 @@ void MenuWidget::refreshDeviceRowChrome()
 
     if (locked) {
         deviceEndmark->setPixmap(lockPixmap(accent, devicePixelRatioF()));
-        deviceEndmark->setStyleSheet(dark
+        setStyleSheetIfChanged(deviceEndmark, dark
             ? QStringLiteral("background:rgba(63,140,242,34); border:1px solid rgba(63,140,242,52); border-radius:6px;")
             : QStringLiteral("background:rgba(47,126,235,26); border:1px solid rgba(47,126,235,31); border-radius:6px;"));
     } else {
         const QColor chevronColor = open ? (dark ? QColor("#63a7e6") : QColor("#2F7EEB"))
                                          : (dark ? QColor("#7f95a6") : QColor("#95A6B2"));
         deviceEndmark->setPixmap(rotatedChevron(chevronColor, devicePixelRatioF(), open ? 270 : 90));
-        deviceEndmark->setStyleSheet(QStringLiteral("background:transparent; border:none; border-radius:6px;"));
+        setStyleSheetIfChanged(deviceEndmark, QStringLiteral("background:transparent; border:none; border-radius:6px;"));
     }
 }
 

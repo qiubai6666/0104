@@ -11,7 +11,9 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QScreen>
+#include <QScrollBar>
 #include <QTextStream>
+#include <QTextDocument>
 #include <QUuid>
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -712,6 +714,62 @@ private slots:
         window.move(available.topLeft() + QPoint(30, 40));
         window.show();
         QTRY_VERIFY(centered());
+    }
+    void logBurstResponsivenessBenchmark() {
+        XiaomiFlashWindow window;
+        window.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&window));
+        auto service = window.findChild<XiaomiFlashService *>();
+        auto log = window.findChild<QPlainTextEdit *>("XiaomiFlashLogTextBox");
+        QVERIFY(service && log);
+        QTest::qWait(50);
+        QElapsedTimer elapsed;
+        elapsed.start();
+        qint64 lastTick = 0, maxGap = 0, emitMs = -1;
+        int ticks = 0;
+        QTimer heartbeat;
+        heartbeat.setInterval(5);
+        connect(&heartbeat, &QTimer::timeout, &window, [&] {
+            const qint64 now = elapsed.elapsed();
+            maxGap = qMax(maxGap, now - lastTick);
+            lastTick = now;
+            ++ticks;
+        });
+        heartbeat.start();
+        QTimer::singleShot(0, &window, [&] {
+            QElapsedTimer burst;
+            burst.start();
+            for (int i = 0; i < 2000; ++i)
+                service->log(QStringLiteral("[Flashing] system_%1: Sending 1024 KB ... OKAY").arg(i));
+            emitMs = burst.elapsed();
+        });
+        QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains(QStringLiteral("system_1999:")), 15000);
+        const qint64 visibleMs = elapsed.elapsed();
+        QTRY_VERIFY(ticks >= 5);
+        heartbeat.stop();
+        QCOMPARE(log->toPlainText().count(QStringLiteral("[Flashing]")), 2000);
+        qInfo("log-burst count=2000 emit-ms=%lld visible-ms=%lld heartbeat-max-ms=%lld",
+              emitMs, visibleMs, maxGap);
+    }
+    void logBurstsFlushBeforeFinished() {
+        XiaomiFlashWindow window;
+        auto service = window.findChild<XiaomiFlashService *>();
+        auto log = window.findChild<QPlainTextEdit *>("XiaomiFlashLogTextBox");
+        QVERIFY(service && log);
+        QSignalSpy changes(log->document(), &QTextDocument::contentsChanged);
+        for (int i = 0; i < 500; ++i)
+            service->log(QStringLiteral("日志 %1").arg(i));
+        QVERIFY(log->toPlainText().isEmpty());
+        QCOMPARE(changes.count(), 0);
+        QTRY_VERIFY_WITH_TIMEOUT(log->toPlainText().contains(QStringLiteral("日志 499")), 1000);
+        QCOMPARE(changes.count(), 1);
+        const QString text = log->toPlainText();
+        for (int i = 0; i < 500; ++i)
+            QVERIFY(text.contains(QStringLiteral("日志 %1\n").arg(i)));
+        service->log(QStringLiteral("最后一条"));
+        service->finished(false, QStringLiteral("测试结束"));
+        QVERIFY(log->toPlainText().endsWith(QStringLiteral("最后一条\n")));
+        QCOMPARE(log->verticalScrollBar()->value(), log->verticalScrollBar()->maximum());
     }
     void uiAndCloseProtection() {
         qputenv("XIAOMI_TEST_BEHAVIOR", "slow");
