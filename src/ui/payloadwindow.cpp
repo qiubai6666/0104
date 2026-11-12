@@ -375,7 +375,7 @@ class ZipEntryRow final : public QWidget
 public:
     ZipEntryRow(int index, const QString &name, quint64 size,
                 std::function<void()> toggled, QWidget *parent = nullptr)
-        : QWidget(parent), m_index(index), m_size(size),
+        : QWidget(parent), m_index(index), m_sizeText(humanSize(size)),
           m_toggled(std::move(toggled)) {
         setObjectName("PayloadZipRow");
         setFixedHeight(30);
@@ -421,17 +421,14 @@ protected:
             painter.drawPath(check);
         }
 
-        QFont nameFont = font();
-        nameFont.setPixelSize(12);
-        QFont sizeFont = font();
-        sizeFont.setPixelSize(11);
-        const QFontMetrics nameMetrics(nameFont), sizeMetrics(sizeFont);
-        const QString sizeText = humanSize(m_size);
-        const int sizeWidth = sizeMetrics.horizontalAdvance(sizeText);
+        updatePaintCache();
+        const auto &nameMetrics = *m_nameMetrics;
+        const QString &sizeText = m_sizeText;
+        const int sizeWidth = m_sizeWidth;
         const int textLeft = box.right() + 7;
         const int available =
             qMax(0, width() - 9 - sizeWidth - 6 - textLeft);
-        painter.setFont(nameFont);
+        painter.setFont(m_nameFont);
         const QRect textRect(textLeft, 0, available, height());
         if (m_dir.isEmpty() ||
             nameMetrics.horizontalAdvance(m_file) >= available) {
@@ -450,7 +447,7 @@ protected:
             painter.drawText(QRect(textLeft + dirWidth, 0, fileWidth, height()),
                              Qt::AlignLeft | Qt::AlignVCenter, m_file);
         }
-        painter.setFont(sizeFont);
+        painter.setFont(m_sizeFont);
         painter.setPen(QColor("#647585"));
         painter.drawText(QRect(width() - 9 - sizeWidth, 0, sizeWidth, height()),
                          Qt::AlignRight | Qt::AlignVCenter, sizeText);
@@ -477,7 +474,23 @@ protected:
 private:
     int m_index;
     QString m_dir, m_file;
-    quint64 m_size;
+    void updatePaintCache() {
+        const QFont source = font();
+        const int dpi = logicalDpiY();
+        if (m_nameMetrics && source == m_sourceFont && dpi == m_logicalDpi) return;
+        m_sourceFont = source;
+        m_logicalDpi = dpi;
+        m_nameFont = source; m_nameFont.setPixelSize(12);
+        m_sizeFont = source; m_sizeFont.setPixelSize(11);
+        m_nameMetrics = std::make_unique<QFontMetrics>(m_nameFont, this);
+        const QFontMetrics sizeMetrics(m_sizeFont, this);
+        m_sizeWidth = sizeMetrics.horizontalAdvance(m_sizeText);
+    }
+    QString m_sizeText;
+    QFont m_sourceFont, m_nameFont, m_sizeFont;
+    std::unique_ptr<QFontMetrics> m_nameMetrics;
+    int m_logicalDpi = -1;
+    int m_sizeWidth = 0;
     bool m_checked = false;
     bool m_hover = false;
     std::function<void()> m_toggled;

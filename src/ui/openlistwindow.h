@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QHash>
 #include <QPixmap>
+#include <QLocale>
 #include "openlistservice.h"
 #include "devicemanager.h"
 #include "../services/mtmanagerservice.h"
@@ -112,6 +113,11 @@ private:
     QPixmap typeTilePixmap(const OpenList::Entry &entry, int size) const;
     mutable QHash<QString, QPixmap> m_glyphCache;
     mutable QHash<QString, QPixmap> m_tileCache;
+    struct DisplayEntry { QString parent, size, date, dateTooltip; };
+    const DisplayEntry &displayEntry(int index) const;
+    mutable QHash<int, DisplayEntry> m_displayEntries;
+    QLocale m_displayLocale;
+    bool m_displayListingComplete = false;
     QTimer *m_renderTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
     QTimer *m_selectionTimer = nullptr;

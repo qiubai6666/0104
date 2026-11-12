@@ -649,6 +649,12 @@ void OpenListWindow::setupUi() {
     runStats->addWidget(m_runStatsLeft); runStats->addStretch(); runStats->addWidget(m_runStatsRight);
     runLayout->addLayout(runStats);
     m_queueBox = new QWidget(m_runView);
+    m_queueBox->setStyleSheet(QStringLiteral(
+        "QLabel[queuePart=\"state\"][queueState=\"pending\"] { border:1px solid #DDE8F2; background:#F8FBFD; border-radius:7px; }"
+        "QLabel[queuePart=\"state\"][queueState=\"active\"] { border:1px solid #9CCAFB; background:#EEF7FF; border-radius:7px; }"
+        "QLabel[queuePart=\"state\"][queueState=\"done\"] { border:0; background:transparent; }"
+        "QLabel[queuePart=\"name\"] { font-size:9.5px; color:#8FA0B1; }"
+        "QLabel[queuePart=\"name\"][queueState=\"active\"] { color:#5D738A; font-weight:600; }"));
     auto *queueLayout = new QVBoxLayout(m_queueBox); queueLayout->setContentsMargins(0,13,0,0); queueLayout->setSpacing(5);
     // 队列放滚动区：文件较多时固定占用剩余空间并滚动，避免把取消按钮挤出或与列表重叠。
     m_queueScroll = new QScrollArea(m_runView);
@@ -950,6 +956,7 @@ void OpenListWindow::refresh() {
     m_service->refresh();
 }
 void OpenListWindow::setListingEntries(const QList<OpenList::Entry> &entries) {
+    m_displayEntries.clear();
     m_entries = entries;
     m_entryPaths.clear();
     for (const auto &entry : m_entries) m_entryPaths.insert(entry.remotePath);
@@ -977,6 +984,7 @@ bool OpenListWindow::appendListingEntries(const QList<OpenList::Entry> &entries)
         m_childrenByParent[relativeParent(entry.relativePath)].append(index);
         changed = true;
     }
+    if (changed) m_displayEntries.clear();
     return changed;
 }
 void OpenListWindow::pruneSelection() {
@@ -995,6 +1003,10 @@ void OpenListWindow::render(bool preserveScroll) {
     m_renderTimer->stop();
     m_searchTimer->stop();
     const quint64 generation = ++m_renderGeneration;
+    const QLocale locale;
+    if (locale != m_displayLocale || m_listingComplete != m_displayListingComplete) m_displayEntries.clear();
+    m_displayLocale = locale;
+    m_displayListingComplete = m_listingComplete;
     auto *table = m_table;
     m_renderScrollValue = preserveScroll ? table->verticalScrollBar()->value() : 0;
     const auto filter = m_search->text().trimmed();
@@ -1033,6 +1045,25 @@ void OpenListWindow::setRendering(bool rendering) {
     m_transferDesktop->setEnabled(!m_busy && !rendering);
 }
 
+const OpenListWindow::DisplayEntry &OpenListWindow::displayEntry(int index) const {
+    auto cached = m_displayEntries.constFind(index);
+    if (cached != m_displayEntries.cend()) return cached.value();
+    const auto &entry = m_entries.at(index);
+    DisplayEntry display;
+    display.parent = relativeParent(entry.relativePath);
+    if (display.parent.isEmpty()) display.parent = QStringLiteral("根目录");
+    if (entry.directory) {
+        const int children = m_childrenByParent.value(entry.relativePath).size();
+        display.size = !m_listingComplete && children == 0 ? QStringLiteral("—") : QStringLiteral("%1 项").arg(children);
+    } else {
+        display.size = entry.size < 0 ? QStringLiteral("未知") : m_displayLocale.formattedDataSize(entry.size);
+    }
+    const auto date = QDateTime::fromString(entry.modified, Qt::ISODateWithMs).toLocalTime();
+    display.date = date.isValid() ? date.toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("—");
+    if (date.isValid()) display.dateTooltip = date.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
+    return m_displayEntries.insert(index, display).value();
+}
+
 void OpenListWindow::fillRenderRows(quint64 generation) {
     if (generation != m_renderGeneration) return;
     auto *table = m_table;
@@ -1067,26 +1098,15 @@ void OpenListWindow::fillRenderRows(quint64 generation) {
         name->setData(Qt::UserRole + 1, entry.directory);
         name->setFlags(name->flags() | Qt::ItemIsUserCheckable);
         name->setCheckState(m_selectedPaths.contains(entry.remotePath) ? Qt::Checked : Qt::Unchecked);
-        QString dir = relativeParent(entry.relativePath); if (dir.isEmpty()) dir = QStringLiteral("根目录");
-        auto *dirItem = cell(1, dir);
-        dirItem->setForeground(QColor("#5E7287")); dirItem->setToolTip(dir);
-        QString sizeText;
-        if (entry.directory) {
-            const int children = m_childrenByParent.value(entry.relativePath).size();
-            sizeText = (!m_listingComplete && children == 0) ? QStringLiteral("—")
-                                                             : QStringLiteral("%1 项").arg(children);
-        } else {
-            sizeText = entry.size < 0 ? QStringLiteral("未知") : QLocale().formattedDataSize(entry.size);
-        }
-        auto *sizeItem = cell(2, sizeText);
+        const auto &display = displayEntry(index);
+        auto *dirItem = cell(1, display.parent);
+        dirItem->setForeground(QColor("#5E7287")); dirItem->setToolTip(display.parent);
+        auto *sizeItem = cell(2, display.size);
         sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sizeItem->setForeground(QColor("#5E7287"));
-        sizeItem->setToolTip(sizeText);
-        const auto date = QDateTime::fromString(entry.modified,Qt::ISODateWithMs);
-        auto *dateItem = cell(3, date.isValid() ? date.toLocalTime().toString("MM-dd HH:mm") : QStringLiteral("—"));
+        sizeItem->setForeground(QColor("#5E7287")); sizeItem->setToolTip(display.size);
+        auto *dateItem = cell(3, display.date);
         dateItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        dateItem->setForeground(QColor("#9BABBB"));
-        dateItem->setToolTip(date.isValid() ? date.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString());
+        dateItem->setForeground(QColor("#9BABBB")); dateItem->setToolTip(display.dateTooltip);
         if (m_selectedPaths.contains(entry.remotePath)) {
             for (int col=0;col<4;++col) table->item(row,col)->setSelected(true);
             ++m_selectedVisibleRows;
@@ -1660,6 +1680,8 @@ void OpenListWindow::rebuildQueue() {
             auto *rowLayout = new QHBoxLayout(row); rowLayout->setContentsMargins(0,0,0,0); rowLayout->setSpacing(6);
             auto *state = new QLabel(row); state->setFixedSize(14,14); state->setAlignment(Qt::AlignCenter);
             auto *name = new QLabel(row);
+            state->setProperty("queuePart", "state");
+            name->setProperty("queuePart", "name");
             auto *size = new QLabel(row);
             size->setStyleSheet("font-size:9px;color:#B0BECB;");
             rowLayout->addWidget(state); rowLayout->addWidget(name,1); rowLayout->addWidget(size);
@@ -1681,16 +1703,16 @@ void OpenListWindow::rebuildQueue() {
         queueRow.status = status;
         auto *state = queueRow.state;
         state->clear();
-        state->setStyleSheet(QString());
         if (done) {
             state->setPixmap(tilePixmap("check", QColor("#FFFFFF"), QColor("#25B970"), QColor(), 14, 7));
-        } else {
-            state->setStyleSheet(active
-                ? "border:1px solid #9CCAFB;background:#EEF7FF;border-radius:7px;"
-                : "border:1px solid #DDE8F2;background:#F8FBFD;border-radius:7px;");
         }
-        queueRow.name->setStyleSheet(QStringLiteral("font-size:9.5px;color:%1;%2").arg(
-            active ? "#5D738A" : "#8FA0B1", active ? "font-weight:600;" : QString()));
+        const char *stateName = done ? "done" : active ? "active" : "pending";
+        for (QLabel *label : {state, queueRow.name}) {
+            label->setProperty("queueState", stateName);
+            label->style()->unpolish(label);
+            label->style()->polish(label);
+            label->update();
+        }
     }
     layout->activate();
     // 内容高度由任务面板剩余空间约束；超出时滚动查看，不再压缩行或覆盖按钮。
