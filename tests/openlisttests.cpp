@@ -207,6 +207,175 @@ private slots:
         QCOMPARE(table->selectedItems().size(), 4);
     }
 
+    void largeSelectionUsesBoundedRowsAndReusesThem() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        QList<OpenList::Entry> entries;
+        for (int i = 0; i < 1000; ++i)
+            entries.append(resourceEntry(QStringLiteral("selected-%1.apk").arg(i)));
+        emit service.listingReady(entries, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
+        auto *clear = window.findChild<QPushButton *>("openListClearSelection");
+        QVERIFY(table && scroll && clear);
+        window.show();
+        QTRY_VERIFY(table->isEnabled());
+        table->selectAll();
+        QTRY_VERIFY(scroll->isVisible());
+        auto rows = [&] { return scroll->widget()->findChildren<QWidget *>("openListSelectionRow"); };
+        QTRY_VERIFY(!rows().isEmpty());
+        QVERIFY2(rows().size() <= 8, "Selected entries must not allocate one widget per entry");
+        QPointer<QWidget> reusedRow(rows().first());
+        auto visibleName = [&](const QString &text) {
+            for (auto *row : rows()) {
+                auto *name = row->findChild<QLabel *>("openListSelectionName");
+                if (row->isVisible() && name && name->text() == text) return true;
+            }
+            return false;
+        };
+        QTRY_VERIFY(visibleName(entries.first().name));
+        QTRY_VERIFY(scroll->verticalScrollBar()->maximum() > 0);
+        scroll->verticalScrollBar()->setValue(scroll->verticalScrollBar()->maximum());
+        QTRY_VERIFY(visibleName(entries.last().name));
+        QVERIFY(rows().size() <= 8);
+        clear->click();
+        QVERIFY(table->selectedItems().isEmpty());
+        QTRY_VERIFY(!scroll->isVisible());
+        table->selectRow(999);
+        QTRY_VERIFY(scroll->isVisible());
+        QTRY_VERIFY(visibleName(entries.last().name));
+        QVERIFY(reusedRow);
+        QVERIFY(rows().contains(reusedRow.data()));
+        QVERIFY(rows().size() <= 8);
+        window.close();
+    }
+
+    void selectionRowsRefreshMetadataForSamePath() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        auto entry = resourceEntry("original.apk");
+        emit service.listingReady({entry}, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
+        QVERIFY(table && scroll);
+        window.show();
+        table->selectRow(0);
+        QTRY_VERIFY(!scroll->widget()->findChildren<QWidget *>("openListSelectionRow").isEmpty());
+        QPointer<QWidget> row(scroll->widget()->findChildren<QWidget *>("openListSelectionRow").first());
+        QPointer<QLabel> name(row->findChild<QLabel *>("openListSelectionName"));
+        QPointer<QLabel> size(row->findChild<QLabel *>("openListSelectionSize"));
+        QVERIFY(name && size);
+        QCOMPARE(name->text(), entry.name);
+        entry.name = QStringLiteral("updated.zip");
+        entry.size = 5 * 1024 * 1024;
+        emit service.listingReady({entry}, {});
+        QVERIFY(table->item(0, 0)->isSelected());
+        QTRY_VERIFY(name && name->text() == entry.name);
+        QVERIFY(size);
+        QCOMPARE(size->text(), QLocale().formattedDataSize(entry.size));
+        QVERIFY(row);
+        QCOMPARE(scroll->widget()->findChildren<QWidget *>("openListSelectionRow").first(), row.data());
+        window.close();
+    }
+
+    void checkboxSelectionIsReadyBeforeDeferredFeedback() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QStringList requested;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list")
+                return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get") {
+                requested.append(body.value("path").toString());
+                return new Reply(r, api({{"raw_url", "https://files.example.com/selected"}, {"size", 3}}), 200);
+            }
+            return new Reply(r, QByteArray("abc"), 200);
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        OpenListWindow window(nullptr, &service, nullptr, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        const auto first = resourceEntry("first.txt"), second = resourceEntry("second.txt");
+        emit service.listingReady({first, second}, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
+        QVERIFY(table && transfer);
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        table->item(1, 0)->setCheckState(Qt::Checked);
+        table->item(0, 0)->setCheckState(Qt::Unchecked);
+        transfer->click();
+        QVERIFY(window.isBusy());
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(requested, QStringList({second.remotePath}));
+        QVERIFY(!QFileInfo::exists(dir.filePath("desktop/Tools Folder/first.txt")));
+        QVERIFY(QFileInfo::exists(dir.filePath("desktop/Tools Folder/second.txt")));
+    }
+
+    void duplicatePathCheckboxKeepsImmediateSelection() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QStringList requested;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list")
+                return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get") {
+                requested.append(body.value("path").toString());
+                return new Reply(r, api({{"raw_url", "https://files.example.com/duplicate"}, {"size", 3}}), 200);
+            }
+            return new Reply(r, QByteArray("abc"), 200);
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        OpenListWindow window(nullptr, &service, nullptr, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        const auto entry = resourceEntry("duplicate.txt");
+        emit service.listingReady({entry, entry}, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
+        QVERIFY(table && transfer);
+        QCOMPARE(table->rowCount(), 2);
+        table->item(0, 0)->setCheckState(Qt::Checked);
+        QVERIFY(table->item(0, 0)->isSelected());
+        QVERIFY(!table->item(1, 0)->isSelected());
+        transfer->click();
+        QVERIFY(window.isBusy());
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(requested, QStringList({entry.remotePath}));
+        QVERIFY(QFileInfo::exists(dir.filePath("desktop/Tools Folder/duplicate.txt")));
+    }
+
+    void selectAllButtonUsesImmediateSelectionState() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("first.txt"), resourceEntry("second.txt")}, {});
+        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *selectAll = window.findChild<QPushButton *>("openListSelectAll");
+        QVERIFY(table && selectAll);
+        table->selectAll();
+        QCOMPARE(table->selectedItems().size(), 8);
+        selectAll->click();
+        QVERIFY(table->selectedItems().isEmpty());
+        selectAll->click();
+        QCOMPARE(table->selectedItems().size(), 8);
+        QTRY_VERIFY(selectAll->isChecked());
+    }
+
     void progressCoalescesAndQueueRowsAreReused() {
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
         QList<QPointer<Reply>> downloads;
@@ -2433,9 +2602,12 @@ private slots:
         QCOMPARE(table->rowCount(), 1);
         QVERIFY(table->item(rowOf("first.apk"),0)->isSelected());
         auto *card = window.findChild<QGroupBox*>("openListFilesCard"); QVERIFY(card);
-        bool feedback = false;
-        for (auto *label : card->findChildren<QLabel*>()) if (label->text().contains(QStringLiteral("已选 2 项"))) feedback = true;
-        QVERIFY(feedback);
+        const auto feedback = [&] {
+            for (auto *label : card->findChildren<QLabel*>())
+                if (label->text().contains(QStringLiteral("已选 2 项"))) return true;
+            return false;
+        };
+        QTRY_VERIFY(feedback());
         auto *button = window.findChild<QPushButton*>("openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy()); QCOMPARE(runner.calls.size(), 1);
         runner.respond("phone\tdevice");
@@ -2545,11 +2717,17 @@ private slots:
     }
 
     void selectionPanelDoesNotOverlapActions() {
-        OpenListWindow w;
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService listing(nullptr, &network, dir.path());
+        OpenListWindow w(nullptr, &listing);
+        QSignalSpy listed(&listing, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
         w.show();
         QTest::qWait(20);
-        auto *service = w.findChild<OpenListService *>();
-        QVERIFY(service);
+        auto *service = &listing;
         QList<OpenList::Entry> entries;
         for (int i = 1; i <= 9; ++i) {
             OpenList::Entry entry;
@@ -2575,7 +2753,7 @@ private slots:
         auto *desktop = w.findChild<QPushButton *>("openListTransferDesktop");
         QVERIFY(scroll && target && install && transfer && desktop);
         QVERIFY(scroll->isVisible());
-        QVERIFY(scroll->verticalScrollBar()->isVisible());
+        QTRY_VERIFY(scroll->verticalScrollBar()->isVisible());
         const QRect scrollRect(scroll->mapTo(&w, QPoint(0, 0)), scroll->size());
         const QRect targetRect(target->mapTo(&w, QPoint(0, 0)), target->size());
         const QRect installRect(install->mapTo(&w, QPoint(0, 0)), install->size());

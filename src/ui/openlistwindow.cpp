@@ -22,6 +22,7 @@
 #include <QHeaderView>
 #include <QHBoxLayout>
 #include <QInputDialog>
+#include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
 #include <QLocale>
@@ -42,6 +43,10 @@
 #include <memory>
 
 namespace {
+constexpr int SelectionRowHeight = 26;
+constexpr int SelectionRowSpacing = 4;
+constexpr int SelectionTopMargin = 5;
+constexpr int MaxVisibleSelectionRows = 3;
 QString relativeParent(const QString &path) {
     const int slash = path.lastIndexOf('/');
     return slash < 0 ? QString() : path.left(slash);
@@ -151,6 +156,9 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     m_searchTimer->setSingleShot(true);
     m_searchTimer->setInterval(150);
     connect(m_searchTimer, &QTimer::timeout, this, [this] { render(); });
+    m_selectionTimer = new QTimer(this);
+    m_selectionTimer->setSingleShot(true);
+    connect(m_selectionTimer, &QTimer::timeout, this, &OpenListWindow::updateCount);
     m_progressTimer = new QTimer(this);
     m_progressTimer->setSingleShot(true);
     m_progressTimer->setInterval(50);
@@ -440,18 +448,55 @@ void OpenListWindow::setupUi() {
     });
     connect(table,&QTableWidget::cellDoubleClicked,this,[this](int row,int) { activate(row); });
     // 选中状态以 remotePath 集合为准：切换目录 / 搜索后重新渲染时回显，跨目录保留。
-    connect(table,&QTableWidget::itemSelectionChanged,this,[this] {
+    connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this,
+            [this](const QItemSelection &selected, const QItemSelection &deselected) {
         if (m_rendering) return;
-        for (int row = 0; row < m_table->rowCount(); ++row) {
-            const auto *item = m_table->item(row,0);
-            if (!item) continue;
-            const int index = item->data(Qt::UserRole).toInt();
-            if (index < 0 || index >= m_entries.size()) continue;
-            const QString &path = m_entries[index].remotePath;
-            if (item->isSelected()) markSelected(path);
-            else markDeselected(path);
+        const QSignalBlocker blocker(m_table);
+        const bool duplicatePaths = m_entryIndex.size() != m_entries.size();
+        QSet<QString> removedPaths;
+        const auto apply = [this, duplicatePaths, &removedPaths](const QItemSelection &changes, bool checked) {
+            for (const auto &range : changes) {
+                if (range.left() > 0) continue;
+                for (int row = range.top(); row <= range.bottom(); ++row) {
+                    auto *item = m_table->item(row, 0);
+                    if (!item) continue;
+                    m_selectedVisibleRows += checked ? 1 : -1;
+                    item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
+                    if (duplicatePaths) continue;
+                    const int index = item->data(Qt::UserRole).toInt();
+                    if (index < 0 || index >= m_entries.size()) continue;
+                    const auto &path = m_entries[index].remotePath;
+                    if (checked) markSelected(path);
+                    else if (m_selectedPaths.remove(path)) removedPaths.insert(path);
+                }
+            }
+        };
+        apply(deselected, false);
+        if (!removedPaths.isEmpty()) {
+            m_selectionOrder.erase(std::remove_if(m_selectionOrder.begin(), m_selectionOrder.end(),
+                [&removedPaths](const QString &path) { return removedPaths.contains(path); }), m_selectionOrder.end());
         }
-        syncChecks(); updateCount();
+        // Bulk selection keeps the existing table-row order, even when callers
+        // supply disjoint selection ranges in a different order.
+        auto ordered = selected;
+        std::sort(ordered.begin(), ordered.end(), [](const QItemSelectionRange &a, const QItemSelectionRange &b) {
+            return a.top() < b.top();
+        });
+        apply(ordered, true);
+        // Legacy snapshots can contain duplicate paths. Retain their row-order
+        // resolution while normal listings only visit the changed rows.
+        if (duplicatePaths) {
+            for (int row = 0; row < m_table->rowCount(); ++row) {
+                const auto *item = m_table->item(row, 0);
+                if (!item) continue;
+                const int index = item->data(Qt::UserRole).toInt();
+                if (index < 0 || index >= m_entries.size()) continue;
+                const auto &path = m_entries[index].remotePath;
+                if (item->isSelected()) markSelected(path);
+                else markDeselected(path);
+            }
+        }
+        scheduleSelectionUpdate();
     });
     // 点击原生复选框：把勾选状态同步为该行的选中状态（选中集合仍是唯一真源）。
     connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item) {
@@ -460,12 +505,14 @@ void OpenListWindow::setupUi() {
         if (index < 0 || index >= m_entries.size()) return;
         const bool checked = item->checkState() == Qt::Checked;
         if (checked != item->isSelected()) {
-            m_table->blockSignals(true);
+            const QSignalBlocker blocker(m_table);
+            // selectionChanged updates the business state synchronously.
             item->setSelected(checked);
-            m_table->blockSignals(false);
+            // A checkbox directly chooses its path, including legacy duplicate
+            // rows whose normal selection changes use row-order resolution.
             if (checked) markSelected(m_entries[index].remotePath);
             else markDeselected(m_entries[index].remotePath);
-            updateCount(); updateSelectionPanel();
+            scheduleSelectionUpdate();
         }
     });
     connect(m_up, &QPushButton::clicked, this, [this] {
@@ -475,7 +522,8 @@ void OpenListWindow::setupUi() {
         m_search->clear(); render();
     });
     connect(m_selectAll,&QPushButton::clicked,this,[this] {
-        if (m_selectAll->isChecked()) m_table->selectAll(); else m_table->clearSelection();
+        if (m_selectedVisibleRows == m_table->rowCount()) m_table->clearSelection();
+        else m_table->selectAll();
     });
     bodyLayout->addWidget(card,1);
 
@@ -507,8 +555,7 @@ void OpenListWindow::setupUi() {
     selectionHead->addWidget(selectionLabel); selectionHead->addWidget(m_selectionMeta,1); selectionHead->addWidget(m_clearSelection);
     idleLayout->addLayout(selectionHead);
     m_selectionList = new QWidget;
-    auto *selectionListLayout = new QVBoxLayout(m_selectionList); selectionListLayout->setContentsMargins(0,5,0,0); selectionListLayout->setSpacing(4);
-    // 已选列表放滚动区：高度随内容自适应（最多 5 行可见），选择再多也不截断、不重叠。
+    // Keep the full scroll range, with widgets only for the visible rows.
     m_selectionScroll = new QScrollArea(m_idleView);
     m_selectionScroll->setObjectName("openListSelectionScroll");
     m_selectionScroll->setWidgetResizable(true);
@@ -520,6 +567,10 @@ void OpenListWindow::setupUi() {
     m_selectionScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
     m_selectionScroll->setMaximumHeight(0);
     m_selectionScroll->setWidget(m_selectionList);
+    m_selectionList->installEventFilter(this);
+    m_selectionScroll->viewport()->installEventFilter(this);
+    connect(m_selectionScroll->verticalScrollBar(), &QScrollBar::valueChanged,
+            this, &OpenListWindow::updateSelectionRows);
     idleLayout->addWidget(m_selectionScroll, 1);
     m_selectionEmpty = new QFrame(m_idleView); m_selectionEmpty->setObjectName("openListSelectionEmpty");
     auto *selectionEmptyLayout = new QHBoxLayout(m_selectionEmpty); selectionEmptyLayout->setContentsMargins(9,6,9,6); selectionEmptyLayout->setSpacing(9);
@@ -957,6 +1008,7 @@ void OpenListWindow::render(bool preserveScroll) {
             if (m_entries[index].relativePath.contains(filter, Qt::CaseInsensitive)) m_visibleEntries.append(index);
     }
     setRendering(true);
+    m_selectedVisibleRows = 0;
     {
         const QSignalBlocker blocker(table);
         table->clearSelection();
@@ -1038,6 +1090,7 @@ void OpenListWindow::fillRenderRows(quint64 generation) {
         dateItem->setToolTip(date.isValid() ? date.toLocalTime().toString("yyyy-MM-dd HH:mm") : QString());
         if (m_selectedPaths.contains(entry.remotePath)) {
             for (int col=0;col<4;++col) table->item(row,col)->setSelected(true);
+            ++m_selectedVisibleRows;
         }
         ++filled;
         // Small lists stay immediate; larger lists yield before delaying input.
@@ -1052,24 +1105,29 @@ void OpenListWindow::fillRenderRows(quint64 generation) {
     updateCount();
 }
 void OpenListWindow::updateCount() {
+    m_selectionTimer->stop();
+    qint64 total = 0;
+    bool unknown = false;
+    m_pickedPaths.clear();
+    m_pickedPaths.reserve(m_selectionOrder.size());
+    for (const auto &path : m_selectionOrder) {
+        const int index = m_entryIndex.value(path, -1);
+        if (index < 0) continue;
+        m_pickedPaths.append(path);
+        const auto &entry = m_entries[index];
+        if (entry.size >= 0) total += entry.size; else unknown = true;
+    }
     const auto filter = m_search->text().trimmed();
     const int rows = m_table->rowCount();
     m_pill->setText(rows > 0 ? QStringLiteral("%1 项").arg(rows) : QStringLiteral("—"));
     if (rows == 0) m_count->setText(filter.isEmpty() ? QStringLiteral("暂无资源") : QStringLiteral("没有匹配的资源"));
     else if (m_selectedPaths.isEmpty()) m_count->setText(QStringLiteral("共 %1 项资源").arg(rows));
     else {
-        qint64 total = 0; bool unknown = false;
-        for (const auto &path : m_selectedPaths) {
-            const int index = m_entryIndex.value(path, -1);
-            if (index < 0) continue;
-            const auto &entry = m_entries[index];
-            if (entry.size >= 0) total += entry.size; else unknown = true;
-        }
         m_count->setText(QStringLiteral("共 %1 项资源 · 已选 %2 项 · 合计 %3")
                              .arg(rows).arg(m_selectedPaths.size())
                              .arg(unknown ? QStringLiteral("大小未知") : QLocale().formattedDataSize(total)));
     }
-    updateSelectionPanel();
+    updateSelectionPanel(total, unknown);
 }
 void OpenListWindow::activate(int row) {
     if (m_busy || m_rendering || row < 0 || row >= m_table->rowCount() || !m_table->item(row,0)) return;
@@ -1099,7 +1157,7 @@ void OpenListWindow::markSelected(const QString &path) {
     m_selectionOrder.append(path);
 }
 void OpenListWindow::markDeselected(const QString &path) {
-    m_selectedPaths.remove(path);
+    if (!m_selectedPaths.remove(path)) return;
     m_selectionOrder.removeAll(path);
 }
 void OpenListWindow::clearSelectionState() {
@@ -1393,6 +1451,10 @@ void OpenListWindow::resizeEvent(QResizeEvent *event) {
 }
 
 bool OpenListWindow::eventFilter(QObject *watched, QEvent *event) {
+    if (m_selectionScroll && (watched == m_selectionScroll->viewport() || watched == m_selectionList)
+        && event->type() == QEvent::Resize) {
+        updateSelectionRows();
+    }
     if (watched == m_scrim && event->type() == QEvent::MouseButtonPress) {
         toggleLogSheet(false);
         return true;
@@ -1456,80 +1518,71 @@ QPixmap OpenListWindow::typeTilePixmap(const OpenList::Entry &entry, int size) c
     return tilePixmap("file", QColor("#64778D"), QColor("#F6F9FC"), QColor("#E6EDF4"), size, radius);
 }
 
-void OpenListWindow::syncChecks() {
-    // 勾选状态由行选中状态驱动（选中集合是唯一真源），blockSignals 防止 itemChanged 递归。
-    m_table->blockSignals(true);
-    for (int row = 0; row < m_table->rowCount(); ++row) {
-        auto *nameItem = m_table->item(row, 0);
-        if (!nameItem) continue;
-        if (!nameItem->flags().testFlag(Qt::ItemIsUserCheckable)) continue;
-        nameItem->setCheckState(nameItem->isSelected() ? Qt::Checked : Qt::Unchecked);
-    }
-    m_table->blockSignals(false);
+void OpenListWindow::scheduleSelectionUpdate() {
+    if (!m_selectionTimer->isActive()) m_selectionTimer->start(0);
 }
 
-void OpenListWindow::updateSelectionPanel() {
-    // 已选面板按勾选顺序显示，和实际批量下载 / 安装顺序一致。
-    const QList<QString> &paths = m_selectionOrder;
-    QList<const OpenList::Entry*> picked;
-    qint64 total = 0; bool unknown = false;
-    for (const auto &path : paths) {
-        const int index = m_entryIndex.value(path, -1);
-        if (index < 0) continue;
-        const auto &entry = m_entries[index];
-        picked.append(&entry);
-        if (entry.size >= 0) total += entry.size; else unknown = true;
-    }
-    m_selectionMeta->setText(picked.isEmpty() ? QString()
-        : QStringLiteral("%1 项 · %2").arg(picked.size())
+void OpenListWindow::updateSelectionPanel(qint64 total, bool unknown) {
+    const int count = m_pickedPaths.size();
+    m_selectionMeta->setText(count == 0 ? QString()
+        : QStringLiteral("%1 项 · %2").arg(count)
               .arg(unknown ? QStringLiteral("大小未知") : QLocale().formattedDataSize(total)));
-    m_clearSelection->setVisible(!picked.isEmpty());
-    m_selectionEmpty->setVisible(picked.isEmpty());
-    auto *listLayout = static_cast<QVBoxLayout*>(m_selectionList->layout());
-    while (QLayoutItem *item = listLayout->takeAt(0)) {
-        if (auto *widget = item->widget()) widget->deleteLater();
-        delete item;
-    }
-    for (int i = 0; i < picked.size(); ++i) {
-        const auto *entry = picked[i];
-        // 行固定高度：面板纵向空间再紧张也不允许 layout 压缩行导致绘制重叠。
-        auto *row = new QWidget(m_selectionList);
-        row->setFixedHeight(26);
-        auto *rowLayout = new QHBoxLayout(row); rowLayout->setContentsMargins(6,3,6,3); rowLayout->setSpacing(7);
-        auto *tile = new QLabel(row); tile->setFixedSize(20,20); tile->setAlignment(Qt::AlignCenter);
-        tile->setPixmap(typeTilePixmap(*entry, 20));
-        auto *nameLabel = new QLabel(row);
-        QFontMetrics metrics(nameLabel->font());
-        nameLabel->setText(metrics.elidedText(entry->name, Qt::ElideMiddle, 132));
-        nameLabel->setStyleSheet("font-size:10px;font-weight:500;color:#52677D;");
-        auto *sizeLabel = new QLabel(row);
-        sizeLabel->setText(entry->directory ? QStringLiteral("文件夹") : entry->size >= 0 ? QLocale().formattedDataSize(entry->size) : QStringLiteral("—"));
-        sizeLabel->setStyleSheet("font-size:9px;color:#9BAABA;");
-        rowLayout->addWidget(tile); rowLayout->addWidget(nameLabel,1);
-        rowLayout->addWidget(sizeLabel);
-        listLayout->addWidget(row);
-    }
+    m_clearSelection->setVisible(count > 0);
+    m_selectionEmpty->setVisible(count == 0);
     // 已选列表高度由布局分配：空间充足时最多显示三行完整条目，
     // 空间不足时缩小滚动；不能固定高度，否则会与下方控件重叠。
-    m_selectionScroll->setVisible(!picked.isEmpty());
-    if (!picked.isEmpty()) {
-        constexpr int MaxVisibleRows = 3;
-        const int visibleRows = qMin(picked.size(), MaxVisibleRows);
-        const int naturalHeight = visibleRows * 26 + (visibleRows - 1) * 4 + 5;
+    const int stride = SelectionRowHeight + SelectionRowSpacing;
+    m_selectionList->setMinimumHeight(count > 0 ? SelectionTopMargin + count * stride - SelectionRowSpacing : 0);
+    m_selectionScroll->setVisible(count > 0);
+    if (count > 0) {
+        const int visibleRows = qMin(count, MaxVisibleSelectionRows);
+        const int naturalHeight = SelectionTopMargin + visibleRows * stride - SelectionRowSpacing;
         m_selectionScroll->setMaximumHeight(naturalHeight);
         m_selectionScroll->setMinimumHeight(1);
     } else {
         m_selectionScroll->setMaximumHeight(0);
     }
-    // 全选本页包含当前目录内的文件和文件夹。
-    int fileRows = 0, selectedRows = 0;
-    for (int row = 0; row < m_table->rowCount(); ++row) {
-        const auto *item = m_table->item(row, 0);
-        if (!item || !(item->flags() & Qt::ItemIsSelectable)) continue;
-        ++fileRows;
-        if (item->isSelected()) ++selectedRows;
+    updateSelectionRows();
+    m_selectAll->setChecked(m_table->rowCount() > 0 && m_selectedVisibleRows == m_table->rowCount());
+}
+
+void OpenListWindow::updateSelectionRows() {
+    const int count = m_pickedPaths.size();
+    const int stride = SelectionRowHeight + SelectionRowSpacing;
+    const int top = m_selectionScroll->verticalScrollBar()->value();
+    const int first = qMax(0, (top - SelectionTopMargin) / stride);
+    const int viewportHeight = qMin(m_selectionScroll->viewport()->height(), m_selectionScroll->maximumHeight());
+    const int needed = qMin(qMax(0, count - first), qMax(1, (viewportHeight + stride - 1) / stride + 1));
+    for (int i = 0; i < needed; ++i) {
+        if (i >= m_selectionRows.size()) {
+            auto *widget = new QWidget(m_selectionList);
+            widget->setObjectName(QStringLiteral("openListSelectionRow"));
+            auto *layout = new QHBoxLayout(widget);
+            layout->setContentsMargins(6, 3, 6, 3); layout->setSpacing(7);
+            auto *tile = new QLabel(widget); tile->setFixedSize(20, 20); tile->setAlignment(Qt::AlignCenter);
+            auto *name = new QLabel(widget);
+            name->setObjectName(QStringLiteral("openListSelectionName"));
+            name->setStyleSheet("font-size:10px;font-weight:500;color:#52677D;");
+            auto *size = new QLabel(widget);
+            size->setObjectName(QStringLiteral("openListSelectionSize"));
+            size->setStyleSheet("font-size:9px;color:#9BAABA;");
+            layout->addWidget(tile); layout->addWidget(name, 1); layout->addWidget(size);
+            m_selectionRows.append({widget, tile, name, size});
+        }
+        auto &row = m_selectionRows[i];
+        // Resolve by path: a newer listing may reorder entries before feedback runs.
+        const int index = m_entryIndex.value(m_pickedPaths[first + i], -1);
+        if (index < 0 || index >= m_entries.size()) { row.widget->hide(); continue; }
+        const auto &entry = m_entries[index];
+        row.widget->setGeometry(0, SelectionTopMargin + (first + i) * stride,
+                                m_selectionList->width(), SelectionRowHeight);
+        row.tile->setPixmap(typeTilePixmap(entry, 20));
+        row.name->setText(QFontMetrics(row.name->font()).elidedText(entry.name, Qt::ElideMiddle, 132));
+        row.size->setText(entry.directory ? QStringLiteral("文件夹") : entry.size >= 0
+            ? QLocale().formattedDataSize(entry.size) : QStringLiteral("—"));
+        row.widget->show();
     }
-    m_selectAll->setChecked(fileRows > 0 && selectedRows == fileRows);
+    for (int i = needed; i < m_selectionRows.size(); ++i) m_selectionRows[i].widget->hide();
 }
 
 void OpenListWindow::showTaskView(int view) {

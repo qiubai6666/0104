@@ -74,7 +74,7 @@ private:
     QPushButton *m_logButton, *m_openLogInline;
     QLabel *m_recentRow[3];
     QWidget *m_recentPanel = nullptr;
-    QFrame *m_scrim, *m_logSheet;
+    QFrame *m_scrim = nullptr, *m_logSheet = nullptr;
     bool m_logOpen = false;
     struct LogEntry { QString time; QString text; int level; }; // 0 info / 1 ok / 2 warn。
     QList<LogEntry> m_logEntries;
@@ -112,12 +112,21 @@ private:
     mutable QHash<QString, QPixmap> m_tileCache;
     QTimer *m_renderTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
+    QTimer *m_selectionTimer = nullptr;
     QList<int> m_visibleEntries;
     int m_nextRenderRow = 0, m_renderScrollValue = 0;
+    int m_selectedVisibleRows = 0;
     quint64 m_renderGeneration = 0;
     bool m_rendering = false;
-    void syncChecks();
-    void updateSelectionPanel();
+    struct SelectionRow {
+        QWidget *widget;
+        QLabel *tile, *name, *size;
+    };
+    QList<SelectionRow> m_selectionRows;
+    QList<QString> m_pickedPaths;
+    void scheduleSelectionUpdate();
+    void updateSelectionPanel(qint64 total, bool unknown);
+    void updateSelectionRows();
     void showTaskView(int view); // 0 空闲选择 / 1 执行中 / 2 结束态。
     void updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer);
     void showRunProgress();
