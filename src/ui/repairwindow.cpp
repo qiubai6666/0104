@@ -75,7 +75,7 @@ RepairWindow::RepairWindow(QWidget *parent, OpenListService *openListService)
 RepairWindow::~RepairWindow()
 {
     commandWatchdog.stop();
-    if (repairProcess) disconnect(repairProcess, nullptr, this, nullptr);
+    if (repairProcess) ProcessManager::disconnectBusiness(repairProcess);
     DeviceOperationLease::release(this);
     m_monitoring.reset();
     if (repairProcess) {
@@ -223,7 +223,7 @@ bool RepairWindow::validateAdbOperation()
         return true;
     }
     if (repairProcess) {
-        disconnect(repairProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(repairProcess);
         if (repairProcess->state() != QProcess::NotRunning) repairProcess->kill();
     }
     setButtonsEnabled(true);
@@ -241,17 +241,17 @@ void RepairWindow::startAdbCommand(const QStringList &arguments)
         [this, process, serial, arguments](const QString &error) {
         if (!process || process != repairProcess || serial != operationSerial) return;
         if (!error.isEmpty()) {
-            disconnect(process, nullptr, this, nullptr);
+            ProcessManager::disconnectBusiness(process);
             setButtonsEnabled(true);
             UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备已变化", error, this);
             return;
         }
         if (!validateAdbOperation()) return;
-        connect(process, &QProcess::errorOccurred, this,
+        ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
                 [this, process, serial](QProcess::ProcessError code) {
             if (code != QProcess::FailedToStart || serial != operationSerial) return;
             const QString error = process->errorString();
-            disconnect(process, nullptr, this, nullptr);
+            ProcessManager::disconnectBusiness(process);
             setButtonsEnabled(true);
             UIHelper::showCenteredMessageBox(QMessageBox::Warning, "启动失败", error, this);
         });
@@ -259,9 +259,9 @@ void RepairWindow::startAdbCommand(const QStringList &arguments)
         disconnect(process, &QProcess::readyReadStandardOutput, &commandWatchdog, nullptr);
         disconnect(process, &QProcess::readyReadStandardError, &commandWatchdog, nullptr);
         disconnect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &commandWatchdog, nullptr);
-        connect(process, &QProcess::readyReadStandardOutput, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
-        connect(process, &QProcess::readyReadStandardError, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
-        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &commandWatchdog, [this] { commandWatchdog.stop(); });
+        ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
+        ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, &commandWatchdog, [this] { commandWatchdog.start(commandTimeoutMs); });
+        ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &commandWatchdog, [this] { commandWatchdog.stop(); });
         commandWatchdog.start(commandTimeoutMs);
         process->start(ResourceExtractor::getAdbPath(), adbArguments(arguments));
     });
@@ -271,16 +271,16 @@ void RepairWindow::onCommandTimeout()
 {
     QProcess *process = repairProcess;
     if (!process || operationSerial.isEmpty()) return;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     auto finish = [this, process] {
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
         setButtonsEnabled(true);
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "操作超时",
             "设备命令长时间无响应，已停止本地 ADB 命令，未继续后续步骤。设备端操作结果未确认，请检查手机和临时文件后重试。", this);
     };
     if (process->state() == QProcess::NotRunning) { finish(); return; }
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [finish](int, QProcess::ExitStatus) { finish(); });
-    connect(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) finish(); });
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this, [finish](int, QProcess::ExitStatus) { finish(); });
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, [finish](QProcess::ProcessError e) { if (e == QProcess::FailedToStart) finish(); });
     process->kill();
 }
 
@@ -320,9 +320,9 @@ void RepairWindow::executeUsbFix()
     usbFixError.clear();
 
     // 第1步：推送 usb.sh 到手机
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onUsbFixStep1Finished);
-    connect(repairProcess, &QProcess::errorOccurred,
+    ProcessManager::connectBusiness(repairProcess, &QProcess::errorOccurred,
             this, &RepairWindow::onUsbFixProcessError);
 
     startAdbCommand(QStringList() << "push" << usbShPath << "/storage/emulated/0/usb.sh");
@@ -330,7 +330,7 @@ void RepairWindow::executeUsbFix()
 
 void RepairWindow::onUsbFixStep1Finished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
 
     if (!validateAdbOperation()) return;
 
@@ -342,9 +342,9 @@ void RepairWindow::onUsbFixStep1Finished(int exitCode, QProcess::ExitStatus exit
 
     // 第2步：执行 usb.sh
     usbFixStep = UsbFixStep::Execute;
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onUsbFixStep2Finished);
-    connect(repairProcess, &QProcess::errorOccurred,
+    ProcessManager::connectBusiness(repairProcess, &QProcess::errorOccurred,
             this, &RepairWindow::onUsbFixProcessError);
 
     startAdbCommand(QStringList() << "shell" << ShellCommand::asRoot("sh /storage/emulated/0/usb.sh"));
@@ -352,7 +352,7 @@ void RepairWindow::onUsbFixStep1Finished(int exitCode, QProcess::ExitStatus exit
 
 void RepairWindow::onUsbFixStep2Finished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
 
     if (!validateAdbOperation()) return;
 
@@ -373,7 +373,7 @@ void RepairWindow::onUsbFixStep2Finished(int exitCode, QProcess::ExitStatus exit
 
 void RepairWindow::onUsbFixStep3Finished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
 
     if (exitStatus != QProcess::NormalExit || exitCode != 0) {
         const QString cleanupError = QString::fromLocal8Bit(repairProcess->readAllStandardError()).trimmed();
@@ -412,7 +412,7 @@ void RepairWindow::onUsbFixProcessError(QProcess::ProcessError error)
 
 void RepairWindow::finishUsbFix(bool success, const QString &detail)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     setButtonsEnabled(true);
     buttons[UsbFix]->setText("USB修复");
 
@@ -426,12 +426,12 @@ void RepairWindow::finishUsbFix(bool success, const QString &detail)
 
 void RepairWindow::startUsbFixCleanup()
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     if (!validateAdbOperation()) return;
     usbFixStep = UsbFixStep::Cleanup;
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onUsbFixStep3Finished);
-    connect(repairProcess, &QProcess::errorOccurred,
+    ProcessManager::connectBusiness(repairProcess, &QProcess::errorOccurred,
             this, &RepairWindow::onUsbFixProcessError);
     startAdbCommand(QStringList() << "shell" << ShellCommand::asRoot("rm -f /storage/emulated/0/usb.sh"));
 }
@@ -462,7 +462,7 @@ void RepairWindow::fixTmpFolder()
 
 void RepairWindow::onTmpFixStepFinished(int exitCode, QProcess::ExitStatus exitStatus)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     const bool succeeded = exitStatus == QProcess::NormalExit && exitCode == 0;
 
     switch (tmpFixStep) {
@@ -531,7 +531,7 @@ void RepairWindow::onTmpFixProcessError(QProcess::ProcessError error)
 
 void RepairWindow::finishTmpFix(bool success, const QString &detail)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     setButtonsEnabled(true);
     buttons[TmpFix]->setText("修复TMP");
 
@@ -545,12 +545,12 @@ void RepairWindow::finishTmpFix(bool success, const QString &detail)
 
 void RepairWindow::startTmpFixCommand(const QStringList &arguments, TmpFixStep step)
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     if (!validateAdbOperation()) return;
     tmpFixStep = step;
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onTmpFixStepFinished);
-    connect(repairProcess, &QProcess::errorOccurred,
+    ProcessManager::connectBusiness(repairProcess, &QProcess::errorOccurred,
             this, &RepairWindow::onTmpFixProcessError);
     startAdbCommand(arguments);
 }
@@ -648,7 +648,7 @@ void RepairWindow::installApk()
     repairProcess = ProcessManager::createProcess(this);
     repairProcess->setWorkingDirectory(ResourceExtractor::getResourcePath());
 
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onApkInstallStepFinished);
 
     // 第一步：推送APK到设备
@@ -744,7 +744,7 @@ void RepairWindow::onApkInstallStepFinished()
 
 finished:
     // 全部安装完成
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     setButtonsEnabled(true);
     buttons[InstallApk]->setText("安装APK");
 
@@ -829,7 +829,7 @@ void RepairWindow::installModule()
     repairProcess = ProcessManager::createProcess(this);
     repairProcess->setWorkingDirectory(ResourceExtractor::getResourcePath());
 
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onRootDetectFinished);
 
     // 检测Root管理器类型：检查特定目录是否存在（需要root权限）
@@ -843,7 +843,7 @@ void RepairWindow::installModule()
 
 void RepairWindow::onRootDetectFinished()
 {
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
     if (!validateAdbOperation()) return;
 
     QString output = QString::fromLocal8Bit(repairProcess->readAllStandardOutput());
@@ -910,7 +910,7 @@ void RepairWindow::startModuleInstall()
     moduleFailCount = 0;
     moduleInstallStep = ModuleInstallStep::Push;
 
-    connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &RepairWindow::onModuleInstallStepFinished);
 
     // 第一步：推送模块到设备
@@ -1011,7 +1011,7 @@ void RepairWindow::onModuleInstallStepFinished()
 
 module_finished:
     // 全部安装完成
-    disconnect(repairProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(repairProcess);
 
     if (moduleFailCount > 0) {
         // 有失败，显示结果
@@ -1025,9 +1025,9 @@ module_finished:
         // 全部成功，自动重启设备
         buttons[InstallModule]->setText("重启中...");
 
-        connect(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        ProcessManager::connectBusiness(repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this](int, QProcess::ExitStatus) {
-            disconnect(repairProcess, nullptr, this, nullptr);
+            ProcessManager::disconnectBusiness(repairProcess);
             setButtonsEnabled(true);
             buttons[InstallModule]->setText("安装模块");
         });

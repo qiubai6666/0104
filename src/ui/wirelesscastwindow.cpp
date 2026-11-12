@@ -1984,13 +1984,13 @@ void WirelessCastWindow::startAdb(AdbAction action, const QStringList &arguments
     auto *process = ProcessManager::createProcess(this);
     m_adbProcess = process;
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, this, [this, process] {
         if (process == m_adbProcess) m_adbOutput += process->readAllStandardOutput();
     });
-    connect(process, &QProcess::readyReadStandardError, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, this, [this, process] {
         if (process == m_adbProcess) m_adbOutput += process->readAllStandardError();
     });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process, action](int exitCode, QProcess::ExitStatus exitStatus) {
         if (process != m_adbProcess) return;
         m_adbOutput += process->readAllStandardOutput();
@@ -1999,18 +1999,18 @@ void WirelessCastWindow::startAdb(AdbAction action, const QStringList &arguments
         m_adbProcess = nullptr;
         m_adbAction = AdbAction::None;
         m_adbBusy = false;
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
         process->deleteLater();
         handleAdbFinished(action, exitCode, exitStatus, m_adbOutput);
     });
-    connect(process, &QProcess::errorOccurred, this,
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process, action](QProcess::ProcessError error) {
         if (process != m_adbProcess || error != QProcess::FailedToStart) return;
         m_adbTimeout.stop();
         m_adbProcess = nullptr;
         m_adbAction = AdbAction::None;
         m_adbBusy = false;
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
         process->deleteLater();
         handleAdbFailure(action, QStringLiteral("无法启动 ADB，请检查工具文件"));
     });
@@ -2026,7 +2026,7 @@ void WirelessCastWindow::cancelAdb()
     m_adbAction = AdbAction::None;
     m_adbBusy = false;
     if (!process) return;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     if (process->state() != QProcess::NotRunning) {
         AsyncProcess::dispose(process);
         return;

@@ -28,10 +28,10 @@ OpenListProcessRunner::OpenListProcessRunner(QObject *parent)
         m_output += QStringLiteral("\nERROR: 只读检测超时\n"); m_process->kill();
     });
     connect(&m_watchdog,&QTimer::timeout,this,[this] { emit stalled(); });
-    connect(m_process,&QProcess::readyReadStandardOutput,this,&OpenListProcessRunner::readOutput);
-    connect(m_process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
+    ProcessManager::connectBusiness(m_process,&QProcess::readyReadStandardOutput,this,&OpenListProcessRunner::readOutput);
+    ProcessManager::connectBusiness(m_process,qOverload<int,QProcess::ExitStatus>(&QProcess::finished),this,
             [this](int code,QProcess::ExitStatus status) { finish(code,status == QProcess::NormalExit); });
-    connect(m_process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error) {
+    ProcessManager::connectBusiness(m_process,&QProcess::errorOccurred,this,[this](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) finish(-1,false);
     });
 }

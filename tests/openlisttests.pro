@@ -11,3 +11,8 @@ HEADERS += $$PWD/../src/services/deviceoperationlease.h $$PWD/../src/services/de
 HEADERS += $$PWD/../src/services/ougacommandrunner.h
 
 SOURCES += $$PWD/../src/services/ougacommandrunner.cpp
+
+# Typed process records and independent fastboot trace observers.
+SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
+HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
+HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h

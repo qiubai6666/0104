@@ -1167,7 +1167,7 @@ DeviceCheckWindow::~DeviceCheckWindow()
     flashController = nullptr;
     // 真正销毁时先断开业务回调，避免终止进程触发下一步操作。
     if (currentProcess) {
-        disconnect(currentProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(currentProcess);
         AsyncProcess::dispose(currentProcess);
         currentProcess = nullptr;
     }
@@ -1260,7 +1260,7 @@ void DeviceCheckWindow::finishOperation()
     }
     if (currentProcess && currentProcess->state() != QProcess::NotRunning) {
         const QPointer<QProcess> process(currentProcess);
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
         process->kill();
         AsyncProcess::waitForStopped({process}, this, -1, [this, process](bool) {
             if (process && currentProcess == process) finishOperation();
@@ -1353,7 +1353,7 @@ void DeviceCheckWindow::startDeviceCommand(QProcess *process, DeviceManager::Dev
                     target, [target, trace, clock](int code, QProcess::ExitStatus status) {
                 trace->elapsedMs = clock->isValid() ? clock->elapsed() : 0;
                 trace->exitCode = code;
-                trace->output = target->property("orangeFastbootTraceOutput").toString();
+                trace->output = ProcessManager::registration(target).traceOutput;
                 trace->reason = FastbootDiagnostics::failureName(
                     FastbootDiagnostics::classify(trace->output, false, false, code,
                                                  status == QProcess::NormalExit));
@@ -1380,7 +1380,7 @@ QProcess *DeviceCheckWindow::createOperationProcess(bool handleStartFailure)
     currentProcess = process;
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     if (handleStartFailure) {
-        connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+        ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
             // Crashed 随后还会触发 finished；只在启动失败时单独收尾。
             if (error != QProcess::FailedToStart || currentProcess != process) {
                 return;
@@ -1401,7 +1401,7 @@ QProcess *DeviceCheckWindow::createOperationProcess(bool handleStartFailure)
 bool DeviceCheckWindow::releaseOperationProcess(QProcess *process)
 {
     if (!process) return true;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     if (currentProcess == process) {
         currentProcess = nullptr;
     }
@@ -1512,7 +1512,7 @@ void DeviceCheckWindow::transferNextFile()
     updateUIForMode(manager->currentMode());
     const QString path = fileTransfer.files.at(fileTransfer.next);
     QProcess *process = createOperationProcess();
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process](int exitCode, QProcess::ExitStatus status) {
         if (currentProcess != process) return;
         finishFileTransferProcess(process, exitCode == 0 && status == QProcess::NormalExit);
@@ -2875,11 +2875,11 @@ void DeviceCheckWindow::onRebootButtonClicked()
         monitoringPausedByOperation = true;
     }
     QProcess *process = createOperationProcess();
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process, mode](int exitCode, QProcess::ExitStatus status) {
         const QString error = decodeProcessOutput(process);
         if (mode == DeviceManager::Fastboot)
-            process->setProperty("orangeFastbootTraceOutput", error);
+            ProcessManager::registration(process).traceOutput = error;
         releaseOperationProcess(process);
         if (exitCode == 0 && status == QProcess::NormalExit) {
             finishOperation();
@@ -2951,9 +2951,9 @@ void DeviceCheckWindow::onOpenCmdClicked()
     else environment.remove(QStringLiteral("ANDROID_SERIAL"));
     process->setProcessEnvironment(environment);
     cmdProcess = process;
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process](int, QProcess::ExitStatus) { finishCmdSession(process); });
-    connect(process, &QProcess::errorOccurred, this,
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process](QProcess::ProcessError error) {
         if (error == QProcess::Crashed || error == QProcess::FailedToStart) {
             const QString message = process->errorString();
@@ -2962,7 +2962,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
                 UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误", "无法打开 CMD：" + message, this);
         }
     });
-    connect(process, &QObject::destroyed, this, [this, process]() {
+    ProcessManager::connectBusiness(process, &QObject::destroyed, this, [this, process]() {
         if (cmdProcess == process) {
             cmdProcess = nullptr;
             DeviceManager::instance()->endConsoleSession(this);
@@ -2970,7 +2970,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
         }
     });
     updateUIForMode(manager->currentMode());
-    connect(process, &QProcess::started, this, [process, serial] {
+    ProcessManager::connectBusiness(process, &QProcess::started, this, [process, serial] {
         qDebug() << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
     });
     process->start("cmd.exe", QStringList() << "/d" << "/c" << "CMD.bat");
@@ -2979,7 +2979,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
 void DeviceCheckWindow::finishCmdSession(QProcess *process)
 {
     if (!process || cmdProcess != process) return;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     cmdProcess = nullptr;
     if (process->state() != QProcess::NotRunning) {
         process->kill();
@@ -3034,7 +3034,7 @@ void DeviceCheckWindow::flashPartition(const QString &partition)
         operationLabelText = QStringLiteral("正在重启到 Fastboot…");
         updateUIForMode(mode);
         QProcess *process = createOperationProcess();
-        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 this, [this, process](int exitCode, QProcess::ExitStatus status) {
             const QString error = decodeProcessOutput(process);
             releaseOperationProcess(process);

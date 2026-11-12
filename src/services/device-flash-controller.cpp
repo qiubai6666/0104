@@ -118,8 +118,8 @@ QVector<QPointer<QProcess>> DeviceFlashController::disposeOwnedProcesses()
     if (taskContext) {
         // Presence probes also create processes under this task's context.
         for (QProcess *process : taskContext->findChildren<QProcess *>()) {
-            disconnect(process, nullptr, this, nullptr);
-            disconnect(process, nullptr, taskContext, nullptr);
+            ProcessManager::disconnectBusiness(process);
+            ProcessManager::disconnectBusiness(process);
             for (QTimer *timer : process->findChildren<QTimer *>()) timer->stop();
             processes.append(process);
             AsyncProcess::dispose(process);
@@ -169,7 +169,15 @@ void DeviceFlashController::finishOperation()
         emit finished(kind, title, text);
     };
     if (stopped()) complete();
-    else AsyncProcess::waitUntil(this, stopped, -1, [complete](bool) { complete(); });
+    else AsyncProcess::waitUntil(this, stopped, -1, [complete](bool) { complete(); },
+        [processes](QObject *waiter, const std::function<void()> &check) {
+            QObject::connect(ProcessManager::events(), &ProcessManager::deviceProcessesChanged, waiter, check);
+            for (const auto &process : processes) {
+                if (!process) continue;
+                QObject::connect(process, &QProcess::stateChanged, waiter, [check](QProcess::ProcessState) { check(); });
+                QObject::connect(process, &QObject::destroyed, waiter, check);
+            }
+        });
 }
 
 void DeviceFlashController::finishWithMessage(MessageKind kind, const QString &title,
@@ -216,7 +224,7 @@ QProcess *DeviceFlashController::createOperationProcess(bool)
 bool DeviceFlashController::releaseOperationProcess(QProcess *process)
 {
     if (!process) return true;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     if (currentProcess == process) currentProcess = nullptr;
     if (process->state() != QProcess::NotRunning) {
         AsyncProcess::dispose(process);
@@ -330,7 +338,7 @@ void DeviceFlashController::runFastbootCommand(
     if (!label.isEmpty() && !setOperationLabel(label)) return;
 
     QProcess *process = createOperationProcess(false);
-    connect(process, &QProcess::started, this, [this, process, generation] {
+    ProcessManager::connectBusiness(process, &QProcess::started, this, [this, process, generation] {
         if (generation != commandGeneration || process != currentProcess) return;
         commandProcessId = process->processId();
         if (commandUsesAdb) return;
@@ -351,16 +359,16 @@ void DeviceFlashController::runFastbootCommand(
         if (commandIdleTimer) commandIdleTimer->start();
         updateFlashProgressLabel(chunk);
     };
-    connect(process, &QProcess::readyReadStandardOutput, this, [consume]() { consume(true); });
-    connect(process, &QProcess::readyReadStandardError, this, [consume]() { consume(false); });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, this, [consume]() { consume(true); });
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, this, [consume]() { consume(false); });
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process, generation](int exitCode, QProcess::ExitStatus status) {
         if (generation != commandGeneration || process != currentProcess) return;
         commandExitCode = exitCode;
         commandNormalExit = status == QProcess::NormalExit;
         completeFastbootCommand(generation, false);
     });
-    connect(process, &QProcess::errorOccurred, this,
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process, generation](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart || generation != commandGeneration
             || process != currentProcess) return;
@@ -397,7 +405,7 @@ void DeviceFlashController::completeFastbootCommand(quint64 generation, bool tim
     ++commandGeneration;
     if (commandIdleTimer) commandIdleTimer->stop();
     if (commandTotalTimer) commandTotalTimer->stop();
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     if (process->state() != QProcess::NotRunning) {
         const quint64 completing = commandGeneration;
         process->kill();

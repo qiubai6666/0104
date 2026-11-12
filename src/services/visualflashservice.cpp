@@ -42,15 +42,15 @@ VisualFlashService::VisualFlashService(QObject *parent)
 
     m_process = ProcessManager::createProcess(this);
     m_process->setProcessChannelMode(QProcess::SeparateChannels);
-    connect(m_process, &QProcess::readyReadStandardOutput, this, &VisualFlashService::onStdout);
-    connect(m_process, &QProcess::readyReadStandardError, this, &VisualFlashService::onStderr);
-    connect(m_process, &QProcess::bytesWritten, this, &VisualFlashService::onBytesWritten);
-    connect(m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(m_process, &QProcess::readyReadStandardOutput, this, &VisualFlashService::onStdout);
+    ProcessManager::connectBusiness(m_process, &QProcess::readyReadStandardError, this, &VisualFlashService::onStderr);
+    ProcessManager::connectBusiness(m_process, &QProcess::bytesWritten, this, &VisualFlashService::onBytesWritten);
+    ProcessManager::connectBusiness(m_process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &VisualFlashService::onProcessFinished);
-    connect(m_process, &QProcess::errorOccurred, this, &VisualFlashService::onProcessError);
+    ProcessManager::connectBusiness(m_process, &QProcess::errorOccurred, this, &VisualFlashService::onProcessError);
     // 写入类作业要等进程真正启动后才有管道可写；started 是唯一的可靠起点。
-    connect(m_process, &QProcess::started, this, &VisualFlashService::pumpWrite);
-    connect(m_process, &QProcess::started, this, [this] {
+    ProcessManager::connectBusiness(m_process, &QProcess::started, this, &VisualFlashService::pumpWrite);
+    ProcessManager::connectBusiness(m_process, &QProcess::started, this, [this] {
         if (m_traceActive) {
             m_commandPid = m_process->processId();
             FastbootDiagnostics::CommandTrace trace;
@@ -77,7 +77,7 @@ VisualFlashService::~VisualFlashService()
     m_rateTimer->stop();
     m_watchdog->stop();
     if (m_process && m_process->state() != QProcess::NotRunning) {
-        disconnect(m_process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(m_process);
         AsyncProcess::dispose(m_process);
     }
     closeStreams();

@@ -25,3 +25,8 @@ include($$PWD/../src/ui/floatingmenu.pri)
 # Device-check flash pipeline, independent of widget presentation.
 SOURCES += $$PWD/../src/services/device-flash-controller.cpp
 HEADERS += $$PWD/../src/services/device-flash-controller.h $$PWD/../src/services/device-reboot-support.h
+
+# Typed process records and independent fastboot trace observers.
+SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
+HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
+HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h

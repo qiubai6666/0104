@@ -5,6 +5,7 @@
 #include <QCoreApplication>
 #include <QDebug>
 #include <QList>
+#include <QHash>
 #include <QPointer>
 #include <QVariant>
 #include <algorithm>
@@ -15,6 +16,11 @@
 #endif
 
 namespace {
+QHash<QProcess *, std::shared_ptr<ProcessManager::Registration>> &registrations()
+{
+    static QHash<QProcess *, std::shared_ptr<ProcessManager::Registration>> records;
+    return records;
+}
 QList<QPointer<QProcess>> &ownedProcesses()
 {
     static QList<QPointer<QProcess>> processes;
@@ -30,18 +36,62 @@ void discardDestroyedProcesses()
 }
 }
 
+ProcessManager *ProcessManager::events()
+{
+    static auto *manager = new ProcessManager(QCoreApplication::instance());
+    return manager;
+}
+
+ProcessManager::Registration &ProcessManager::registration(QProcess *process)
+{
+    Q_ASSERT(process);
+    auto &record = registrations()[process];
+    if (!record) {
+        record = std::make_shared<Registration>();
+        QObject::connect(process, &QProcess::stateChanged, events(), [](QProcess::ProcessState) {
+            emit events()->deviceProcessesChanged();
+        });
+        QObject::connect(process, &QObject::destroyed, events(), [process] {
+            registrations().remove(process);
+            emit events()->deviceProcessesChanged();
+        });
+    }
+    return *record;
+}
+
+void ProcessManager::setRole(QProcess *process, Role role)
+{
+    registration(process).role = role;
+    emit events()->deviceProcessesChanged();
+}
+
+void ProcessManager::setReleasePending(QProcess *process, bool pending)
+{
+    registration(process).releasePending = pending;
+    emit events()->deviceProcessesChanged();
+}
+
+void ProcessManager::disconnectBusiness(QProcess *process)
+{
+    if (!process) return;
+    auto &connections = registration(process).businessConnections;
+    for (const auto &connection : std::as_const(connections)) QObject::disconnect(connection);
+    connections.clear();
+}
+
 QProcess *ProcessManager::createProcess(QObject *parent, bool newConsole, bool nonBlockingTool)
 {
     discardDestroyedProcesses();
     QProcess *process = new QProcess(parent);
+    registration(process).managed = true;
     if (nonBlockingTool) {
         // 常驻外部工具（如下载器）不占用设备通道，仅受退出管理。
-        process->setProperty("orangeNonBlockingTool", true);
+        setRole(process, Role::ExternalTool);
     }
 #ifdef Q_OS_WIN
     if (newConsole) {
         // 用户交互控制台、投屏等只受退出管理，不视为占用设备通道的后台操作。
-        process->setProperty("orangeNonBlockingTool", true);
+        setRole(process, Role::ExternalTool);
         // 让 CMD 本身成为受管进程，并使用新控制台的标准输入/输出。
         process->setProcessChannelMode(QProcess::ForwardedChannels);
         process->setInputChannelMode(QProcess::ForwardedInputChannel);
@@ -142,13 +192,13 @@ void ProcessManager::startProcessAsync(const QString &program, const QStringList
         if (!started) AsyncProcess::dispose(process);
         completed(started ? process : nullptr, error);
     };
-    QObject::connect(process, &QProcess::started, context, [finish] { finish(true, QString()); });
-    QObject::connect(process, &QProcess::errorOccurred, context, [process, finish](QProcess::ProcessError error) {
+    connectBusiness(process, &QProcess::started, context, [finish] { finish(true, QString()); });
+    connectBusiness(process, &QProcess::errorOccurred, context, [process, finish](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) finish(false, process->errorString());
     });
-    QObject::connect(timeout, &QTimer::timeout, context, [finish] {
+    registration(process).businessConnections.append(QObject::connect(timeout, &QTimer::timeout, context, [finish] {
         finish(false, QStringLiteral("启动工具超时"));
-    });
+    }));
     QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                      process, &QObject::deleteLater);
     // Even when the requesting window disappears, retain and reap the process.
@@ -170,9 +220,17 @@ void ProcessManager::stopAllProcessesAsync(QObject *context, std::function<void(
     for (const auto &process : processes) {
         if (!process) continue;
         // Prevent finished callbacks from advancing a multi-step operation.
-        QObject::disconnect(process, nullptr, nullptr, nullptr);
+        disconnectBusiness(process);
         if (process->state() != QProcess::NotRunning) {
-            QObject::connect(process, &QProcess::started, process, [process] { process->kill(); });
+            if (process->state() == QProcess::Starting) {
+                auto *stopper = new QObject(process);
+                QObject::connect(process, &QProcess::started, stopper, [process] { process->kill(); });
+                QObject::connect(process, &QProcess::stateChanged, stopper, [process, stopper](QProcess::ProcessState state) {
+                    if (state != QProcess::NotRunning) return;
+                    QObject::disconnect(process, nullptr, stopper, nullptr);
+                    stopper->deleteLater();
+                });
+            }
             process->kill();
         }
     }
@@ -186,7 +244,7 @@ bool ProcessManager::hasPendingDeviceReleases()
     discardDestroyedProcesses();
     for (const auto &process : ownedProcesses()) {
         if (process && process->state() != QProcess::NotRunning
-            && process->property("orangeDeviceReleasePending").toBool()) return true;
+            && registration(process).releasePending) return true;
     }
     return false;
 }
@@ -194,8 +252,16 @@ bool ProcessManager::hasActiveDeviceProcesses()
 {
     discardDestroyedProcesses();
     for (const auto &p : ownedProcesses()) {
-        if (p && p->state()!=QProcess::NotRunning && !p->property("orangeNonBlockingTool").toBool()
-            && !(p->parent() && p->parent()->inherits("DeviceManager"))) return true;
+        if (p && p->state() != QProcess::NotRunning
+            && registration(p).role == Role::DeviceOperation) return true;
     }
     return false;
+}
+
+QVector<QPointer<QProcess>> ProcessManager::managedProcesses()
+{
+    discardDestroyedProcesses();
+    QVector<QPointer<QProcess>> processes;
+    for (const auto &process : ownedProcesses()) processes.append(process);
+    return processes;
 }

@@ -3,6 +3,7 @@
 #include "devicemanager.h"
 #include "asyncprocess.h"
 #include "fastbootdiagnostics.h"
+#include "fastboot-process-trace.h"
 #include "resourceextractor.h"
 #include "version.h"
 #include <QDebug>
@@ -122,92 +123,6 @@ int environmentTimeout(const char *name, int fallback)
     bool ok = false;
     const int value = qEnvironmentVariableIntValue(name, &ok);
     return ok && value > 0 ? value : fallback;
-}
-
-qint64 monotonicMilliseconds()
-{
-    QElapsedTimer clock;
-    clock.start();
-    return clock.msecsSinceReference();
-}
-
-void finishFastbootTrace(QProcess *process, const QString &output, const QString &reason = QString());
-
-void beginFastbootTrace(QProcess *process, const QString &source, const QString &serial,
-                        const QStringList &arguments)
-{
-    process->setProperty("orangeFastbootTraceOpen", true);
-    process->setProperty("orangeFastbootTraceSource", source);
-    process->setProperty("orangeFastbootTraceSerial", serial);
-    process->setProperty("orangeFastbootTraceArguments", arguments);
-    process->setProperty("orangeFastbootTraceStart", monotonicMilliseconds());
-    process->setProperty("orangeFastbootTracePid", qint64(0));
-    process->setProperty("orangeFastbootTracePendingOutput", QString());
-    process->setProperty("orangeFastbootTracePendingReason", QString());
-    process->setProperty("orangeFastbootTraceFinishWait", false);
-    process->setProperty("orangeFastbootTraceGeneration",
-        process->property("orangeFastbootTraceGeneration").toULongLong() + 1);
-    QObject *observer = process->findChild<QObject *>(QStringLiteral("orange-fastboot-trace"), Qt::FindDirectChildrenOnly);
-    if (!observer) {
-        observer = new QObject(process);
-        observer->setObjectName(QStringLiteral("orange-fastboot-trace"));
-    }
-    // Global cleanup may have disconnected these signals on a reused process.
-    QObject::disconnect(process, nullptr, observer, nullptr);
-    // Keep diagnostics attached when pauseMonitoring disconnects business callbacks.
-    QObject::connect(process, &QProcess::started, observer, [process] {
-        if (!process->property("orangeFastbootTraceOpen").toBool()) return;
-        process->setProperty("orangeFastbootTracePid", process->processId());
-        FastbootDiagnostics::CommandTrace trace;
-        trace.source = process->property("orangeFastbootTraceSource").toString();
-        trace.serial = process->property("orangeFastbootTraceSerial").toString();
-        trace.arguments = process->property("orangeFastbootTraceArguments").toStringList();
-        trace.pid = process->processId();
-        trace.reason = QStringLiteral("started");
-        FastbootDiagnostics::record(trace);
-    });
-    QObject::connect(process, &QProcess::errorOccurred, observer, [process](QProcess::ProcessError error) {
-        if (error == QProcess::FailedToStart)
-            finishFastbootTrace(process, process->errorString(), QStringLiteral("start-failed"));
-    });
-}
-
-void finishFastbootTrace(QProcess *process, const QString &output, const QString &reason)
-{
-    if (!process->property("orangeFastbootTraceOpen").toBool()) return;
-    const QString bufferedOutput = process->property("orangeFastbootTracePendingOutput").toString() + output;
-    QString pendingReason = process->property("orangeFastbootTracePendingReason").toString();
-    if (pendingReason.isEmpty()) pendingReason = reason;
-    if (process->state() != QProcess::NotRunning) {
-        process->setProperty("orangeFastbootTracePendingOutput", bufferedOutput);
-        process->setProperty("orangeFastbootTracePendingReason", pendingReason);
-        if (!process->property("orangeFastbootTraceFinishWait").toBool()) {
-            process->setProperty("orangeFastbootTraceFinishWait", true);
-            const quint64 generation = process->property("orangeFastbootTraceGeneration").toULongLong();
-            // Shutdown may disconnect every process signal. A process-owned
-            // timer still records actual exit and output without blocking.
-            AsyncProcess::waitForStopped({process}, process, -1, [process, generation](bool) {
-                if (generation != process->property("orangeFastbootTraceGeneration").toULongLong()) return;
-                finishFastbootTrace(process, QString::fromLocal8Bit(
-                    process->readAllStandardError() + process->readAllStandardOutput()));
-            });
-        }
-        return;
-    }
-    process->setProperty("orangeFastbootTraceOpen", false);
-    FastbootDiagnostics::CommandTrace trace;
-    trace.source = process->property("orangeFastbootTraceSource").toString();
-    trace.serial = process->property("orangeFastbootTraceSerial").toString();
-    trace.arguments = process->property("orangeFastbootTraceArguments").toStringList();
-    trace.pid = process->property("orangeFastbootTracePid").toLongLong();
-    trace.elapsedMs = monotonicMilliseconds() - process->property("orangeFastbootTraceStart").toLongLong();
-    trace.exitCode = process->exitCode();
-    trace.reason = pendingReason.isEmpty()
-        ? FastbootDiagnostics::failureName(FastbootDiagnostics::classify(bufferedOutput, false, false,
-              trace.exitCode, process->exitStatus() == QProcess::NormalExit))
-        : pendingReason;
-    trace.output = bufferedOutput;
-    FastbootDiagnostics::record(trace);
 }
 
 const QRegularExpression &lineSplitter()
@@ -330,8 +245,11 @@ DeviceManager::DeviceManager(QObject *parent)
 
     // 创建进程对象
     m_adbCheckProcess = ProcessManager::createProcess(this);
+    ProcessManager::setRole(m_adbCheckProcess, ProcessManager::Role::Monitor);
     m_fastbootCheckProcess = ProcessManager::createProcess(this);
+    ProcessManager::setRole(m_fastbootCheckProcess, ProcessManager::Role::Monitor);
     m_infoProcess = ProcessManager::createProcess(this);
+    ProcessManager::setRole(m_infoProcess, ProcessManager::Role::Monitor);
     m_infoProcess->setWorkingDirectory(ResourceExtractor::getResourcePath());
 
     m_infoTimer = new QTimer(this);
@@ -453,6 +371,7 @@ void DeviceManager::stopMonitoring()
     m_infoWatchdog->stop();
     ++m_drainGeneration;
     m_drainPending = false;
+    emit channelStateChanged();
     cancelInfoQuery();
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
@@ -468,11 +387,11 @@ bool DeviceManager::stopProbeProcesses(const QString &reason, bool markTransport
 {
     bool released = true;
     for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess})
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
     for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
         const bool running = process->state() != QProcess::NotRunning;
-        if (process == m_fastbootCheckProcess && process->property("orangeFastbootTraceOpen").toBool()) {
-            finishFastbootTrace(process, QString::fromLocal8Bit(
+        if (process == m_fastbootCheckProcess && FastbootProcessTrace::isOpen(process)) {
+            FastbootProcessTrace::finish(process, QString::fromLocal8Bit(
                 process->readAllStandardError() + process->readAllStandardOutput()), reason);
             if (running && markTransportFault)
                 markFastbootInfoFault(m_deviceSerial, QStringLiteral("enumeration-timeout"));
@@ -496,11 +415,11 @@ void DeviceManager::pauseMonitoring()
     // 不能把 kill() 后进程退出当作设备端协议已经恢复。
     m_infoTimer->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
-    disconnect(m_infoProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(m_infoProcess);
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
     for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
-        disconnect(process, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(process);
     }
     const quint64 generation = ++m_drainGeneration;
     m_drainPending = true;
@@ -515,7 +434,7 @@ void DeviceManager::pauseMonitoring()
                 if (!process || process->state() == QProcess::NotRunning) continue;
                 if (process == m_fastbootCheckProcess || (process == m_infoProcess && fastbootInfo)) {
                     m_pauseInterruptedFastboot = true;
-                    finishFastbootTrace(process, QString::fromLocal8Bit(
+                    FastbootProcessTrace::finish(process, QString::fromLocal8Bit(
                         process->readAllStandardError() + process->readAllStandardOutput()),
                         QStringLiteral("handoff-timeout"));
                     markFastbootInfoFault(process == m_infoProcess ? m_infoSerial : m_deviceSerial,
@@ -529,10 +448,10 @@ void DeviceManager::pauseMonitoring()
         AsyncProcess::waitForStopped(processes, this, -1, [this, processes, generation, fastbootInfo](bool) {
             if (generation != m_drainGeneration) return;
             for (const auto &process : processes) {
-                if (!process || !process->property("orangeFastbootTraceOpen").toBool()) continue;
+                if (!process || !FastbootProcessTrace::isOpen(process)) continue;
                 const QString output = QString::fromLocal8Bit(
                     process->readAllStandardError() + process->readAllStandardOutput());
-                finishFastbootTrace(process, output);
+                FastbootProcessTrace::finish(process, output);
                 if (FastbootDiagnostics::isTransportFailure(output)) {
                     m_pauseInterruptedFastboot = true;
                     markFastbootInfoFault(process == m_infoProcess && fastbootInfo ? m_infoSerial : m_deviceSerial,
@@ -541,6 +460,7 @@ void DeviceManager::pauseMonitoring()
             }
             cancelInfoQuery();
             m_drainPending = false;
+            emit channelStateChanged();
             FastbootDiagnostics::recordEvent(QStringLiteral("device-monitor"), m_deviceSerial,
                 m_pauseInterruptedFastboot ? QStringLiteral("drain-rejected") : QStringLiteral("drain-ready"));
             if (!m_isPaused) {
@@ -593,7 +513,11 @@ void DeviceManager::waitForChannels(QObject *context, int timeoutMs, std::functi
         return;
     }
     AsyncProcess::waitUntil(context, [this] { return channelsReleased(); }, timeoutMs,
-        [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); });
+        [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); },
+        [this](QObject *waiter, const std::function<void()> &check) {
+            connect(this, &DeviceManager::channelStateChanged, waiter, check);
+            connect(ProcessManager::events(), &ProcessManager::deviceProcessesChanged, waiter, check);
+        });
 }
 
 void DeviceManager::whenChannelsReady(QObject *context, std::function<void(bool)> completed)
@@ -609,7 +533,6 @@ void DeviceManager::quiesceDeviceChannels(QObject *context, std::function<void(b
     waitForChannels(context, environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + timeoutMs,
                     std::move(completed));
 }
-
 bool DeviceManager::beginConsoleSession(QObject *owner)
 {
     if (m_consoleSessionActive) return false;
@@ -709,19 +632,18 @@ void DeviceManager::startProbe(QProcess *process, const QString &tool,
     // 新探测开始后，旧的卡死回收周期不再适用。
     m_probeStuck->stop();
     m_probeStuckAttempts = 0;
-    disconnect(process, nullptr, this, nullptr);
-    process->setProperty("orangeProbeGeneration",
-                         QVariant::fromValue<qulonglong>(m_probeGeneration));
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::disconnectBusiness(process);
+    ProcessManager::registration(process).probeGeneration = m_probeGeneration;
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, onFinished);
-    connect(process, &QProcess::errorOccurred, this, onError);
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, onError);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     m_probeWatchdog->start(kProbeTimeoutMs);
     QStringList arguments{QStringLiteral("devices")};
     // -l 额外给出 model，用于多设备选择器；Fastboot 保持原有 devices 输出。
     if (longListing) arguments << QStringLiteral("-l");
     if (process == m_fastbootCheckProcess)
-        beginFastbootTrace(process, QStringLiteral("device-enumeration"), m_deviceSerial, arguments);
+        FastbootProcessTrace::begin(process, QStringLiteral("device-enumeration"), m_deviceSerial, arguments);
     process->start(tool, arguments);
 }
 
@@ -848,7 +770,7 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
 {
     const QString fastbootOutput = QString::fromLocal8Bit(m_fastbootCheckProcess->readAllStandardOutput());
     const QString fastbootError = QString::fromLocal8Bit(m_fastbootCheckProcess->readAllStandardError());
-    finishFastbootTrace(m_fastbootCheckProcess, fastbootError + fastbootOutput);
+    FastbootProcessTrace::finish(m_fastbootCheckProcess, fastbootError + fastbootOutput);
     // 如果已暂停监控，直接返回，避免与 fastboot 操作冲突
     if (m_isPaused) {
         m_isChecking = false;
@@ -935,7 +857,7 @@ void DeviceManager::onFastbootCheckError(QProcess::ProcessError error)
     if (error != QProcess::FailedToStart) {
         return;
     }
-    finishFastbootTrace(m_fastbootCheckProcess, m_fastbootCheckProcess->errorString(),
+    FastbootProcessTrace::finish(m_fastbootCheckProcess, m_fastbootCheckProcess->errorString(),
                         QStringLiteral("start-failed"));
     if (!isCurrentProbe(m_fastbootCheckProcess)) {
         m_isChecking = false;
@@ -1162,7 +1084,17 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
         completed(TargetPresence::Unknown, QStringLiteral("其他终端正在运行 Fastboot，已推迟设备复核。"));
         return;
     }
-    auto *process = ProcessManager::createProcess(context);
+    // A closing window cancels the request without synchronously destroying a
+    // running QProcess. Keep OS reaping independent of its business callbacks.
+    auto *process = ProcessManager::createProcess(QCoreApplication::instance());
+    connect(context, &QObject::destroyed, process, [process] {
+        if (FastbootProcessTrace::isOpen(process)) {
+            FastbootProcessTrace::finish(process, QString::fromLocal8Bit(
+                process->readAllStandardError() + process->readAllStandardOutput()),
+                QStringLiteral("request-cancelled"));
+        }
+        AsyncProcess::dispose(process);
+    });
     auto *timer = new QTimer(process);
     timer->setSingleShot(true);
     auto done = std::make_shared<bool>(false);
@@ -1170,24 +1102,24 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
         if (*done) return;
         *done = true;
         timer->stop();
-        finishFastbootTrace(process, process->property("orangeVerificationOutput").toString(), reason);
+        FastbootProcessTrace::finish(process, ProcessManager::registration(process).verificationOutput, reason);
         AsyncProcess::dispose(process);
         completed(presence, reason);
     };
-    connect(timer, &QTimer::timeout, context, [finish] {
+    ProcessManager::registration(process).businessConnections.append(connect(timer, &QTimer::timeout, context, [finish] {
         finish(TargetPresence::Unknown, QStringLiteral("复核设备连接超时，未执行后续命令。"));
-    });
-    connect(process, &QProcess::errorOccurred, context,
+    }));
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, context,
             [finish](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart)
             finish(TargetPresence::Unknown, QStringLiteral("无法启动设备连接复核，未执行后续命令。"));
     });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), context,
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), context,
             [this, process, mode, serial, finish, done](int code, QProcess::ExitStatus status) {
         if (*done) return;
         const QString output = QString::fromLocal8Bit(process->readAllStandardOutput());
         const QString combinedOutput = QString::fromLocal8Bit(process->readAllStandardError()) + output;
-        process->setProperty("orangeVerificationOutput", combinedOutput);
+        ProcessManager::registration(process).verificationOutput = combinedOutput;
         if (mode == Fastboot && FastbootDiagnostics::isTransportFailure(combinedOutput)) {
             markFastbootInfoFault(serial,
                 FastbootDiagnostics::failureName(FastbootDiagnostics::classify(combinedOutput)));
@@ -1206,7 +1138,7 @@ void DeviceManager::probeTargetPresence(DeviceMode mode, const QString &serial,
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     timer->start(5000);
     if (mode == Fastboot)
-        beginFastbootTrace(process, QStringLiteral("target-verification"), serial,
+        FastbootProcessTrace::begin(process, QStringLiteral("target-verification"), serial,
                            {QStringLiteral("devices")});
     process->start(mode == ADB ? ResourceExtractor::getAdbPath() : ResourceExtractor::getFastbootPath(),
                    {QStringLiteral("devices")});
@@ -1219,14 +1151,14 @@ bool DeviceManager::cancelInfoQuery()
     m_infoTimer->stop();
     m_infoWatchdog->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
-    disconnect(m_infoProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(m_infoProcess);
     if (m_infoMode == Fastboot) {
         const QString output = QString::fromLocal8Bit(
             m_infoProcess->readAllStandardError() + m_infoProcess->readAllStandardOutput());
         if (m_currentMode == Fastboot && m_deviceSerials.contains(m_infoSerial)
             && (m_infoProcess->state() != QProcess::NotRunning || FastbootDiagnostics::isTransportFailure(output)))
             markFastbootInfoFault(m_infoSerial, QStringLiteral("query-cancelled"));
-        finishFastbootTrace(m_infoProcess, output, QStringLiteral("query-cancelled"));
+        FastbootProcessTrace::finish(m_infoProcess, output, QStringLiteral("query-cancelled"));
     }
     if (m_infoProcess->state() != QProcess::NotRunning) {
         m_infoProcess->kill();
@@ -1285,7 +1217,7 @@ void DeviceManager::onInfoWatchdog()
     }
     if (m_infoMode == Fastboot) {
         markFastbootInfoFault(m_infoSerial, QStringLiteral("information-watchdog-timeout"));
-        finishFastbootTrace(m_infoProcess, QString::fromLocal8Bit(
+        FastbootProcessTrace::finish(m_infoProcess, QString::fromLocal8Bit(
             m_infoProcess->readAllStandardError() + m_infoProcess->readAllStandardOutput()),
             QStringLiteral("information-watchdog-timeout"));
     }
@@ -1304,7 +1236,7 @@ bool DeviceManager::isCurrentInfoQuery(quint64 generation, QProcess *process, in
 bool DeviceManager::isCurrentProbe(QProcess *process) const
 {
     return process
-        && process->property("orangeProbeGeneration").toULongLong() == m_probeGeneration;
+        && ProcessManager::registration(process).probeGeneration == m_probeGeneration;
 }
 
 void DeviceManager::updatePolledDeviceInfo()
@@ -1378,13 +1310,13 @@ void DeviceManager::startInfoStep(int step)
         return;
     }
     m_infoStep = step;
-    disconnect(m_infoProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(m_infoProcess);
     if (m_infoProcess->state() != QProcess::NotRunning) {
         const quint64 generation = m_infoGeneration;
         const bool interruptedFastboot = m_infoMode == Fastboot;
         if (interruptedFastboot) {
             markFastbootInfoFault(m_infoSerial, QStringLiteral("information-step-overlap"));
-            finishFastbootTrace(m_infoProcess, QString::fromLocal8Bit(
+            FastbootProcessTrace::finish(m_infoProcess, QString::fromLocal8Bit(
                 m_infoProcess->readAllStandardError() + m_infoProcess->readAllStandardOutput()),
                 QStringLiteral("information-step-overlap"));
         }
@@ -1399,9 +1331,10 @@ void DeviceManager::startInfoStep(int step)
     m_infoProcess->deleteLater();
     QProcess *process = ProcessManager::createProcess(this);
     m_infoProcess = process;
+    ProcessManager::setRole(process, ProcessManager::Role::Monitor);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     const quint64 generation = m_infoGeneration;
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, process, generation, step](int code, QProcess::ExitStatus status) {
         if (!isCurrentInfoQuery(generation, process, step)) return;
         const bool success = status == QProcess::NormalExit && code == 0;
@@ -1409,11 +1342,11 @@ void DeviceManager::startInfoStep(int step)
             process->readAllStandardOutput() : process->readAllStandardError() + process->readAllStandardOutput());
         finishInfoStep(success, output);
     });
-    connect(process, &QProcess::errorOccurred, this,
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process, generation, step](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && isCurrentInfoQuery(generation, process, step)) {
             if (m_infoMode == Fastboot) {
-                finishFastbootTrace(process, process->errorString(), QStringLiteral("start-failed"));
+                FastbootProcessTrace::finish(process, process->errorString(), QStringLiteral("start-failed"));
                 publishDetailsFallback();
                 return;
             }
@@ -1434,7 +1367,7 @@ void DeviceManager::startInfoStep(int step)
         arguments << "getvar" << fastbootVariables.at(step);
     }
     if (m_infoMode == Fastboot)
-        beginFastbootTrace(process, QStringLiteral("device-information"), m_infoSerial, arguments);
+        FastbootProcessTrace::begin(process, QStringLiteral("device-information"), m_infoSerial, arguments);
     m_infoTimer->start();
     process->start(m_infoMode == ADB ? ResourceExtractor::getAdbPath() : ResourceExtractor::getFastbootPath(), arguments);
 }
@@ -1446,7 +1379,7 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
     const bool transportFailure = m_infoMode == Fastboot
         && FastbootDiagnostics::isTransportFailure(output);
     if (m_infoMode == Fastboot) {
-        finishFastbootTrace(m_infoProcess, output,
+        FastbootProcessTrace::finish(m_infoProcess, output,
             interruptedFastboot ? QStringLiteral("information-command-timeout") : QString());
         if (interruptedFastboot || transportFailure)
             markFastbootInfoFault(m_infoSerial, interruptedFastboot
@@ -1455,7 +1388,7 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
     }
     m_infoTimer->stop();
     disconnect(m_infoTimer, nullptr, this, nullptr);
-    disconnect(m_infoProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(m_infoProcess);
     // 超时路径必须等旧进程真正退出，再启动下一条 getvar；
     // 否则两个 fastboot 会话会同时争抢同一个 USB 接口。
     if (m_infoProcess->state() != QProcess::NotRunning) {

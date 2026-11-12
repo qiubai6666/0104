@@ -1,3 +1,4 @@
+#include "asyncprocess.h"
 #include "deviceinfoformat.h"
 #include "devicemanager.h"
 #include "deviceinfowindow.h"
@@ -358,7 +359,86 @@ private slots:
         manager->updateDeviceInfo();
         QCOMPARE(commandCount("fastboot", "getvar"), initialQueries);
     }
-    void stoppedFastbootTraceSurvivesDisconnectedProcessSignals() {
+    void targetVerificationCancelsWhenContextCloses_data() {
+        QTest::addColumn<bool>("fastboot");
+        QTest::newRow("adb") << false;
+        QTest::newRow("fastboot-trace") << true;
+    }
+    void targetVerificationCancelsWhenContextCloses() {
+        QFETCH(bool, fastboot);
+        const QByteArray previousLog = qgetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+        const auto restoreLog = qScopeGuard([previousLog] {
+            if (previousLog.isNull()) qunsetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+            else qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", previousLog);
+        });
+        const QString logPath = fixturePath + "/cancelled-verification.log";
+        qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", logPath.toUtf8());
+        const QString tool = fastboot ? QStringLiteral("fastboot") : QStringLiteral("adb");
+        setting(tool + ".devices.delay", 10000);
+        auto *context = new QObject;
+        const auto existing = ProcessManager::managedProcesses();
+        int callbacks = 0;
+        manager->probeTargetPresence(fastboot ? DeviceManager::Fastboot : DeviceManager::ADB, "first", context,
+            [&](DeviceManager::TargetPresence, const QString &) { ++callbacks; });
+        QPointer<QProcess> verification;
+        for (const auto &process : ProcessManager::managedProcesses())
+            if (process && !existing.contains(process)) verification = process;
+        QVERIFY(verification);
+        QTRY_COMPARE(commandCount(tool, "devices"), 1);
+        const qint64 pid = verification->processId();
+        int exitCode = -1;
+        connect(verification, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [&](int code, QProcess::ExitStatus) { exitCode = code; });
+        delete context;
+        QVERIFY(verification); // Reaping must outlive the requesting window.
+        QCOMPARE(verification->parent(), QCoreApplication::instance());
+        QTRY_VERIFY_WITH_TIMEOUT(!verification, 5000);
+        QCOMPARE(callbacks, 0);
+        if (fastboot) {
+            int started = 0, finished = 0;
+            for (const QByteArray &line : load(logPath).split('\n')) {
+                const QJsonObject entry = QJsonDocument::fromJson(line).object();
+                if (entry.value("source").toString() != "target-verification") continue;
+                QCOMPARE(qint64(entry.value("pid").toDouble()), pid);
+                if (entry.value("reason").toString() == "started") ++started;
+                else {
+                    ++finished;
+                    QCOMPARE(entry.value("reason").toString(), QStringLiteral("request-cancelled"));
+                    QCOMPARE(entry.value("exitCode").toInt(), exitCode);
+                }
+            }
+            QCOMPARE(started, 1);
+            QCOMPARE(finished, 1);
+        }
+    }
+    void targetVerificationShutdownCancelsDeadline() {
+        setting("adb.devices.delay", 10000);
+        const auto existing = ProcessManager::managedProcesses();
+        int callbacks = 0;
+        manager->probeTargetPresence(DeviceManager::ADB, "first", this,
+            [&](DeviceManager::TargetPresence, const QString &) { ++callbacks; });
+        QPointer<QProcess> verification;
+        for (const auto &process : ProcessManager::managedProcesses())
+            if (process && !existing.contains(process)) verification = process;
+        QVERIFY(verification);
+        QTimer *deadline = verification->findChild<QTimer *>();
+        QVERIFY(deadline);
+        QTRY_COMPARE(commandCount("adb", "devices"), 1);
+        bool stopped = false;
+        ProcessManager::stopAllProcessesAsync(this, [&] { stopped = true; });
+        QTRY_VERIFY(stopped);
+        QVERIFY(QMetaObject::invokeMethod(deadline, "timeout", Qt::DirectConnection));
+        QCOMPARE(callbacks, 0);
+        AsyncProcess::dispose(verification);
+        QTRY_VERIFY(!verification);
+    }
+    void stoppedFastbootTraceSurvivesBusinessDisconnection_data() {
+        QTest::addColumn<bool>("dispose");
+        QTest::newRow("reusable-monitor") << false;
+        QTest::newRow("disposed-operation") << true;
+    }
+    void stoppedFastbootTraceSurvivesBusinessDisconnection() {
+        QFETCH(bool, dispose);
         const QByteArray previousLog = qgetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
         const auto restoreLog = qScopeGuard([previousLog] {
             if (previousLog.isNull()) qunsetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
@@ -371,13 +451,25 @@ private slots:
         manager->ensureMonitoring();
         const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
         QTRY_COMPARE(commandCount("fastboot", "devices"), 1);
-        QProcess *process = manager->m_fastbootCheckProcess;
+        const QPointer<QProcess> process = manager->m_fastbootCheckProcess;
         const qint64 pid = process->processId();
         QVERIFY(pid > 0);
+        int exitCode = -1;
+        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                this, [&](int code, QProcess::ExitStatus) { exitCode = code; });
         manager->stopMonitoring();
-        QObject::disconnect(process, nullptr, nullptr, nullptr);
-        QTRY_COMPARE(process->state(), QProcess::NotRunning);
-        QTRY_VERIFY(!process->property("orangeFastbootTraceOpen").toBool());
+        // Shutdown disconnects registered business callbacks, leaving diagnostic
+        // observers and process-exit subscriptions attached.
+        ProcessManager::disconnectBusiness(process);
+        if (dispose) {
+            manager->m_fastbootCheckProcess = ProcessManager::createProcess(manager);
+            ProcessManager::setRole(manager->m_fastbootCheckProcess, ProcessManager::Role::Monitor);
+            AsyncProcess::dispose(process);
+            QTRY_VERIFY(!process);
+        } else {
+            QTRY_COMPARE(process->state(), QProcess::NotRunning);
+            QTRY_VERIFY(!ProcessManager::registration(process).fastbootTrace.open);
+        }
         int started = 0, finished = 0;
         for (const QByteArray &line : load(logPath).split('\n')) {
             const QJsonObject entry = QJsonDocument::fromJson(line).object();
@@ -387,7 +479,7 @@ private slots:
             else {
                 ++finished;
                 QCOMPARE(entry.value("reason").toString(), QStringLiteral("monitor-stopped"));
-                QCOMPARE(entry.value("exitCode").toInt(), process->exitCode());
+                QCOMPARE(entry.value("exitCode").toInt(), exitCode);
             }
         }
         QCOMPARE(started, 1);
@@ -884,7 +976,7 @@ private slots:
         setting("mode", "fastboot");
         select(DeviceManager::Fastboot);
         QTRY_VERIFY(!manager->m_infoQueryActive);
-        setting("fastboot.devices.delay", 1500);
+        setting("fastboot.devices.delay", 5000);
         QProcess external;
         external.setWorkingDirectory(fixturePath);
         external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "devices"});
@@ -934,6 +1026,11 @@ private slots:
                                    "devices", "external"});
         QVERIFY(external.waitForStarted(3000));
         QTRY_VERIFY_WITH_TIMEOUT(manager->m_isPaused, 3000);
+        QTRY_VERIFY_WITH_TIMEOUT(audit().filter(QStringLiteral("\"external\"")).size() == 1, 3000);
+        // A process already launching when the watcher pauses monitoring may
+        // not have written its audit row yet. Start the stable interval after
+        // those owned probes have drained and the external helper is running.
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_drainPending, 3000);
         const int commandsDuring = commandCount("fastboot", "devices");
         QTest::qWait(900);
         QCOMPARE(commandCount("fastboot", "devices"), commandsDuring);

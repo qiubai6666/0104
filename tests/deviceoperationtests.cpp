@@ -342,6 +342,8 @@ private slots:
     void configEntriesUseIndependentDirectories();
     void configZipExtractsToIsolatedDirectory();
     void configDestroyDuringLookupDoesNotLaunch();
+    void managedToolShutdownCancelsBusiness_data();
+    void managedToolShutdownCancelsBusiness();
     void initTestCase();
     void init();
     void payloadShortcutHasNoBootFilters();
@@ -2811,7 +2813,7 @@ void DeviceOperationTests::installationFailureIsNotSuccess()
     QVERIFY(repair.beginAdbOperation());
     if (apk) {
         repair.apkFilesToInstall = {fixturePath + "/test.apk"};
-        connect(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        ProcessManager::connectBusiness(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                 &repair, &RepairWindow::onApkInstallStepFinished);
         repair.startAdbCommand({"push", repair.apkFilesToInstall.first(), "/data/local/tmp/test.apk"});
         QTRY_COMPARE_WITH_TIMEOUT(repair.currentApkIndex, 1, 5000);
@@ -2846,7 +2848,7 @@ void DeviceOperationTests::repairTimeoutRestoresControls()
     repair.repairProcess = ProcessManager::createProcess(&repair);
     QVERIFY(repair.beginAdbOperation());
     bool continued = false;
-    connect(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             &repair, [&](int, QProcess::ExitStatus) { continued = true; });
     repair.startAdbCommand(stage == "push" ? QStringList{"push", "test.zip", "/data/local/tmp/test.zip"}
                                            : QStringList{"shell", "su -c id"});
@@ -3659,8 +3661,28 @@ void DeviceOperationTests::transferFailures()
         QVERIFY(putFile(path, "data"));
         urls.append(QUrl::fromLocalFile(path));
     }
+    QElapsedTimer transferTimer;
+    transferTimer.start();
     QVERIFY(dropFiles(window, urls));
+    const QPointer<QProcess> firstTransfer = window.currentProcess;
+    QVERIFY(firstTransfer);
+    QSignalSpy firstStarted(firstTransfer, &QProcess::started);
+    QSignalSpy firstFinished(firstTransfer, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished));
+    const bool alreadyRunning = firstTransfer->state() == QProcess::Running;
+    // Target verification precedes QProcess::start; do not mistake the initial
+    // NotRunning state for completion of the first push.
+    QTRY_VERIFY_WITH_TIMEOUT(alreadyRunning || !firstStarted.isEmpty(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(firstFinished.size(), 1, 5000);
+    const qint64 firstExitMs = transferTimer.elapsed();
+    QVERIFY(!firstTransfer || firstTransfer->state() == QProcess::NotRunning);
+    QCOMPARE(firstFinished.first().at(1).value<QProcess::ExitStatus>(),
+             behavior == "crash-first" ? QProcess::CrashExit : QProcess::NormalExit);
     QTRY_VERIFY_WITH_TIMEOUT(!window.operationInProgress, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!ProcessManager::hasPendingDeviceReleases(), 5000);
+    qInfo() << "transfer fixture" << behavior << "first exit ms" << firstExitMs
+            << "operation complete ms" << transferTimer.elapsed()
+            << "exit code" << firstFinished.first().at(0).toInt()
+            << "exit status" << firstFinished.first().at(1).value<QProcess::ExitStatus>();
     QTRY_COMPARE(messages, 1);
     QCOMPARE(pushes().size(), 2);
     QVERIFY(lastMessage.contains(QStringLiteral("成功：1，失败：1，未传输：0")));
@@ -4868,12 +4890,15 @@ void DeviceOperationTests::flashControllerStopsPresenceProbe()
             [&](quint64 id, const QString &, const QString &, const QString &, const QString &) {
         controller->confirm(id, true);
     });
+    const auto existingProcesses = ProcessManager::managedProcesses();
     QVERIFY(controller->start(&owner, "mock-serial", "boot", "boot.img"));
     QTRY_VERIFY_WITH_TIMEOUT(audit().contains(QStringLiteral("[\"fastboot\",\"devices\"]")), 7000);
     QPointer<QProcess> probe;
     QVERIFY(controller->taskContext);
-    for (QProcess *process : controller->taskContext->findChildren<QProcess *>()) {
-        if (process->arguments() == QStringList{QStringLiteral("devices")}) probe = process;
+    // Presence probes outlive their callback context until async disposal finishes.
+    for (const QPointer<QProcess> &process : ProcessManager::managedProcesses()) {
+        if (process && !existingProcesses.contains(process)
+            && process->arguments() == QStringList{QStringLiteral("devices")}) probe = process;
     }
     QVERIFY(probe && probe->state() == QProcess::Running);
     bool stoppedAtFinished = false;
@@ -4958,7 +4983,7 @@ void DeviceOperationTests::apkCommandsQuoteInstallAndCleanup()
     QTRY_COMPARE(DeviceManager::instance()->currentMode(), DeviceManager::ADB);
     repair.apkFilesToInstall = {fixturePath + "/My App's;test.apk"};
     repair.repairProcess = ProcessManager::createProcess(&repair);
-    connect(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(repair.repairProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             &repair, &RepairWindow::onApkInstallStepFinished);
     QVERIFY(repair.beginAdbOperation());
     repair.startAdbCommand({"push", repair.apkFilesToInstall[0],
@@ -5007,6 +5032,72 @@ void DeviceOperationTests::moduleCommandsQuoteInstallAndCleanup()
     }
 }
 
+void DeviceOperationTests::managedToolShutdownCancelsBusiness_data()
+{
+    QTest::addColumn<bool>("repairTask");
+    QTest::newRow("config-extractor") << false;
+    QTest::newRow("repair-module") << true;
+}
+
+void DeviceOperationTests::managedToolShutdownCancelsBusiness()
+{
+    QFETCH(bool, repairTask);
+    std::unique_ptr<ConfigWindow> config;
+    std::unique_ptr<RepairWindow> repair;
+    QPointer<QProcess> process;
+    if (repairTask) {
+        QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+        QVERIFY(putFile(fixturePath + "/push-behavior.txt", "hang"));
+        repair.reset(new RepairWindow);
+        QTRY_COMPARE(DeviceManager::instance()->currentMode(), DeviceManager::ADB);
+        repair->repairProcess = ProcessManager::createProcess(repair.get());
+        repair->moduleFilesToInstall = {fixturePath + "/test.zip"};
+        QVERIFY(repair->beginAdbOperation());
+        // Opt in only in this test so shutdown can exercise the normal protected task's callbacks.
+        repair->setProperty(DeviceOperationLease::ApplicationExitExemptProperty, true);
+        repair->startModuleInstall();
+        process = repair->repairProcess;
+        QTRY_VERIFY_WITH_TIMEOUT(audit().contains(QStringLiteral("\"push\"")), 5000);
+    } else {
+        const QString toolDir = fixturePath + "/config-tools/5";
+        QVERIFY(QDir().mkpath(toolDir));
+        QVERIFY(QDir().mkpath(fixturePath + "/bin/7zip"));
+        QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), fixturePath + "/bin/7zip/7z.exe"));
+        QVERIFY(putFile(fixturePath + "/bin/7zip/7z.dll", "stub"));
+        QVERIFY(putFile(fixturePath + "/bin/7zip/7z-behavior.txt", "hang"));
+        QVERIFY(putFile(toolDir + "/target.zip", QByteArray("PK\x03\x04", 4) + "fake archive"));
+        QVERIFY(putFile(fixturePath + "/download_config.txt",
+            "header\n5|zip|target.exe|https://example.test/archive\n"));
+        config.reset(new ConfigWindow);
+        config->downloadFile(5);
+        QTRY_VERIFY_WITH_TIMEOUT(config->extractProcess && config->extractProcess->state() == QProcess::Running, 5000);
+        process = config->extractProcess;
+    }
+    QVERIFY(process && process->state() == QProcess::Running);
+    QVERIFY(!ProcessManager::registration(process).businessConnections.isEmpty());
+    int exitObservers = 0;
+    connect(process, qOverload<int, QProcess::ExitStatus>(&QProcess::finished), this,
+        [&](int, QProcess::ExitStatus) { ++exitObservers; });
+    const int messagesBefore = messages;
+    bool stopped = false;
+    ProcessManager::stopAllProcessesAsync(this, [&] { stopped = true; });
+    QTRY_VERIFY_WITH_TIMEOUT(stopped, 5000);
+    QCOMPARE(exitObservers, 1);
+    QVERIFY(process && process->state() == QProcess::NotRunning);
+    QVERIFY(ProcessManager::registration(process).businessConnections.isEmpty());
+    const QString commandsAtStop = audit();
+    QTest::qWait(80);
+    QCOMPARE(messages, messagesBefore);
+    QCOMPARE(audit(), commandsAtStop);
+    if (repairTask) {
+        QCOMPARE(repair->currentModuleIndex, 0);
+        QCOMPARE(repair->moduleInstallStep, RepairWindow::ModuleInstallStep::Push);
+    } else {
+        QCOMPARE(config->pendingToolId, 5);
+        QVERIFY(!QFile::exists(fixturePath + "/config-tools/5/app/payload/target-started.txt"));
+    }
+}
+
 // 假 ADB/Fastboot 只读写临时夹具，不访问 USB、网络或运行任何刷机程序。
 int helperMain(QCoreApplication &application)
 {
@@ -5031,6 +5122,7 @@ int helperMain(QCoreApplication &application)
     auditFile.close();
     if (base == "scrcpy") return application.exec();
     if (base == "7z") {
+        if (readFile(directory + "/7z-behavior.txt") == "hang") return application.exec();
         // 假 7z：把自身复制成解压目标，模拟压缩包内的多层目录。
         QString outputDir;
         for (const QString &arg : args) {
@@ -5190,7 +5282,17 @@ int helperMain(QCoreApplication &application)
         if (behavior == "hang") return application.exec();
         QTimer::singleShot(200, &application, [&application, directory, args, behavior]() {
             if (QFileInfo(args.value(1)).fileName() == "first.txt") {
-                if (behavior == "crash-first") std::abort();
+                if (behavior == "crash-first") {
+#ifdef Q_OS_WIN
+                    // CRT abort exits with code 3 (NormalExit) and may invoke
+                    // Windows crash reporting. End only this fake-tool process
+                    // with an exception status to exercise QProcess::CrashExit.
+                    TerminateProcess(GetCurrentProcess(), 0xC0000005u);
+#else
+                    std::abort();
+#endif
+                    return;
+                }
                 if (behavior == "fail-first") {
                     std::fprintf(stderr, "adb: error: simulated device transfer failure\n");
                     application.exit(1);

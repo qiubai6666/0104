@@ -70,7 +70,7 @@ ScreenCastController::~ScreenCastController()
     m_retryTimer.stop();
     m_startTimer.stop();
     if (!m_process) return;
-    disconnect(m_process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(m_process);
     if (m_process->state() != QProcess::NotRunning) {
         AsyncProcess::dispose(m_process);
     }
@@ -159,17 +159,17 @@ bool ScreenCastController::startScrcpyProcess()
     if (DeviceOperationLease::applicationShuttingDown() || m_process) return false;
     QProcess *process = ProcessManager::createProcess(this);
     m_process = process;
-    process->setProperty("orangeNonBlockingTool", true);
+    ProcessManager::setRole(process, ProcessManager::Role::ExternalTool);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     // Drain stdout; keep a bounded tail of stderr so an audio-endpoint failure
     // can be detected when scrcpy exits.
-    connect(process, &QProcess::readyReadStandardOutput, this, [process] { process->readAllStandardOutput(); });
-    connect(process, &QProcess::readyReadStandardError, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, this, [process] { process->readAllStandardOutput(); });
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, this, [this, process] {
         if (process != m_process) return;
         m_scrcpyError += process->readAllStandardError();
         if (m_scrcpyError.size() > 8192) m_scrcpyError = m_scrcpyError.right(8192);
     });
-    connect(process, &QProcess::started, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::started, this, [this, process] {
         if (process != m_process) return;
         if (m_state == Stopping) { process->kill(); return; }
         m_startTimer.stop();
@@ -179,7 +179,7 @@ bool ScreenCastController::startScrcpyProcess()
                  : QStringLiteral("正在投屏%1；断开后自动重连，再次点击取消自动投屏").arg(audioSuffix));
         emit sessionWindowAppeared(process->processId());
     });
-    connect(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, [this, process](QProcess::ProcessError error) {
         if (error != QProcess::FailedToStart) return;
         if (m_wireless) {
             emit wirelessStartFailed(QStringLiteral("无法启动投屏，请检查 scrcpy 文件"));
@@ -189,7 +189,7 @@ bool ScreenCastController::startScrcpyProcess()
         finish(process, m_state == Stopping ? QStringLiteral("点击开始投屏") :
                QStringLiteral("无法启动投屏，将自动重试；请检查 scrcpy 文件，再次点击取消自动投屏"));
     });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process](int code, QProcess::ExitStatus exit) {
         const bool normalExit = code == 0 && exit == QProcess::NormalExit;
         if (m_wireless) {
@@ -230,7 +230,7 @@ void ScreenCastController::finish(QProcess *process, const QString &status, bool
     if (audioFailed) m_audioDisabled = true;
 
     m_startTimer.stop();
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     m_process = nullptr;
     if (!audioFailed) {
         m_serial.clear();
@@ -279,12 +279,12 @@ void ScreenCastController::sendNavigationKey(int keyCode)
     if (!m_wireless && manager->currentMode() != DeviceManager::ADB) return;
     QProcess *process = ProcessManager::createProcess(this);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
-    connect(process, &QProcess::readyReadStandardOutput, process, [process] { process->readAllStandardOutput(); });
-    connect(process, &QProcess::readyReadStandardError, process, [process] { process->readAllStandardError(); });
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, process, [process] { process->readAllStandardOutput(); });
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, process, [process] { process->readAllStandardError(); });
     // 一次性按键命令：即发即忘，结束后自清理，不阻塞 UI。
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             process, &QObject::deleteLater);
-    connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
+    QObject::connect(process, &QProcess::errorOccurred, process, [process](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart) process->deleteLater();
     });
     process->start(ResourceExtractor::getAdbPath(),
@@ -338,7 +338,7 @@ bool ScreenCastController::suspendForDeviceOperation(int timeoutMs)
     }
 
     QProcess *process = m_process;
-    process->setProperty("orangeDeviceReleasePending", true);
+    ProcessManager::setReleasePending(process);
     m_stopStatus = QStringLiteral("设备操作中，投屏已暂停；完成后自动恢复");
     setState(Stopping, m_stopStatus);
     if (process->state() != QProcess::NotRunning) process->kill();

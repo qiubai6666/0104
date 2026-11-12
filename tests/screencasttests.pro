@@ -1,5 +1,5 @@
 QT += core gui widgets network testlib
-CONFIG += c++11 testcase console
+CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = ScreenCastTests
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
@@ -61,3 +61,8 @@ SOURCES += $$PWD/../src/services/config-io-service.cpp
 HEADERS += $$PWD/../src/services/config-io-service.h
 SOURCES += $$PWD/../src/services/application-shutdown.cpp
 HEADERS += $$PWD/../src/services/application-shutdown.h
+
+# Typed process records and independent fastboot trace observers.
+SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
+HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
+HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h

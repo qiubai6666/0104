@@ -71,6 +71,7 @@ ConfigWindow::~ConfigWindow()
 {
     // The service cancels this window subscription on QObject destruction.
     if (extractProcess) {
+        ProcessManager::disconnectBusiness(extractProcess);
         extractProcess->kill();
         extractProcess->deleteLater();
     }
@@ -448,9 +449,9 @@ void ConfigWindow::extractZipAndOpen(int id, const QString &zipPath, const QStri
             if (extractProcess) extractProcess->deleteLater();
             extractProcess = ProcessManager::createProcess(this);
             extractProcess->setProcessChannelMode(QProcess::MergedChannels);
-            connect(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            ProcessManager::connectBusiness(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
                     this, &ConfigWindow::onExtractFinished);
-            connect(extractProcess, &QProcess::errorOccurred, this, &ConfigWindow::onExtractError);
+            ProcessManager::connectBusiness(extractProcess, &QProcess::errorOccurred, this, &ConfigWindow::onExtractError);
             extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
             buttons[id - 1]->setText("解压中...");
             extractProcess->start(sevenZip, QStringList()
@@ -469,7 +470,7 @@ void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus exitStat
     if (!process) {
         return;
     }
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     const QString output = QString::fromUtf8(process->readAllStandardOutput()).trimmed();
     const int id = pendingToolId;
     const QString outputDir = pendingToolDir;
@@ -530,7 +531,7 @@ void ConfigWindow::onExtractError(QProcess::ProcessError error)
 
     const QString errorMsg = process->errorString().trimmed();
     const int id = pendingToolId;
-    disconnect(process, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(process);
     pendingToolId = 0;
     pendingToolDir.clear();
     pendingExeName.clear();

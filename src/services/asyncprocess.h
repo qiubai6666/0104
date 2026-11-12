@@ -2,7 +2,6 @@
 #define ASYNCPROCESS_H
 
 #include <QCoreApplication>
-#include <QElapsedTimer>
 #include <QPointer>
 #include <QProcess>
 #include <QTimer>
@@ -10,30 +9,40 @@
 #include <QVariant>
 #include <functional>
 #include <memory>
+#include "processmanager.h"
 
 namespace AsyncProcess {
-// Poll only cached process state. The context owns the timer and cancels the
-// continuation on destruction; no nested event loop or blocking wait is used.
+// Each state transition wakes the predicate. The only timer is the deadline;
+// destroying the context cancels both the subscriptions and continuation.
 inline void waitUntil(QObject *context, std::function<bool()> ready, int timeoutMs,
-                      std::function<void(bool)> completed)
+                      std::function<void(bool)> completed,
+                      std::function<void(QObject *, const std::function<void()> &)> subscribe)
 {
-    auto *timer = new QTimer(context);
-    timer->setInterval(10);
-    QElapsedTimer elapsed;
-    elapsed.start();
+    auto *waiter = new QObject(context);
+    const QPointer<QObject> guard(waiter);
+    auto *timer = new QTimer(waiter);
+    timer->setSingleShot(true);
     auto finished = std::make_shared<bool>(false);
-    const auto poll = [timer, ready, timeoutMs, completed, elapsed, finished] {
-        if (*finished) return;
-        const bool done = ready();
-        if (!done && (timeoutMs < 0 || elapsed.elapsed() < timeoutMs)) return;
+    const auto finish = [guard, timer, completed, finished](bool success) {
+        if (!guard || *finished) return;
         *finished = true;
         timer->stop();
-        timer->deleteLater();
-        completed(done);
+        guard->deleteLater();
+        completed(success);
     };
-    QObject::connect(timer, &QTimer::timeout, timer, poll);
-    timer->start();
-    QTimer::singleShot(0, timer, poll);
+    const auto check = [guard, ready, finished, finish] {
+        if (guard && !*finished && ready()) finish(true);
+    };
+    auto queued = std::make_shared<bool>(false);
+    const auto requestCheck = [guard, finished, queued, check] {
+        if (!guard || *finished || *queued) return;
+        *queued = true;
+        QTimer::singleShot(0, guard, [queued, check] { *queued = false; check(); });
+    };
+    subscribe(waiter, requestCheck);
+    QObject::connect(timer, &QTimer::timeout, waiter, [ready, finish] { finish(ready()); });
+    if (timeoutMs >= 0) timer->start(timeoutMs);
+    requestCheck();
 }
 
 inline void waitForStopped(const QVector<QPointer<QProcess>> &processes, QObject *context,
@@ -43,7 +52,15 @@ inline void waitForStopped(const QVector<QPointer<QProcess>> &processes, QObject
         for (const auto &process : processes)
             if (process && process->state() != QProcess::NotRunning) return false;
         return true;
-    }, timeoutMs, completed);
+    }, timeoutMs, completed, [processes](QObject *waiter, const std::function<void()> &check) {
+        for (const auto &process : processes) {
+            if (!process) continue;
+            QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+                             waiter, check);
+            QObject::connect(process, &QProcess::errorOccurred, waiter, [check](QProcess::ProcessError) { check(); });
+            QObject::connect(process, &QObject::destroyed, waiter, check);
+        }
+    });
 }
 
 // Detach a process from a closing widget, but retain its QProcess until the OS
@@ -51,7 +68,11 @@ inline void waitForStopped(const QVector<QPointer<QProcess>> &processes, QObject
 inline void dispose(QProcess *process)
 {
     if (!process) return;
-    process->setProperty("orangeDeviceReleasePending", true);
+    ProcessManager::disconnectBusiness(process);
+    auto &record = ProcessManager::registration(process);
+    if (record.disposalStarted) return;
+    record.disposalStarted = true;
+    ProcessManager::setReleasePending(process);
     process->setParent(QCoreApplication::instance());
     QObject::connect(process, &QProcess::started, process, [process] { process->kill(); });
     QObject::connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),

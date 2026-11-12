@@ -61,6 +61,11 @@ private slots:
     void asynchronousShutdownStopsExitExemptLease();
     void asynchronousShutdownPreservesProtectedLease();
     void waitKeepsEventLoopResponsive();
+    void shutdownPreservesExitObservers();
+    void stoppedWaitDeadlineAndContextCancellation();
+    void typedRolesSurviveReparenting();
+    void asynchronousShutdownDoesNotPoisonReusableProcess();
+    void disposalCancelsBusinessCallbacksOnce();
     void applicationShutdownGateRejectsNewCommands();
 
 private:
@@ -97,7 +102,7 @@ void ProcessManagerTests::asynchronousShutdownSuppressesContinuation()
         QCoreApplication::applicationDirPath(), this,
         [&](QProcess *child, const QString &) { process = child; started = child != nullptr; });
     QTRY_VERIFY(started);
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
         &owner, [&] { continued = true; });
     ProcessManager::stopAllProcessesAsync(this, [&] {
         QVERIFY(!process || process->state() == QProcess::NotRunning);
@@ -121,7 +126,7 @@ void ProcessManagerTests::asynchronousShutdownStopsExitExemptLease()
     QVERIFY(child.handle);
 #endif
     bool continued = false;
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             &owner, [&] { continued = true; });
     int callbacks = 0;
     ProcessManager::stopAllProcessesAsync(this, [&] {
@@ -146,7 +151,7 @@ void ProcessManagerTests::asynchronousShutdownPreservesProtectedLease()
     QVERIFY(process->waitForStarted());
     QVERIFY(waitForReady(process));
     bool notified = false;
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             &owner, [&] { notified = true; });
     bool completed = false;
     ProcessManager::stopAllProcessesAsync(this, [&] { completed = true; });
@@ -164,20 +169,125 @@ void ProcessManagerTests::asynchronousShutdownPreservesProtectedLease()
 
 void ProcessManagerTests::waitKeepsEventLoopResponsive()
 {
-    bool ready = false, finished = false;
+    bool finished = false;
     int beats = 0;
     QTimer heartbeat;
     heartbeat.setInterval(10);
     connect(&heartbeat, &QTimer::timeout, this, [&] { ++beats; });
     heartbeat.start();
-    QTimer::singleShot(150, this, [&] { ready = true; });
-    AsyncProcess::waitUntil(this, [&] { return ready; }, 1000, [&](bool success) {
+    QObject owner;
+    auto *process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    QTimer::singleShot(150, process, &QProcess::kill);
+    AsyncProcess::waitForStopped({process}, this, 1000, [&](bool success) {
         QVERIFY(success);
         finished = true;
     });
     QVERIFY(!finished);
     QTRY_VERIFY(finished);
     QVERIFY(beats >= 5);
+}
+
+void ProcessManagerTests::shutdownPreservesExitObservers()
+{
+    QObject owner;
+    auto *process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    int businessCalls = 0, observedStops = 0;
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        &owner, [&] { ++businessCalls; });
+    AsyncProcess::waitForStopped({process}, this, 1000, [&](bool stopped) {
+        QVERIFY(stopped);
+        ++observedStops;
+    });
+    bool completed = false;
+    ProcessManager::stopAllProcessesAsync(this, [&] { completed = true; });
+    QTRY_VERIFY(completed);
+    QTRY_COMPARE(observedStops, 1);
+    QCOMPARE(businessCalls, 0);
+}
+
+void ProcessManagerTests::stoppedWaitDeadlineAndContextCancellation()
+{
+    QObject owner;
+    auto *process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    int callbacks = 0;
+    AsyncProcess::waitForStopped({process}, this, 25, [&](bool stopped) {
+        QVERIFY(!stopped);
+        ++callbacks;
+    });
+    QTRY_COMPARE(callbacks, 1);
+    auto *context = new QObject;
+    AsyncProcess::waitForStopped({process}, context, -1, [&](bool) { ++callbacks; });
+    delete context;
+    process->kill();
+    QTRY_COMPARE(process->state(), QProcess::NotRunning);
+    QTest::qWait(40);
+    QCOMPARE(callbacks, 1);
+}
+
+void ProcessManagerTests::typedRolesSurviveReparenting()
+{
+    QObject firstOwner, secondOwner;
+    auto *process = ProcessManager::createProcess(&firstOwner);
+    ProcessManager::setRole(process, ProcessManager::Role::Monitor);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    QVERIFY(!ProcessManager::hasActiveDeviceProcesses());
+    process->setParent(&secondOwner);
+    QCOMPARE(ProcessManager::registration(process).role, ProcessManager::Role::Monitor);
+    ProcessManager::setRole(process, ProcessManager::Role::DeviceOperation);
+    QVERIFY(ProcessManager::hasActiveDeviceProcesses());
+    ProcessManager::setReleasePending(process);
+    QVERIFY(ProcessManager::hasPendingDeviceReleases());
+    process->kill();
+    QTRY_COMPARE(process->state(), QProcess::NotRunning);
+    QVERIFY(!ProcessManager::hasPendingDeviceReleases());
+}
+
+void ProcessManagerTests::asynchronousShutdownDoesNotPoisonReusableProcess()
+{
+    QObject owner;
+    auto *process = ProcessManager::createProcess(&owner);
+    for (const bool waitForStart : {false, true}) {
+        process->start(helperPath("adb.exe"), {"--process-helper"});
+        if (waitForStart) QVERIFY(process->waitForStarted());
+        bool stopped = false;
+        ProcessManager::stopAllProcessesAsync(this, [&] { stopped = true; });
+        QTRY_VERIFY(stopped);
+        QCOMPARE(process->state(), QProcess::NotRunning);
+        process->start(helperPath("adb.exe"), {"--process-helper"});
+        QVERIFY(process->waitForStarted());
+        QVERIFY(waitForReady(process));
+        QVERIFY(!process->waitForFinished(50));
+        process->kill();
+        QVERIFY(process->waitForFinished());
+    }
+}
+
+void ProcessManagerTests::disposalCancelsBusinessCallbacksOnce()
+{
+    QObject owner;
+    QPointer<QProcess> process = ProcessManager::createProcess(&owner);
+    process->start(helperPath("adb.exe"), {"--process-helper"});
+    QVERIFY(process->waitForStarted());
+    int businessCalls = 0, observedStops = 0;
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+        &owner, [&] { ++businessCalls; });
+    AsyncProcess::waitForStopped({process}, this, 1000, [&](bool stopped) {
+        QVERIFY(stopped);
+        ++observedStops;
+    });
+    ProcessManager::setReleasePending(process);
+    AsyncProcess::dispose(process);
+    AsyncProcess::dispose(process);
+    QTRY_VERIFY(!process);
+    QTRY_COMPARE(observedStops, 1);
+    QCOMPARE(businessCalls, 0);
 }
 
 // Last test: application shutdown is intentionally a one-way process-wide gate.
@@ -362,7 +472,7 @@ void ProcessManagerTests::shutdownDoesNotRunCompletionHandlers()
     QProcess *first = ProcessManager::createProcess(&owner);
     QProcess *next = ProcessManager::createProcess(&owner);
     bool continued = false;
-    connect(first, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &owner,
+    ProcessManager::connectBusiness(first, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), &owner,
             [this, next, &continued]() {
         continued = true;
         next->start(helperPath("adb.exe"), {"--process-helper"});
@@ -411,13 +521,13 @@ void ProcessManagerTests::interactiveConsoleDoesNotBlockDeviceOperations()
 {
     // 用户打开的 CMD 不应让“执行重启”等操作误判设备通道占用。
     QObject owner;
-    QVERIFY(ProcessManager::createProcess(&owner, true)->property("orangeNonBlockingTool").toBool());
+    QCOMPARE(ProcessManager::registration(ProcessManager::createProcess(&owner, true)).role, ProcessManager::Role::ExternalTool);
     QProcess *process = ProcessManager::createProcess(&owner);
     process->start(helperPath("adb.exe"), {"--process-helper"});
     QVERIFY(process->waitForStarted());
     QVERIFY(waitForReady(process));
     QVERIFY(ProcessManager::hasActiveDeviceProcesses());
-    process->setProperty("orangeNonBlockingTool", true);
+    ProcessManager::setRole(process, ProcessManager::Role::ExternalTool);
     QVERIFY(!ProcessManager::hasActiveDeviceProcesses());
     ProcessManager::stopAllProcesses();
 }

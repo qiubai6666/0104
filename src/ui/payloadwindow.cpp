@@ -502,7 +502,7 @@ PayloadWindow::~PayloadWindow()
 {
     requestCancellation();
     if (m_localProcess) {
-        m_localProcess->disconnect(this);
+        ProcessManager::disconnectBusiness(m_localProcess);
         if (m_localProcess->state() != QProcess::NotRunning) {
             // Retain the stage until the dumper has stopped writing to it.
             const auto staging = m_staging;
@@ -1228,7 +1228,7 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
     m_preparingLocal = false;
     m_progressTimer->stop();
     if (m_localProcess) {
-        m_localProcess->disconnect(this);
+        ProcessManager::disconnectBusiness(m_localProcess);
         m_localProcess->deleteLater();
         m_localProcess = nullptr;
     }
@@ -1401,19 +1401,19 @@ void PayloadWindow::runExtractor(const QString &localPayloadFile, const QStringL
     args << "-p" << targets.join(",");
     args << localPayloadFile;
 
-    connect(process, &QProcess::readyReadStandardOutput, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, this, [this, process] {
         if (process != m_localProcess)
             return;
         consumeProgressChunk(process->readAllStandardOutput());
     });
-    connect(process, &QProcess::readyReadStandardError, this, [this, process] {
+    ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, this, [this, process] {
         if (process != m_localProcess)
             return;
         const QByteArray chunk = process->readAllStandardError();
         appendErrorOutput(chunk);
         consumeProgressChunk(chunk);
     });
-    connect(process, &QProcess::errorOccurred, this,
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process](QProcess::ProcessError error) {
         if (process != m_localProcess || m_localFinishHandled)
             return;
@@ -1423,10 +1423,11 @@ void PayloadWindow::runExtractor(const QString &localPayloadFile, const QStringL
         m_localProcess = nullptr;
         PayloadExtractionResult failure;
         failure.error = QStringLiteral("无法启动提取工具：%1").arg(process->errorString());
+        ProcessManager::disconnectBusiness(process);
         process->deleteLater();
         completeTask(failure);
     });
-    connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, [this, process](int exitCode, QProcess::ExitStatus exitStatus) {
         if (process != m_localProcess || m_localFinishHandled)
             return;
@@ -1443,8 +1444,10 @@ void PayloadWindow::finishLocalProcess(int exitCode, QProcess::ExitStatus exitSt
 {
     QProcess *process = m_localProcess;
     m_localProcess = nullptr;
-    if (process)
+    if (process) {
+        ProcessManager::disconnectBusiness(process);
         process->deleteLater();
+    }
     if (m_state && m_state->cancel.load()) {
         PayloadExtractionResult result;
         result.cancelled = true;

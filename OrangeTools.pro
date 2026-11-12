@@ -1,6 +1,6 @@
 QT += core gui widgets network
 
-CONFIG += c++11
+CONFIG += c++17
 QT += concurrent
 include($$PWD/src/app/screen-scaling.pri)
 HEADERS += $$PWD/src/app/startuppreparation.h $$PWD/src/services/asyncprocess.h
@@ -96,3 +96,7 @@ SOURCES += $$PWD/src/services/config-io-service.cpp
 HEADERS += $$PWD/src/services/config-io-service.h
 SOURCES += $$PWD/src/services/application-shutdown.cpp
 HEADERS += $$PWD/src/services/application-shutdown.h
+
+# Typed process records and independent fastboot trace observers.
+SOURCES += $$PWD/src/services/fastboot-process-trace.cpp
+HEADERS *= $$PWD/src/services/fastboot-process-trace.h $$PWD/src/services/processmanager.h

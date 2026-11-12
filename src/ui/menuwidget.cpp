@@ -498,7 +498,7 @@ MenuWidget::MenuWidget(QWidget *parent)
 MenuWidget::~MenuWidget()
 {
     imgWatchdog.stop();
-    if (imgProcess) disconnect(imgProcess, nullptr, this, nullptr);
+    if (imgProcess) ProcessManager::disconnectBusiness(imgProcess);
     DeviceOperationLease::release(this);
     qApp->removeEventFilter(this);
     screenCastSpinnerTimer->stop();
@@ -1763,7 +1763,7 @@ void MenuWidget::extractImg()
     buttons[ExtractImg]->setEnabled(false);
     buttons[ExtractImg]->setToolTip("检索中...");
     if (imgProcess) {
-        disconnect(imgProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(imgProcess);
         imgProcess->deleteLater();
     }
     imgProcess = ProcessManager::createProcess(this);
@@ -1779,13 +1779,13 @@ void MenuWidget::startImgCommand(const QStringList &arguments, bool listing)
         [this, process, serial, arguments, listing](const QString &error) {
         if (!process || process != imgProcess || serial != imgSerial) return;
         if (!error.isEmpty()) { finishImgExtraction(error); return; }
-        disconnect(process, nullptr, this, nullptr);
-        connect(process, &QProcess::readyReadStandardOutput, this, [this] { imgWatchdog.start(imgTimeoutMs); });
-        connect(process, &QProcess::readyReadStandardError, this, [this] { imgWatchdog.start(imgTimeoutMs); });
-        connect(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError code) {
+        ProcessManager::disconnectBusiness(process);
+        ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, this, [this] { imgWatchdog.start(imgTimeoutMs); });
+        ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, this, [this] { imgWatchdog.start(imgTimeoutMs); });
+        ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, [this](QProcess::ProcessError code) {
             if (code == QProcess::FailedToStart) finishImgExtraction(imgProcess->errorString());
         });
-        connect(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [this, listing](int code, QProcess::ExitStatus status) {
             imgWatchdog.stop();
             if (listing) onLsProcessFinished(code, status);
@@ -1801,7 +1801,7 @@ void MenuWidget::startImgCommand(const QStringList &arguments, bool listing)
 void MenuWidget::finishImgExtraction(const QString &error)
 {
     imgWatchdog.stop();
-    if (imgProcess) disconnect(imgProcess, nullptr, this, nullptr);
+    if (imgProcess) ProcessManager::disconnectBusiness(imgProcess);
     imgSerial.clear();
     DeviceOperationLease::release(this);
     buttons[ExtractImg]->setEnabled(true);
@@ -1812,12 +1812,12 @@ void MenuWidget::finishImgExtraction(const QString &error)
 void MenuWidget::onImgTimeout()
 {
     if (!imgProcess || imgSerial.isEmpty()) return;
-    disconnect(imgProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(imgProcess);
     auto finish = [this] {
         finishImgExtraction(QStringLiteral("设备命令长时间无响应，已停止本地 ADB 命令。提取结果可能不完整，请检查后重试，不要刷入未完成的镜像。"));
     };
     if (imgProcess->state() == QProcess::NotRunning) { finish(); return; }
-    connect(imgProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+    ProcessManager::connectBusiness(imgProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
             [finish](int, QProcess::ExitStatus) { finish(); });
     imgProcess->kill();
 }

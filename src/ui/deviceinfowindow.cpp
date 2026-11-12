@@ -177,10 +177,10 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
     // 创建 scrcpy 进程对象
     scrcpyProcess = ProcessManager::createProcess(this);
     // 投屏只是查看画面，设备重启后会自然断开，不阻止重启/刷写操作。
-    scrcpyProcess->setProperty("orangeNonBlockingTool", true);
+    ProcessManager::setRole(scrcpyProcess, ProcessManager::Role::ExternalTool);
     
     // 监听scrcpy进程结束信号
-    connect(scrcpyProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(scrcpyProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &DeviceInfoWindow::onScrcpyFinished);
     
     // 连接设备管理器的信号
@@ -217,13 +217,13 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
 DeviceInfoWindow::~DeviceInfoWindow()
 {
     disconnect(DeviceOperationLease::instance(), nullptr, this, nullptr);
-    disconnect(scrcpyProcess, nullptr, this, nullptr);
+    ProcessManager::disconnectBusiness(scrcpyProcess);
     // 终止scrcpy进程
     if (scrcpyProcess && scrcpyProcess->state() != QProcess::NotRunning) {
         AsyncProcess::dispose(scrcpyProcess);
     }
     if (transferProcess) {
-        disconnect(transferProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(transferProcess);
         AsyncProcess::dispose(transferProcess);
     }
     
@@ -534,14 +534,14 @@ void DeviceInfoWindow::transferFiles(const QStringList &filePaths)
     
     // 创建传输进程
     if (transferProcess) {
-        disconnect(transferProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(transferProcess);
         AsyncProcess::dispose(transferProcess);
     }
     transferProcess = ProcessManager::createProcess(this);
-    connect(transferProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if(e==QProcess::FailedToStart) DeviceOperationLease::release(this); });
+    ProcessManager::connectBusiness(transferProcess, &QProcess::errorOccurred, this, [this](QProcess::ProcessError e) { if(e==QProcess::FailedToStart) DeviceOperationLease::release(this); });
     transferProcess->setWorkingDirectory(ResourceExtractor::getResourcePath());
     
-    connect(transferProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+    ProcessManager::connectBusiness(transferProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, &DeviceInfoWindow::onTransferFinished);
     
     // 开始传输第一个文件
@@ -553,7 +553,7 @@ void DeviceInfoWindow::transferNextFile()
     if (DeviceOperationLease::busyFor(this)) return;
     // 检查设备是否仍然连接
     if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
-        disconnect(transferProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(transferProcess);
         DeviceOperationLease::release(this);
         if (transferIndex > 0) {
             UIHelper::showCenteredMessageBox(QMessageBox::Warning, "传输中断", 
@@ -564,7 +564,7 @@ void DeviceInfoWindow::transferNextFile()
     
     if (transferIndex >= pendingTransferFiles.size()) {
         // 所有文件传输完成
-        disconnect(transferProcess, nullptr, this, nullptr);
+        ProcessManager::disconnectBusiness(transferProcess);
         DeviceOperationLease::release(this);
         
         // 只在有失败时才显示提示

@@ -1,6 +1,6 @@
 QT += core testlib
 QT -= gui
-CONFIG += c++11 testcase console
+CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = ProcessManagerTests
 
@@ -13,3 +13,8 @@ SOURCES += $$PWD/../src/services/deviceoperationlease.cpp
 HEADERS += $$PWD/../src/services/deviceoperationlease.h
 
 include($$PWD/../protected-release.pri)
+
+# Typed process records and independent fastboot trace observers.
+SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
+HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
+HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h

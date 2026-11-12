@@ -164,6 +164,7 @@ signals:
     // 用户手动暂停/恢复检测状态变化。
     void manualPauseChanged(bool paused);
     void detectionWarningChanged(const QString &warning);
+    void channelStateChanged();
 
 private slots:
     void checkDeviceStatus();
