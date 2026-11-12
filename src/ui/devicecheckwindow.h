@@ -182,7 +182,7 @@ private:
     QString operationLabelText;
     bool operationInProgress = false;
     bool monitoringPausedByOperation = false;
-    bool monitoringReferenceHeld = false;
+    DeviceManager::MonitoringLease monitoringLease;
     bool clickAwayFilterInstalled = false;
     
     QProcess *currentProcess = nullptr;

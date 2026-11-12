@@ -4,6 +4,7 @@
 #include <QHash>
 #include <QPixmap>
 #include "openlistservice.h"
+#include "devicemanager.h"
 #include "../services/mtmanagerservice.h"
 class OpenListInstaller;
 class QTableWidget; class QLineEdit; class QLabel; class QProgressBar;
@@ -23,6 +24,7 @@ protected:
     bool eventFilter(QObject *watched, QEvent *event) override;
 private:
     QPointer<QWidget> m_launcher;
+    DeviceManager::MonitoringLease m_monitoring;
     OpenListService *m_service;
     OpenListInstaller *m_installer;
     MtManagerService *m_mtService;

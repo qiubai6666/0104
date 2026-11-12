@@ -1,3 +1,4 @@
+#include "devicemanager.h"
 #ifndef REPAIRWINDOW_H
 #define REPAIRWINDOW_H
 
@@ -60,6 +61,7 @@ private:
     };
     enum class RootManager { Magisk, APatch, KernelSU };
 
+    DeviceManager::MonitoringLease m_monitoring;
     void setupUI();
     void executeUsbFix();
     void fixTmpFolder();

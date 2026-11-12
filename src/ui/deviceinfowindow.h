@@ -35,6 +35,7 @@ private slots:
 
 private:
     friend class DeviceInformationTests;
+    DeviceManager::MonitoringLease m_monitoring;
     QString scrcpySerial;
     QLabel *modelLabel;
     QLabel *codenameLabel;

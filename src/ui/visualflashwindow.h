@@ -1,3 +1,4 @@
+#include "devicemanager.h"
 #ifndef VISUALFLASHWINDOW_H
 #define VISUALFLASHWINDOW_H
 
@@ -100,7 +101,7 @@ private:
     QString m_readbackDirectory;
     QString m_backupDirectory;
     bool m_autoReadDone = false;
-    bool m_monitoringReferenceHeld = false;
+    DeviceManager::MonitoringLease m_monitoring;
     bool m_tableRead = false;
     int m_autoReadAttempts = 0;
 };

@@ -1178,19 +1178,15 @@ DeviceCheckWindow::~DeviceCheckWindow()
     }
     DeviceManager::instance()->endConsoleSession(this);
     finishOperation();
-    if (monitoringReferenceHeld) {
-        monitoringReferenceHeld = false;
-        DeviceManager::instance()->releaseFullModeMonitoring();
-    }
+    monitoringLease.reset();
 }
 
 void DeviceCheckWindow::updateMonitoringReference()
 {
     const bool needed = isVisible() || operationInProgress;
-    if (needed == monitoringReferenceHeld) return;
-    monitoringReferenceHeld = needed;
-    if (needed) DeviceManager::instance()->ensureMonitoring();
-    else DeviceManager::instance()->releaseFullModeMonitoring();
+    if (needed && !monitoringLease)
+        monitoringLease = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+    else if (!needed) monitoringLease.reset();
 }
 
 void DeviceCheckWindow::showEvent(QShowEvent *event)

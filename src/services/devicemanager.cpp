@@ -276,6 +276,44 @@ DeviceManager* DeviceManager::instance()
     return m_instance;
 }
 
+DeviceManager::MonitoringLease::MonitoringLease(MonitoringLease &&other) noexcept
+    : m_manager(other.m_manager), m_mode(other.m_mode)
+{
+    other.m_manager.clear();
+}
+
+DeviceManager::MonitoringLease &DeviceManager::MonitoringLease::operator=(MonitoringLease &&other) noexcept
+{
+    if (this == &other) return *this;
+    reset();
+    m_manager = other.m_manager;
+    m_mode = other.m_mode;
+    other.m_manager.clear();
+    return *this;
+}
+
+void DeviceManager::MonitoringLease::reset()
+{
+    auto *manager = m_manager.data();
+    m_manager.clear();
+    if (!manager) return;
+    switch (m_mode) {
+    case MonitoringMode::Full: manager->releaseFullModeMonitoring(); break;
+    case MonitoringMode::AdbOnly: manager->releaseAdbOnlyMonitoring(); break;
+    case MonitoringMode::Connection: manager->releaseConnectionMonitoring(); break;
+    }
+}
+
+DeviceManager::MonitoringLease DeviceManager::acquireMonitoring(MonitoringMode mode)
+{
+    switch (mode) {
+    case MonitoringMode::Full: ensureMonitoring(); break;
+    case MonitoringMode::AdbOnly: ensureAdbOnlyMonitoring(); break;
+    case MonitoringMode::Connection: ensureConnectionMonitoring(); break;
+    }
+    return MonitoringLease(this, mode);
+}
+
 DeviceManager::DeviceManager(QObject *parent)
     : QObject(parent)
     , m_currentMode(None)
@@ -418,20 +456,30 @@ void DeviceManager::stopMonitoring()
     cancelInfoQuery();
     m_pendingAdbEntries.clear();
     m_probeWatchdog->stop();
-    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
-    for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
-    for (QProcess *process : processes) {
-        if (process == m_fastbootCheckProcess)
-            finishFastbootTrace(process, QString::fromLocal8Bit(
-                process->readAllStandardError() + process->readAllStandardOutput()),
-                QStringLiteral("monitor-stopped"));
-        if (process->state() != QProcess::NotRunning) process->kill();
-    }
+    stopProbeProcesses(QStringLiteral("monitor-stopped"));
     m_isChecking = false;
     m_fastbootMissStreak = 0;
     m_adbMissStreak = 0;
     setDetectionWarning(QString());
     m_probeStuckAttempts = 0;
+}
+
+bool DeviceManager::stopProbeProcesses(const QString &reason, bool markTransportFault)
+{
+    bool released = true;
+    for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess})
+        disconnect(process, nullptr, this, nullptr);
+    for (QProcess *process : {m_adbCheckProcess, m_fastbootCheckProcess}) {
+        const bool running = process->state() != QProcess::NotRunning;
+        if (process == m_fastbootCheckProcess && process->property("orangeFastbootTraceOpen").toBool()) {
+            finishFastbootTrace(process, QString::fromLocal8Bit(
+                process->readAllStandardError() + process->readAllStandardOutput()), reason);
+            if (running && markTransportFault)
+                markFastbootInfoFault(m_deviceSerial, QStringLiteral("enumeration-timeout"));
+        }
+        if (running) { process->kill(); released = false; }
+    }
+    return released;
 }
 
 void DeviceManager::pauseMonitoring()
@@ -530,35 +578,36 @@ void DeviceManager::setManualPause(bool paused)
     if (!paused) resumeMonitoring();
 }
 
-void DeviceManager::whenChannelsReady(QObject *context, std::function<void(bool)> completed)
+bool DeviceManager::channelsReleased() const
 {
-    const auto released = [this] {
-        return !m_drainPending && !ProcessManager::hasPendingDeviceReleases()
-            && m_adbCheckProcess->state() == QProcess::NotRunning
-            && m_fastbootCheckProcess->state() == QProcess::NotRunning
-            && m_infoProcess->state() == QProcess::NotRunning;
-    };
-    if (released()) {
+    return !m_drainPending && !ProcessManager::hasPendingDeviceReleases()
+        && m_adbCheckProcess->state() == QProcess::NotRunning
+        && m_fastbootCheckProcess->state() == QProcess::NotRunning
+        && m_infoProcess->state() == QProcess::NotRunning;
+}
+
+void DeviceManager::waitForChannels(QObject *context, int timeoutMs, std::function<void(bool)> completed)
+{
+    if (channelsReleased()) {
         completed(!m_pauseInterruptedFastboot);
         return;
     }
-    AsyncProcess::waitUntil(context, released,
-        environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + 1500,
+    AsyncProcess::waitUntil(context, [this] { return channelsReleased(); }, timeoutMs,
         [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); });
+}
+
+void DeviceManager::whenChannelsReady(QObject *context, std::function<void(bool)> completed)
+{
+    waitForChannels(context, environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + 1500,
+                    std::move(completed));
 }
 
 void DeviceManager::quiesceDeviceChannels(QObject *context, std::function<void(bool)> completed,
                                          int timeoutMs)
 {
     pauseMonitoring();
-    AsyncProcess::waitUntil(context, [this] {
-        return !m_drainPending
-            && !ProcessManager::hasPendingDeviceReleases()
-            && m_adbCheckProcess->state() == QProcess::NotRunning
-            && m_fastbootCheckProcess->state() == QProcess::NotRunning
-            && m_infoProcess->state() == QProcess::NotRunning;
-    }, environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + timeoutMs,
-        [this, completed](bool ready) { completed(ready && !m_pauseInterruptedFastboot); });
+    waitForChannels(context, environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500) + timeoutMs,
+                    std::move(completed));
 }
 
 bool DeviceManager::beginConsoleSession(QObject *owner)
@@ -683,26 +732,8 @@ void DeviceManager::onProbeWatchdog()
     m_adbMissStreak = 0;
     m_probeStuck->stop();
     ++m_probeGeneration;
-    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
-    bool killed = false;
-    for (QProcess *process : processes) {
-        disconnect(process, nullptr, this, nullptr);
-        if (process->state() != QProcess::NotRunning) killed = true;
-    }
     // 等待时间有上限；仍未退出的进程交给 onProbeStuck 继续回收。
-    bool released = true;
-    for (QProcess *process : processes) {
-        if (process->state() == QProcess::NotRunning) continue;
-        if (process == m_fastbootCheckProcess)
-        {
-            finishFastbootTrace(process, QString::fromLocal8Bit(
-                process->readAllStandardError() + process->readAllStandardOutput()),
-                QStringLiteral("application-timeout"));
-            markFastbootInfoFault(m_deviceSerial, QStringLiteral("enumeration-timeout"));
-        }
-        process->kill();
-        released = false;
-    }
+    const bool released = stopProbeProcesses(QStringLiteral("application-timeout"), true);
     m_pendingAdbEntries.clear();
     m_isChecking = false;
     m_fastbootMissStreak = 0;
@@ -711,7 +742,7 @@ void DeviceManager::onProbeWatchdog()
         m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
                                                kProbeStuckRetryMs));
     }
-    if (killed) {
+    if (!released) {
         qWarning() << "DeviceManager 设备检测进程超时，已强制结束并恢复监控";
     }
 }
@@ -720,18 +751,7 @@ void DeviceManager::onProbeStuck()
 {
     if (m_isPaused) return;
     ++m_probeGeneration;
-    QProcess *processes[] = {m_adbCheckProcess, m_fastbootCheckProcess};
-    for (QProcess *process : processes) disconnect(process, nullptr, this, nullptr);
-    bool released = true;
-    for (QProcess *process : processes) {
-        if (process->state() == QProcess::NotRunning) continue;
-        if (process == m_fastbootCheckProcess)
-            finishFastbootTrace(process, QString::fromLocal8Bit(
-                process->readAllStandardError() + process->readAllStandardOutput()),
-                QStringLiteral("probe-forced-recovery"));
-        process->kill();
-        released = false;
-    }
+    const bool released = stopProbeProcesses(QStringLiteral("probe-forced-recovery"));
     m_pendingAdbEntries.clear();
     m_isChecking = false;
     m_fastbootMissStreak = 0;

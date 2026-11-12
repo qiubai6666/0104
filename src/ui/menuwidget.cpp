@@ -483,7 +483,7 @@ MenuWidget::MenuWidget(QWidget *parent)
     qApp->installEventFilter(this);
     updatePosition();
     // 主菜单持续检测 ADB/Fastboot 连接，详细 Fastboot 查询由功能窗口按需申请。
-    DeviceManager::instance()->ensureConnectionMonitoring();
+    m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
 
     // 启动预热：后台预下载配置文件，首次打开配置窗口无需等待网络。
     QTimer::singleShot(500, this, [] { ConfigWindow::preloadConfigFile(); });
@@ -503,7 +503,7 @@ MenuWidget::~MenuWidget()
     qApp->removeEventFilter(this);
     screenCastSpinnerTimer->stop();
     delete screenCastController;
-    DeviceManager::instance()->releaseConnectionMonitoring();
+    m_monitoring.reset();
     const QList<QWidget *> windows = {ball, repairWindow, payloadWindow, deviceCheckWindow,
                                       configWindow, screenCastNavBar};
     for (QWidget *window : windows) {

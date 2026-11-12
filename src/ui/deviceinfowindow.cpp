@@ -195,7 +195,7 @@ DeviceInfoWindow::DeviceInfoWindow(QWidget *parent)
     });
 
     // 确保设备监控已启动（仅 ADB 检测）
-    DeviceManager::instance()->ensureAdbOnlyMonitoring();
+    m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
     
     // 使用单次定时器延迟初始化，等待第一次设备检测完成
     QTimer::singleShot(200, this, [this]() {
@@ -228,7 +228,7 @@ DeviceInfoWindow::~DeviceInfoWindow()
     }
     
     // 释放 ADB-only 监控引用
-    DeviceManager::instance()->releaseAdbOnlyMonitoring();
+    m_monitoring.reset();
 }
 
 void DeviceInfoWindow::setupUI()

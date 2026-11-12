@@ -69,7 +69,7 @@ RepairWindow::RepairWindow(QWidget *parent, OpenListService *openListService)
     setupUI();
     commandWatchdog.setSingleShot(true);
     connect(&commandWatchdog, &QTimer::timeout, this, &RepairWindow::onCommandTimeout);
-    DeviceManager::instance()->ensureAdbOnlyMonitoring();
+    m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
 }
 
 RepairWindow::~RepairWindow()
@@ -77,7 +77,7 @@ RepairWindow::~RepairWindow()
     commandWatchdog.stop();
     if (repairProcess) disconnect(repairProcess, nullptr, this, nullptr);
     DeviceOperationLease::release(this);
-    DeviceManager::instance()->releaseAdbOnlyMonitoring();
+    m_monitoring.reset();
     if (repairProcess) {
         repairProcess->kill();
         repairProcess->deleteLater();

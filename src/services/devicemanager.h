@@ -14,12 +14,30 @@
 #include <tuple>
 
 // 共享设备监控：轮询 ADB/Fastboot，缓存信息，并以信号通知窗口。
-// 窗口必须成对申请/释放监控；刷写分区时暂停监控以避免命令冲突。
+// 窗口持有监控租约；刷写分区时暂停监控以避免命令冲突。
 class DeviceManager : public QObject
 {
     Q_OBJECT
 
 public:
+    enum class MonitoringMode { Full, AdbOnly, Connection };
+    class MonitoringLease {
+    public:
+        MonitoringLease() = default;
+        ~MonitoringLease() { reset(); }
+        MonitoringLease(MonitoringLease &&other) noexcept;
+        MonitoringLease &operator=(MonitoringLease &&other) noexcept;
+        MonitoringLease(const MonitoringLease &) = delete;
+        MonitoringLease &operator=(const MonitoringLease &) = delete;
+        void reset();
+        explicit operator bool() const { return !m_manager.isNull(); }
+    private:
+        friend class DeviceManager;
+        MonitoringLease(DeviceManager *manager, MonitoringMode mode) : m_manager(manager), m_mode(mode) {}
+        QPointer<DeviceManager> m_manager;
+        MonitoringMode m_mode = MonitoringMode::Connection;
+    };
+    MonitoringLease acquireMonitoring(MonitoringMode mode);
     // 获取单例实例
     static DeviceManager* instance();
 
@@ -168,6 +186,9 @@ private:
     friend class DeviceInformationTests;
     friend class ScreenCastTests;
     bool hasMonitoringRequests() const;
+    bool channelsReleased() const;
+    void waitForChannels(QObject *context, int timeoutMs, std::function<void(bool)> completed);
+    bool stopProbeProcesses(const QString &reason, bool markTransportFault = false);
     void syncMonitoring(bool startIfNeeded = false);
     // 统一的探测启动入口：断开旧连接、重连信号、启动看门狗并执行 `xx devices`。
     void startProbe(QProcess *process, const QString &tool,

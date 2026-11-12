@@ -166,19 +166,15 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
 
 VisualFlashWindow::~VisualFlashWindow()
 {
-    if (m_monitoringReferenceHeld) {
-        m_monitoringReferenceHeld = false;
-        DeviceManager::instance()->releaseFullModeMonitoring();
-    }
+    m_monitoring.reset();
 }
 
 void VisualFlashWindow::updateMonitoringReference()
 {
     const bool needed = isVisible() || isBusy();
-    if (needed == m_monitoringReferenceHeld) return;
-    m_monitoringReferenceHeld = needed;
-    if (needed) DeviceManager::instance()->ensureMonitoring();
-    else DeviceManager::instance()->releaseFullModeMonitoring();
+    if (needed == bool(m_monitoring)) return;
+    if (needed) m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+    else m_monitoring.reset();
 }
 
 bool VisualFlashWindow::isBusy() const

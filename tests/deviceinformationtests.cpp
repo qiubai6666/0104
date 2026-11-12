@@ -114,6 +114,50 @@ class DeviceInformationTests : public QObject {
         manager->resumeMonitoring();
     }
 private slots:
+    void monitoringLeasesReleaseExactlyOnce() {
+        auto *manager = DeviceManager::instance();
+        auto full = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+        auto adb = manager->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
+        auto connection = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        QCOMPARE(manager->m_adbOnlyRefCount, 1);
+        QCOMPARE(manager->m_connectionRefCount, 1);
+        auto moved = std::move(full);
+        QVERIFY(!full);
+        QVERIFY(moved);
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        adb = std::move(moved);
+        QCOMPARE(manager->m_adbOnlyRefCount, 0);
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        connection.reset();
+        connection.reset();
+        QCOMPARE(manager->m_connectionRefCount, 0);
+        adb.reset();
+        QCOMPARE(manager->m_fullModeRefCount, 0);
+        QVERIFY(!manager->monitoringEnabled());
+    }
+    void detectionWindowLeaseTracksVisibilityAndHiddenOperation() {
+        auto *window = new DeviceCheckWindow;
+        QCOMPARE(manager->m_fullModeRefCount, 0);
+        window->show();
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        window->hide();
+        QCOMPARE(manager->m_fullModeRefCount, 0);
+        window->show();
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        manager->setDetectedDevice(DeviceManager::ADB, "first");
+        QVERIFY(window->beginOperation());
+        window->hide();
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        QVERIFY(window->monitoringLease);
+        window->finishOperation();
+        QVERIFY(!DeviceOperationLease::owner());
+        QCOMPARE(manager->m_fullModeRefCount, 0);
+        window->show();
+        QCOMPARE(manager->m_fullModeRefCount, 1);
+        delete window;
+        QCOMPARE(manager->m_fullModeRefCount, 0);
+    }
     void init() {
         fixture.reset(new QTemporaryDir(QDir::tempPath() + "/device-info-XXXXXX"));
         QVERIFY(fixture->isValid());

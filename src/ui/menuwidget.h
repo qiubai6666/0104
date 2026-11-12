@@ -1,6 +1,8 @@
 #ifndef MENUWIDGET_H
 #define MENUWIDGET_H
 
+#include "devicemanager.h"
+
 #include <QWidget>
 #include <QVector>
 #include <QHash>
@@ -98,6 +100,7 @@ private:
     void openWirelessCast();
 
     ScaledWindowContent *contentView = nullptr;
+    DeviceManager::MonitoringLease m_monitoring;
     QVBoxLayout *mainLayout;
     QStackedWidget *pages = nullptr;
     QWidget *homePage = nullptr;
