@@ -13,7 +13,8 @@
 #include <QUuid>
 #include <QSignalSpy>
 #include <QFile>
-#include <QTableWidget>
+#include <QTableView>
+#include "openlist-files-model.h"
 #include <QPushButton>
 #include <QLabel>
 #include <QGroupBox>
@@ -24,6 +25,7 @@
 #include <QStyle>
 #include <QStyleOptionViewItem>
 #include <QItemSelectionModel>
+#include <QAbstractItemModelTester>
 #include <QProcess>
 #include <QProgressBar>
 #include <QThread>
@@ -138,7 +140,105 @@ class OpenListTests final : public QObject {
     Q_OBJECT
 private slots:
     void cleanup(){ QVERIFY(!DeviceOperationLease::owner()); }
-    void largeListingYieldsAndCancelsObsoleteRows() {
+    void filesModelBatchesCheckStateNotifications() {
+        OpenListFilesModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        model.setRows({resourceEntry("first.apk"), resourceEntry("second.apk"), resourceEntry("third.apk")},
+                      {0, 1, 2}, {}, {}, true, 0);
+        QSignalSpy changes(&model, &QAbstractItemModel::dataChanged);
+        model.setCheckedRange(0, 2, true);
+        QCOMPARE(model.checkedRowCount(), 3);
+        QCOMPARE(changes.size(), 1);
+        QCOMPARE(changes[0][0].value<QModelIndex>(), model.index(0, 0));
+        QCOMPARE(changes[0][1].value<QModelIndex>(), model.index(2, 0));
+        QCOMPARE(changes[0][2].value<QList<int>>(), QList<int>{Qt::CheckStateRole});
+        model.setCheckedRange(0, 2, true);
+        QCOMPARE(changes.size(), 1);
+        model.setCheckedRange(1, 10, false);
+        QCOMPARE(model.checkedRowCount(), 1);
+        QVERIFY(model.isChecked(0));
+        QVERIFY(!model.isChecked(1));
+        QVERIFY(!model.isChecked(2));
+        QCOMPARE(changes.size(), 2);
+        QCOMPARE(changes[1][0].value<QModelIndex>(), model.index(1, 0));
+        QCOMPARE(changes[1][1].value<QModelIndex>(), model.index(2, 0));
+        model.setCheckedRange(-10, -1, false);
+        model.setCheckedRange(10, 20, true);
+        model.setCheckedRange(2, 1, true);
+        QCOMPARE(changes.size(), 2);
+        model.setChecked(0, false);
+        QCOMPARE(model.checkedRowCount(), 0);
+        QCOMPARE(changes.size(), 3);
+    }
+    void filesModelKeepsReadOnlySnapshotsShared() {
+        OpenListFilesModel model;
+        const auto file = resourceEntry("folder/file.apk");
+        QList<OpenList::Entry> entries{resourceEntry("folder", true), file};
+        QList<int> visible{0, 1};
+        QHash<QString, QList<int>> children{{QStringLiteral("folder"), {1}}};
+        model.setRows(entries, visible, children, {file.remotePath}, true, 0);
+        QVERIFY2(!entries.isDetached(), "Reading selection state must not copy the source listing");
+        QVERIFY2(!visible.isDetached(), "Reading selection state must not copy the visible row index");
+        QVERIFY(!children.isDetached());
+        QCOMPARE(model.index(1, 0).data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+        QCOMPARE(model.index(0, 2).data().toString(), QStringLiteral("1 项"));
+        visible = {1};
+        model.setRows(entries, visible, children, {}, true, 0);
+        QVERIFY(!entries.isDetached());
+        QVERIFY(!visible.isDetached());
+        QCOMPARE(model.index(0, 0).data().toString(), file.name);
+        QVERIFY(!model.isChecked(0));
+        QVERIFY(!entries.isDetached());
+        QVERIFY(!visible.isDetached());
+    }
+    void filesModelSnapshotAndMetadataInvalidation() {
+        OpenListFilesModel model;
+        QAbstractItemModelTester tester(&model, QAbstractItemModelTester::FailureReportingMode::QtTest);
+        auto folder = resourceEntry("folder", true);
+        auto file = resourceEntry("folder/file.apk");
+        file.modified = QStringLiteral("2026-10-07T08:00:00Z");
+        QList<OpenList::Entry> entries{folder, file};
+        QHash<QString, QList<int>> children;
+        model.setRows(entries, {0, 1}, children, {file.remotePath}, false, 0);
+        QCOMPARE(model.rowCount(), 2);
+        QCOMPARE(model.columnCount(), 4);
+        QCOMPARE(model.index(0, 0).data().toString(), folder.name);
+        QCOMPARE(model.index(0, 2).data().toString(), QStringLiteral("—"));
+        QCOMPARE(model.index(1, 1).data().toString(), QStringLiteral("folder"));
+        QCOMPARE(model.index(1, 0).data(OpenListFilesModel::EntryIndexRole).toInt(), 1);
+        QCOMPARE(model.index(1, 0).data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
+        const QString originalSize = model.index(1, 2).data().toString();
+        const QString originalDate = model.index(1, 3).data(Qt::ToolTipRole).toString();
+        QVERIFY(!originalDate.isEmpty());
+        // Search/navigation changes row order without changing the source snapshot.
+        model.setRows(entries, {1}, children, {}, false, 0);
+        QCOMPARE(model.index(0, 0).data().toString(), file.name);
+        QCOMPARE(model.index(0, 2).data().toString(), originalSize);
+        QVERIFY(!model.isChecked(0));
+        int callbacks = 0;
+        model.checkStateChanged = [&](int row, bool checked) { QCOMPARE(row, 0); QVERIFY(checked); ++callbacks; };
+        QVERIFY(model.setData(model.index(0, 0), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(callbacks, 1);
+        QCOMPARE(model.checkedRowCount(), 1);
+        QVERIFY(!model.setData(model.index(0, 0), Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(!model.setData(model.index(0, 1), Qt::Checked, Qt::CheckStateRole));
+        QCOMPARE(callbacks, 1);
+        // New listing data must invalidate both folder counts and formatted metadata.
+        entries[1].size = 1024 * 1024;
+        entries[1].modified = QStringLiteral("2026-10-08T08:00:00Z");
+        children[folder.relativePath] = {1};
+        model.setRows(entries, {0, 1}, children, {}, false, 1);
+        QCOMPARE(model.index(0, 2).data().toString(), QStringLiteral("1 项"));
+        QVERIFY(model.index(1, 2).data().toString() != originalSize);
+        QVERIFY(model.index(1, 3).data(Qt::ToolTipRole).toString() != originalDate);
+        children.clear();
+        model.setRows(entries, {0}, children, {}, true, 1);
+        QCOMPARE(model.index(0, 2).data().toString(), QStringLiteral("0 项"));
+        model.setRows({}, {}, {}, {}, true, 2);
+        QCOMPARE(model.rowCount(), 0);
+        QVERIFY(!model.index(0, 0).isValid());
+    }
+    void largeListingUsesModelAndReplacesRowsImmediately() {
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
         network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
             return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
@@ -147,16 +247,17 @@ private slots:
         OpenListWindow window(nullptr, &service);
         QSignalSpy listed(&service, &OpenListService::listingReady);
         QTRY_COMPARE(listed.size(), 1);
-        auto *table = window.findChild<QTableWidget *>("openListFiles"); QVERIFY(table);
+        auto *table = window.findChild<QTableView *>("openListFiles"); QVERIFY(table);
         QList<OpenList::Entry> entries;
-        for (int i = 0; i < 1000; ++i) entries.append(resourceEntry(QString("file-%1.apk").arg(i)));
+        for (int i = 0; i < 10000; ++i) entries.append(resourceEntry(QString("file-%1.apk").arg(i)));
         emit service.listingReady(entries, {});
-        QCOMPARE(table->rowCount(), 1000);
-        QVERIFY(!table->isEnabled());
-        QVERIFY(!table->updatesEnabled());
-        QVERIFY(!table->item(999, 0));
-        emit table->cellDoubleClicked(999, 0);
-        QVERIFY(!window.isBusy());
+        QVERIFY(dynamic_cast<OpenListFilesModel *>(table->model()));
+        QCOMPARE(table->model()->rowCount(), 10000);
+        QVERIFY(table->isEnabled());
+        QVERIFY(table->updatesEnabled());
+        QCOMPARE(table->model()->index(9999, 0).data().toString(), QStringLiteral("file-9999.apk"));
+        QVERIFY2(table->viewport()->findChildren<QWidget *>().size() < 10,
+                 "The files view must not create a widget per entry");
         bool inputDelivered = false;
         QTimer::singleShot(0, &window, [&] { inputDelivered = true; });
         QTRY_VERIFY(inputDelivered);
@@ -165,13 +266,13 @@ private slots:
         QVERIFY(table->isEnabled());
         QVERIFY(table->updatesEnabled());
         QTest::qWait(50);
-        QCOMPARE(table->rowCount(), 1);
-        QCOMPARE(table->item(0, 0)->text(), replacement.name);
-        QVERIFY(table->item(0, 0)->data(Qt::UserRole).toInt() == 0);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), replacement.name);
+        QVERIFY(table->model()->index(0, 0).data(Qt::UserRole).toInt() == 0);
         emit service.listingReady({}, {});
         QVERIFY(table->updatesEnabled());
         QVERIFY(table->isEnabled());
-        QCOMPARE(table->rowCount(), 0);
+        QCOMPARE(table->model()->rowCount(), 0);
     }
 
     void searchDebouncesAndPreservesSelection() {
@@ -183,28 +284,28 @@ private slots:
         OpenListWindow window(nullptr, &service);
         QSignalSpy listed(&service, &OpenListService::listingReady);
         QTRY_COMPARE(listed.size(), 1);
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *search = window.findChild<QLineEdit *>("openListSearch"); QVERIFY(table && search);
         QList<OpenList::Entry> entries;
         for (int i = 0; i < 200; ++i) entries.append(resourceEntry(QString("file-%1.apk").arg(i)));
         emit service.listingReady(entries, {});
         QTRY_VERIFY(table->isEnabled());
         table->selectRow(0);
-        auto *firstCell = table->item(0, 0);
+        auto *model = table->model();
         search->setText("file-1"); search->setText("file-19"); search->setText("file-199");
         QVERIFY(!table->isEnabled());
         QTest::qWait(80);
-        QCOMPARE(table->rowCount(), 200);
-        QTRY_COMPARE(table->rowCount(), 1);
+        QCOMPARE(table->model()->rowCount(), 200);
+        QTRY_COMPARE(table->model()->rowCount(), 1);
         QTRY_VERIFY(table->isEnabled());
-        QCOMPARE(table->item(0, 0), firstCell);
-        QCOMPARE(table->item(0, 0)->text(), QString("file-199.apk"));
-        QVERIFY(!table->item(0, 0)->isSelected());
+        QCOMPARE(table->model(), model);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QString("file-199.apk"));
+        QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0)));
         search->clear();
-        QTRY_COMPARE(table->rowCount(), 200);
+        QTRY_COMPARE(table->model()->rowCount(), 200);
         QTRY_VERIFY(table->isEnabled());
-        QVERIFY(table->item(0, 0)->isSelected());
-        QCOMPARE(table->selectedItems().size(), 4);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(), 4);
     }
 
     void largeSelectionUsesBoundedRowsAndReusesThem() {
@@ -220,7 +321,7 @@ private slots:
         for (int i = 0; i < 1000; ++i)
             entries.append(resourceEntry(QStringLiteral("selected-%1.apk").arg(i)));
         emit service.listingReady(entries, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
         auto *clear = window.findChild<QPushButton *>("openListClearSelection");
         QVERIFY(table && scroll && clear);
@@ -245,7 +346,7 @@ private slots:
         QTRY_VERIFY(visibleName(entries.last().name));
         QVERIFY(rows().size() <= 8);
         clear->click();
-        QVERIFY(table->selectedItems().isEmpty());
+        QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
         QTRY_VERIFY(!scroll->isVisible());
         table->selectRow(999);
         QTRY_VERIFY(scroll->isVisible());
@@ -267,7 +368,7 @@ private slots:
         QTRY_COMPARE(listed.size(), 1);
         auto entry = resourceEntry("original.apk");
         emit service.listingReady({entry}, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
         QVERIFY(table && scroll);
         window.show();
@@ -281,7 +382,7 @@ private slots:
         entry.name = QStringLiteral("updated.zip");
         entry.size = 5 * 1024 * 1024;
         emit service.listingReady({entry}, {});
-        QVERIFY(table->item(0, 0)->isSelected());
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
         QTRY_VERIFY(name && name->text() == entry.name);
         QVERIFY(size);
         QCOMPARE(size->text(), QLocale().formattedDataSize(entry.size));
@@ -308,12 +409,12 @@ private slots:
         QTRY_COMPARE(listed.size(), 1);
         const auto first = resourceEntry("first.txt"), second = resourceEntry("second.txt");
         emit service.listingReady({first, second}, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
         QVERIFY(table && transfer);
-        table->item(0, 0)->setCheckState(Qt::Checked);
-        table->item(1, 0)->setCheckState(Qt::Checked);
-        table->item(0, 0)->setCheckState(Qt::Unchecked);
+        table->model()->setData(table->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole);
+        table->model()->setData(table->model()->index(1, 0), Qt::Checked, Qt::CheckStateRole);
+        table->model()->setData(table->model()->index(0, 0), Qt::Unchecked, Qt::CheckStateRole);
         transfer->click();
         QVERIFY(window.isBusy());
         QTRY_VERIFY(!window.isBusy());
@@ -340,13 +441,13 @@ private slots:
         QTRY_COMPARE(listed.size(), 1);
         const auto entry = resourceEntry("duplicate.txt");
         emit service.listingReady({entry, entry}, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
         QVERIFY(table && transfer);
-        QCOMPARE(table->rowCount(), 2);
-        table->item(0, 0)->setCheckState(Qt::Checked);
-        QVERIFY(table->item(0, 0)->isSelected());
-        QVERIFY(!table->item(1, 0)->isSelected());
+        QCOMPARE(table->model()->rowCount(), 2);
+        table->model()->setData(table->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
+        QVERIFY(!table->selectionModel()->isSelected(table->model()->index(1, 0)));
         transfer->click();
         QVERIFY(window.isBusy());
         QTRY_VERIFY(!window.isBusy());
@@ -364,15 +465,15 @@ private slots:
         QSignalSpy listed(&service, &OpenListService::listingReady);
         QTRY_COMPARE(listed.size(), 1);
         emit service.listingReady({resourceEntry("first.txt"), resourceEntry("second.txt")}, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *selectAll = window.findChild<QPushButton *>("openListSelectAll");
         QVERIFY(table && selectAll);
         table->selectAll();
-        QCOMPARE(table->selectedItems().size(), 8);
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(), 8);
         selectAll->click();
-        QVERIFY(table->selectedItems().isEmpty());
+        QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
         selectAll->click();
-        QCOMPARE(table->selectedItems().size(), 8);
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(), 8);
         QTRY_VERIFY(selectAll->isChecked());
     }
 
@@ -393,7 +494,7 @@ private slots:
         QSignalSpy listed(&service, &OpenListService::listingReady);
         QTRY_COMPARE(listed.size(), 1);
         emit service.listingReady({resourceEntry("first.txt"), resourceEntry("second.txt")}, {});
-        auto *table = window.findChild<QTableWidget *>("openListFiles");
+        auto *table = window.findChild<QTableView *>("openListFiles");
         auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
         auto *progress = window.findChild<QProgressBar *>("openListProgress");
         auto *queue = window.findChild<QScrollArea *>("openListQueueScroll");
@@ -928,10 +1029,10 @@ private slots:
         QVERIFY(service.snapshotFresh());
         const int requests = network.requests.size();
         OpenListWindow window(nullptr, &service, nullptr);
-        auto *table = window.findChild<QTableWidget *>("openListFiles"); QVERIFY(table);
+        auto *table = window.findChild<QTableView *>("openListFiles"); QVERIFY(table);
         auto *refresh = window.findChild<QPushButton *>("openListRefresh"); QVERIFY(refresh);
-        QTRY_COMPARE(table->rowCount(), 1);
-        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("ready.apk"));
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("ready.apk"));
         QCOMPARE(network.requests.size(), requests);
         QVERIFY(refresh->isEnabled());
         window.close();
@@ -990,13 +1091,13 @@ private slots:
         QCOMPARE(network.requests.size(), 1);
         QVERIFY(service.listingInProgress());
         OpenListWindow window(nullptr, &service, nullptr);
-        auto *table = window.findChild<QTableWidget *>("openListFiles"); QVERIFY(table);
+        auto *table = window.findChild<QTableView *>("openListFiles"); QVERIFY(table);
         auto *refresh = window.findChild<QPushButton *>("openListRefresh"); QVERIFY(refresh);
         QTRY_VERIFY(!refresh->isEnabled());
-        QCOMPARE(table->rowCount(), 0);
+        QCOMPARE(table->model()->rowCount(), 0);
         QCOMPARE(network.requests.size(), 1);
         finishReply(pending.takeFirst());
-        QTRY_COMPARE(table->rowCount(), 1);
+        QTRY_COMPARE(table->model()->rowCount(), 1);
         QVERIFY(refresh->isEnabled());
         QVERIFY(service.listingComplete());
         QCOMPARE(network.requests.size(), 1);
@@ -1262,11 +1363,11 @@ private slots:
         OpenList::Entry file; file.name=mode==0 ? "app.apk" : mode==1 ? "script.sh" : "readme.txt";
         file.relativePath=file.name; file.remotePath=QStringLiteral("/A秋白工作室/")+file.relativePath;
         emit service.listingReady(QList<OpenList::Entry>{file},{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table); table->selectRow(0);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table); table->selectRow(0);
         const bool transfer=mode==2;
         auto *button=window.findChild<QPushButton*>(transfer ? "openListTransferSelected" : "openListInstallSelected"); QVERIFY(button);
         button->click(); if(mode==3) { QVERIFY(!window.isBusy()); QVERIFY(runner.calls.isEmpty()); QCOMPARE(downloads,0); return; }
-        QVERIFY(window.isBusy()); button->click(); emit table->cellDoubleClicked(0,0); QCOMPARE(runner.calls.size(),1);
+        QVERIFY(window.isBusy()); button->click(); emit table->doubleClicked(table->model()->index(0, 0)); QCOMPARE(runner.calls.size(),1);
         runner.respond("phone\tdevice");
         QTRY_COMPARE(downloads,1); QTRY_COMPARE(runner.calls.size(),2);
         runner.respond("phone\tdevice");
@@ -1277,7 +1378,7 @@ private slots:
             const auto marker=QRegularExpression("OL_SCRIPT_SUCCESS_[a-f0-9]{32}").match(runner.calls.last().args.last()).captured();
             QVERIFY(!marker.isEmpty()); runner.respond(marker+'\n'); runner.respond("");
         }
-        QTRY_VERIFY(!window.isBusy()); QVERIFY(table->selectedItems().isEmpty());
+        QTRY_VERIFY(!window.isBusy()); QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
         QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("软件/")+file.relativePath)));
     }
     void listingFailureReported(){
@@ -1295,9 +1396,9 @@ private slots:
         OpenListWindow window(nullptr, &service, nullptr);
         QTRY_COMPARE(ready.size(), 1);
         QVERIFY(!ready[0][1].toString().isEmpty());
-        auto *table = window.findChild<QTableWidget *>("openListFiles"); QVERIFY(table);
-        QCOMPARE(table->rowCount(), 1);
-        QCOMPARE(table->item(0, 0)->text(), QStringLiteral("cached.apk"));
+        auto *table = window.findChild<QTableView *>("openListFiles"); QVERIFY(table);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("cached.apk"));
         auto *refresh = window.findChild<QPushButton *>("openListRefresh"); QVERIFY(refresh);
         QVERIFY(refresh->isEnabled()); QVERIFY(!window.isBusy());
         window.close();
@@ -1893,14 +1994,14 @@ private slots:
         OpenList::Entry folder; folder.name="folder"; folder.relativePath=folder.name; folder.remotePath=QStringLiteral("/A秋白工作室/folder"); folder.directory=true;
         if (mode==6) { second.name="module.zip"; second.relativePath=second.name; second.remotePath=QStringLiteral("/A秋白工作室/")+second.name; }
         emit service.listingReady(mode==6 ? QList<OpenList::Entry>{first,folder,second} : QList<OpenList::Entry>{first,second,folder},{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
         QCOMPARE(table->selectionMode(),QAbstractItemView::ExtendedSelection);
         table->selectAll();
         // 本用例只验证两个文件；目录递归由 folderTransfers 单独覆盖。
         table->selectionModel()->select(table->model()->index(mode==6 ? 1 : 2,0),QItemSelectionModel::Deselect|QItemSelectionModel::Rows);
         auto *button=window.findChild<QPushButton*>(mode==7 ? "openListTransferSelected" : "openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy()); QCOMPARE(runner.calls.size(),1);
-        button->click(); emit table->cellDoubleClicked(0,0); QCOMPARE(runner.calls.size(),1);
+        button->click(); emit table->doubleClicked(table->model()->index(0, 0)); QCOMPARE(runner.calls.size(),1);
         if (mode==5) {
             runner.respond("phone\tunauthorized"); QTRY_VERIFY(!window.isBusy()); QCOMPARE(downloads,0); return;
         }
@@ -1965,54 +2066,54 @@ private slots:
             entry.remotePath=QStringLiteral("/A秋白工作室/")+name; entry.size=3; entries.append(entry);
         }
         emit service.listingReady(entries,{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
         window.show(); QTest::qWait(40);
         auto selectedRows=[&] {
             int count=0;
-            for (int row=0;row<table->rowCount();++row) if (table->item(row,0)->isSelected()) ++count;
+            for (int row=0;row<table->model()->rowCount();++row) if (table->selectionModel()->isSelected(table->model()->index(row, 0))) ++count;
             return count;
         };
         auto clickRow=[&](int row,Qt::KeyboardModifiers modifiers) {
-            const QRect rect=table->visualItemRect(table->item(row,0));
+            const QRect rect=table->visualRect(table->model()->index(row, 0));
             QTest::mouseClick(table->viewport(),Qt::LeftButton,modifiers,rect.center());
             QTest::qWait(10);
         };
         auto checkRect=[&](int row) {
             QStyleOptionViewItem option;
             option.initFrom(table);
-            option.rect=table->visualItemRect(table->item(row,0));
+            option.rect=table->visualRect(table->model()->index(row, 0));
             option.features |= QStyleOptionViewItem::HasCheckIndicator;
-            option.checkState=table->item(row,0)->checkState();
+            option.checkState=static_cast<Qt::CheckState>(table->model()->index(row, 0).data(Qt::CheckStateRole).toInt());
             return table->style()->subElementRect(QStyle::SE_ItemViewItemCheckIndicator,&option,table);
         };
         auto clickCheck=[&](int row,Qt::KeyboardModifiers modifiers) {
             const QRect rect=checkRect(row);
-            QVERIFY(table->visualItemRect(table->item(row,0)).contains(rect));
+            QVERIFY(table->visualRect(table->model()->index(row, 0)).contains(rect));
             QTest::mouseClick(table->viewport(),Qt::LeftButton,modifiers,rect.center());
             QTest::qWait(10);
         };
         clickRow(0,Qt::NoModifier);
-        QCOMPARE(selectedRows(),1); QVERIFY(table->item(0,0)->isSelected());
+        QCOMPARE(selectedRows(),1); QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
         clickRow(1,Qt::NoModifier);
-        QCOMPARE(selectedRows(),1); QVERIFY(!table->item(0,0)->isSelected()); QVERIFY(table->item(1,0)->isSelected());
+        QCOMPARE(selectedRows(),1); QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0))); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
         clickRow(0,Qt::ControlModifier);
-        QCOMPARE(selectedRows(),2); QVERIFY(table->item(0,0)->isSelected()); QVERIFY(table->item(1,0)->isSelected());
+        QCOMPARE(selectedRows(),2); QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0))); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
         // Shift 不参与范围选择：未按 Ctrl 时仍然是单选。
         clickRow(2,Qt::ShiftModifier);
-        QCOMPARE(selectedRows(),1); QVERIFY(table->item(2,0)->isSelected());
+        QCOMPARE(selectedRows(),1); QVERIFY(table->selectionModel()->isSelected(table->model()->index(2, 0)));
         clickRow(1,Qt::ControlModifier|Qt::ShiftModifier);
-        QCOMPARE(selectedRows(),2); QVERIFY(table->item(1,0)->isSelected()); QVERIFY(table->item(2,0)->isSelected());
-        QVERIFY(!table->item(0,0)->isSelected());
+        QCOMPARE(selectedRows(),2); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0))); QVERIFY(table->selectionModel()->isSelected(table->model()->index(2, 0)));
+        QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0)));
         // 复选框与行点击语义一致：普通点击单选，Ctrl+点击才增减多选。
         clickCheck(0,Qt::NoModifier);
-        QCOMPARE(selectedRows(),1); QVERIFY(table->item(0,0)->isSelected());
-        QCOMPARE(table->item(0,0)->checkState(),Qt::Checked);
+        QCOMPARE(selectedRows(),1); QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
+        QCOMPARE(table->model()->index(0, 0).data(Qt::CheckStateRole).toInt(),Qt::Checked);
         clickCheck(1,Qt::ControlModifier);
-        QCOMPARE(selectedRows(),2); QVERIFY(table->item(1,0)->isSelected());
-        QCOMPARE(table->item(1,0)->checkState(),Qt::Checked);
+        QCOMPARE(selectedRows(),2); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
+        QCOMPARE(table->model()->index(1, 0).data(Qt::CheckStateRole).toInt(),Qt::Checked);
         clickCheck(1,Qt::ControlModifier);
-        QCOMPARE(selectedRows(),1); QVERIFY(!table->item(1,0)->isSelected());
-        QCOMPARE(table->item(1,0)->checkState(),Qt::Unchecked);
+        QCOMPARE(selectedRows(),1); QVERIFY(!table->selectionModel()->isSelected(table->model()->index(1, 0)));
+        QCOMPARE(table->model()->index(1, 0).data(Qt::CheckStateRole).toInt(),Qt::Unchecked);
         // 键盘 Shift+方向键同样不扩展范围。
         table->setFocus();
         QTest::keyClick(table,Qt::Key_Down,Qt::ShiftModifier);
@@ -2020,6 +2121,22 @@ private slots:
         QCOMPARE(selectedRows(),1);
         QTest::keyRelease(table,Qt::Key_Shift);
         QCOMPARE(QGuiApplication::keyboardModifiers(),Qt::KeyboardModifiers(Qt::NoModifier));
+        // Plain Space clears the other selected rows and toggles the current row.
+        clickRow(0,Qt::NoModifier);
+        clickRow(1,Qt::ControlModifier);
+        QCOMPARE(selectedRows(),2);
+        QTest::keyClick(table,Qt::Key_Space);
+        QCOMPARE(selectedRows(),0);
+        QTest::keyClick(table,Qt::Key_Space);
+        QCOMPARE(selectedRows(),1);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(1,0)));
+        // Ctrl+Space adds/removes the current row while preserving other rows.
+        table->selectionModel()->setCurrentIndex(table->model()->index(0,0),QItemSelectionModel::NoUpdate);
+        QTest::keyClick(table,Qt::Key_Space,Qt::ControlModifier);
+        QCOMPARE(selectedRows(),2);
+        QTest::keyClick(table,Qt::Key_Space,Qt::ControlModifier);
+        QCOMPARE(selectedRows(),1);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(1,0)));
         window.close();
     }
     void desktopTransfer() {
@@ -2044,7 +2161,7 @@ private slots:
         auto apk=text; apk.name="app.apk"; apk.relativePath=apk.name;
         apk.remotePath=QStringLiteral("/A秋白工作室/")+apk.name;
         emit service.listingReady({text,apk},{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
         table->selectAll();
         auto *button=window.findChild<QPushButton*>("openListTransferDesktop"); QVERIFY(button);
         button->click();
@@ -2059,7 +2176,7 @@ private slots:
         QVERIFY(!QFileInfo::exists(QDir(desktop).filePath("app.apk")));
         QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("软件/说明.txt"))));
         QVERIFY(!QFileInfo::exists(root.filePath(QStringLiteral("软件/app.apk"))));
-        QVERIFY(table->selectedItems().isEmpty());
+        QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
         // 再次传输同一批文件：桌面 Tools Folder 已有文件时直接复用，不再访问网络。
         table->selectAll();
         button->click();
@@ -2086,7 +2203,7 @@ private slots:
         OpenList::Entry entry; entry.name="app.apk"; entry.relativePath=entry.name;
         entry.remotePath=QStringLiteral("/A秋白工作室/")+entry.name; entry.size=3;
         emit service.listingReady({entry},{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
         auto *button=window.findChild<QPushButton*>("openListInstallSelected"); QVERIFY(button);
         table->selectRow(0);
         button->click(); QVERIFY(window.isBusy());
@@ -2132,7 +2249,7 @@ private slots:
         emit service.listingReady({entry},{});
         const QString local=dir.filePath(QStringLiteral("软件/说明.txt"));
         QVERIFY(QDir().mkpath(QFileInfo(local).absolutePath())); QVERIFY(writeFile(local,"abc"));
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table); table->selectRow(0);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table); table->selectRow(0);
         auto *button=window.findChild<QPushButton*>("openListTransferSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy());
         runner.respond("phone\tdevice");
@@ -2168,13 +2285,13 @@ private slots:
         auto third=first; third.name="third.apk"; third.relativePath=third.name;
         third.remotePath=QStringLiteral("/A秋白工作室/")+third.name;
         emit service.listingReady({first,second,third},{});
-        auto *table=window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
+        auto *table=window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
         auto selectRow=[&](int row) {
             table->selectionModel()->select(table->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
         };
         // 与列表顺序相反：先勾选 third，再勾选 first。
         selectRow(2); selectRow(0);
-        QCOMPARE(table->selectedItems().size(),8);
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(),8);
         auto *button=window.findChild<QPushButton*>("openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy());
         runner.respond("phone\tdevice");
@@ -2221,9 +2338,9 @@ private slots:
             resourceEntry(QStringLiteral("folder/nested/空目录"), true), resourceEntry("folder/same.txt"),
             resourceEntry("folder/nested/same.txt"), resourceEntry("folder-note.txt")};
         emit service.listingReady(entries, {});
-        auto *table = window.findChild<QTableWidget*>("openListFiles");
+        auto *table = window.findChild<QTableView*>("openListFiles");
         auto *search = window.findChild<QLineEdit*>(); QVERIFY(table); QVERIFY(search);
-        search->setText("folder"); QTRY_COMPARE(table->rowCount(), 6);
+        search->setText("folder"); QTRY_COMPARE(table->model()->rowCount(), 6);
         // 子文件和子目录先选，再选父目录；最终每个云端条目只传输一次。
         for (int row : {4, 1, 0, 2, 3, 5})
             table->selectionModel()->select(table->model()->index(row, 0), QItemSelectionModel::Select | QItemSelectionModel::Rows);
@@ -2263,7 +2380,7 @@ private slots:
             search->clear(); QTRY_VERIFY(table->isEnabled()); table->selectAll(); button->click();
             QTRY_VERIFY(!window.isBusy()); QCOMPARE(requested.size(), 3);
         }
-        QVERIFY(table->selectedItems().isEmpty());
+        QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
     }
     void folderTransferSameNameRoots() {
         QTemporaryDir dir; Network network; QStringList requested;
@@ -2284,8 +2401,8 @@ private slots:
         const QString existing = dir.filePath("desktop/Tools Folder/bundle/same.txt");
         QVERIFY(writeFile(existing, "old"));
         window.findChild<QLineEdit*>()->setText("bundle");
-        QTRY_VERIFY(window.findChild<QTableWidget*>("openListFiles")->isEnabled());
-        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        QTRY_VERIFY(window.findChild<QTableView*>("openListFiles")->isEnabled());
+        window.findChild<QTableView*>("openListFiles")->selectAll();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QTRY_VERIFY(!window.isBusy());
         QCOMPARE(requested, QStringList({testRemoteRoot() + "/B/bundle/same.txt"}));
@@ -2316,7 +2433,7 @@ private slots:
         QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
         emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/empty", true),
                                   resourceEntry("folder/good.txt"), resourceEntry("folder/bad.txt")}, {});
-        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        window.findChild<QTableView*>("openListFiles")->selectAll();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QTRY_COMPARE(downloads, 2);
         if (cancel) window.findChild<QPushButton*>("openListCancel")->click();
@@ -2363,8 +2480,8 @@ private slots:
         emit activeService.listingReady({resourceEntry("folder", true), resourceEntry("folder/pending.txt"),
                                          resourceEntry("folder/empty", true)}, {});
         emit lateService.listingReady({resourceEntry("late-folder", true)}, {});
-        activeWindow.findChild<QTableWidget *>("openListFiles")->selectAll();
-        lateWindow.findChild<QTableWidget *>("openListFiles")->selectAll();
+        activeWindow.findChild<QTableView *>("openListFiles")->selectAll();
+        lateWindow.findChild<QTableView *>("openListFiles")->selectAll();
         activeWindow.findChild<QPushButton *>("openListTransferDesktop")->click();
         QTRY_VERIFY(pendingDownload && activeService.downloading());
         QVERIFY(activeWindow.isBusy()); QVERIFY(!pendingDownload->done);
@@ -2406,19 +2523,19 @@ private slots:
         QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
         emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/child.txt"), resourceEntry("loose.txt")}, {});
         window.show(); QTest::qWait(20);
-        auto *table = window.findChild<QTableWidget*>("openListFiles");
+        auto *table = window.findChild<QTableView*>("openListFiles");
         table->selectRow(1);
-        const QPoint folderPoint = table->visualItemRect(table->item(0, 0)).center();
+        const QPoint folderPoint = table->visualRect(table->model()->index(0, 0)).center();
         QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
         QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
-        QCOMPARE(table->rowCount(), 1); QCOMPARE(table->item(0, 0)->text(), QStringLiteral("child.txt"));
+        QCOMPARE(table->model()->rowCount(), 1); QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("child.txt"));
         window.findChild<QPushButton*>("openListUp")->click();
-        QVERIFY(!table->item(0, 0)->isSelected()); QVERIFY(table->item(1, 0)->isSelected());
+        QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0))); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
         // Ctrl 点击目录的原生复选框可与已有文件混选。
-        const QRect folderRect = table->visualItemRect(table->item(0, 0));
+        const QRect folderRect = table->visualRect(table->model()->index(0, 0));
         QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::ControlModifier, QPoint(folderRect.left() + 10, folderRect.center().y()));
-        QCOMPARE(table->item(0, 0)->checkState(), Qt::Checked);
-        QVERIFY(table->item(1, 0)->isSelected());
+        QCOMPARE(table->model()->index(0, 0).data(Qt::CheckStateRole).toInt(), Qt::Checked);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
         window.close();
     }
     void folderTransferRequiresCompleteListing() {
@@ -2431,7 +2548,7 @@ private slots:
         OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
         QSignalSpy listed(&service, &OpenListService::listingReady); QTRY_COMPARE(listed.size(), 1);
         emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/a.apk")}, "incomplete");
-        auto *table = window.findChild<QTableWidget*>("openListFiles"); table->selectAll();
+        auto *table = window.findChild<QTableView*>("openListFiles"); table->selectAll();
         const int requests = network.requests.size();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QVERIFY(!window.isBusy()); QCOMPARE(network.requests.size(), requests); QVERIFY(runner.calls.isEmpty());
@@ -2459,7 +2576,7 @@ private slots:
         auto entries = QList<OpenList::Entry>{folder, resourceEntry("folder/a.txt"), resourceEntry(child)};
         if (child.contains("..")) entries.append(intermediate);
         emit service.listingReady(entries, {});
-        window.findChild<QTableWidget*>("openListFiles")->selectAll();
+        window.findChild<QTableView*>("openListFiles")->selectAll();
         const int requests = network.requests.size();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QVERIFY(!window.isBusy()); QCOMPARE(network.requests.size(), requests); QVERIFY(runner.calls.isEmpty());
@@ -2523,18 +2640,18 @@ private slots:
         OpenList::Entry child; child.name = "child.apk"; child.relativePath = "folder/child.apk";
         child.remotePath = QStringLiteral("/A秋白工作室/folder/child.apk");
         emit service.listingReady({folder, child}, {});
-        auto *table = window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
-        QCOMPARE(table->rowCount(), 1);
-        QVERIFY(table->item(0,0)->flags().testFlag(Qt::ItemIsSelectable));
-        QVERIFY(table->item(0,0)->flags().testFlag(Qt::ItemIsUserCheckable));
-        emit table->cellDoubleClicked(0, 0);
-        QCOMPARE(table->rowCount(), 1);
-        QCOMPARE(table->item(0,0)->text(), QStringLiteral("child.apk"));
+        auto *table = window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable));
+        QVERIFY(table->model()->index(0, 0).flags().testFlag(Qt::ItemIsUserCheckable));
+        emit table->doubleClicked(table->model()->index(0, 0));
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("child.apk"));
         QVERIFY(table->isEnabled()); QVERIFY(!window.isBusy());
-        QVERIFY2(table->item(0,0)->flags().testFlag(Qt::ItemIsSelectable),"child row should be selectable");
+        QVERIFY2(table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable),"child row should be selectable");
         table->selectRow(0); // 选中文件夹内的 child.apk。
-        QVERIFY2(table->item(0,0)->isSelected(),"child row should be selected");
-        QCOMPARE(table->selectedItems().size(),4);
+        QVERIFY2(table->selectionModel()->isSelected(table->model()->index(0, 0)),"child row should be selected");
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(),4);
         auto *button = window.findChild<QPushButton*>(transferOnly ? "openListTransferSelected" : "openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy()); QCOMPARE(runner.calls.size(), 1);
         runner.respond("phone\tdevice");
@@ -2552,7 +2669,7 @@ private slots:
             runner.respond("Success");
         }
         QTRY_VERIFY(!window.isBusy());
-        QVERIFY(table->selectedItems().isEmpty());
+        QVERIFY(table->selectionModel()->selectedIndexes().isEmpty());
         QVERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("软件/folder/child.apk"))));
     }
     void selectionPersistsAcrossFolders() {
@@ -2580,27 +2697,27 @@ private slots:
         auto fileB = folderB; fileB.directory = false; fileB.name = "second.apk";
         fileB.relativePath = "B/second.apk"; fileB.remotePath = QStringLiteral("/A秋白工作室/B/second.apk");
         emit service.listingReady({folderA, fileA, folderB, fileB}, {});
-        auto *table = window.findChild<QTableWidget*>("openListFiles"); QVERIFY(table);
-        QCOMPARE(table->rowCount(), 2); // 根目录仅显示两个文件夹，子文件按父目录过滤。
+        auto *table = window.findChild<QTableView*>("openListFiles"); QVERIFY(table);
+        QCOMPARE(table->model()->rowCount(), 2); // 根目录仅显示两个文件夹，子文件按父目录过滤。
         auto rowOf = [&](const QString &name) {
-            for (int row = 0; row < table->rowCount(); ++row)
-                if (table->item(row,0)->text() == name) return row;
+            for (int row = 0; row < table->model()->rowCount(); ++row)
+                if (table->model()->index(row, 0).data().toString() == name) return row;
             return -1;
         };
         auto *up = window.findChild<QPushButton*>("openListUp"); QVERIFY(up);
         // 进入 A 选择 first.apk，返回后进入 B 选择 second.apk：上次选择必须保留。
-        emit table->cellDoubleClicked(rowOf("A"), 0);
-        QCOMPARE(table->rowCount(), 1);
+        emit table->doubleClicked(table->model()->index(rowOf("A"), 0));
+        QCOMPARE(table->model()->rowCount(), 1);
         table->selectRow(0);
-        up->click(); QCOMPARE(table->rowCount(), 2);
-        emit table->cellDoubleClicked(rowOf("B"), 0);
-        QCOMPARE(table->rowCount(), 1);
+        up->click(); QCOMPARE(table->model()->rowCount(), 2);
+        emit table->doubleClicked(table->model()->index(rowOf("B"), 0));
+        QCOMPARE(table->model()->rowCount(), 1);
         table->selectRow(0);
         // 返回再进入 A：重新渲染后 first.apk 仍处于选中（回显）。
-        up->click(); QCOMPARE(table->rowCount(), 2);
-        emit table->cellDoubleClicked(rowOf("A"), 0);
-        QCOMPARE(table->rowCount(), 1);
-        QVERIFY(table->item(rowOf("first.apk"),0)->isSelected());
+        up->click(); QCOMPARE(table->model()->rowCount(), 2);
+        emit table->doubleClicked(table->model()->index(rowOf("A"), 0));
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(table->selectionModel()->isSelected(table->model()->index(rowOf("first.apk"), 0)));
         auto *card = window.findChild<QGroupBox*>("openListFilesCard"); QVERIFY(card);
         const auto feedback = [&] {
             for (auto *label : card->findChildren<QLabel*>())
@@ -2643,21 +2760,21 @@ private slots:
         #endif
         w.showNormal();
         auto *service = w.findChild<OpenListService*>();
-        auto *table = w.findChild<QTableWidget*>("openListFiles");
+        auto *table = w.findChild<QTableView*>("openListFiles");
         auto *up = w.findChild<QPushButton*>("openListUp");
         OpenList::Entry dir; dir.name = QStringLiteral("中文分类"); dir.relativePath = dir.name; dir.directory = true;
         OpenList::Entry child; child.name = QStringLiteral("嵌套"); child.relativePath = dir.name + "/" + child.name; child.directory = true;
         OpenList::Entry file; file.name = "same.apk"; file.relativePath = child.relativePath + "/same.apk";
         OpenList::Entry empty; empty.name = QStringLiteral("空目录"); empty.relativePath = empty.name; empty.directory = true;
         emit service->listingReady({dir, child, file, empty}, {});
-        QCOMPARE(table->rowCount(), 2); QVERIFY(!up->isEnabled());
-        emit table->cellDoubleClicked(0, 0); QCOMPARE(table->rowCount(), 1); QVERIFY(up->isEnabled()); QVERIFY(!w.isBusy());
-        emit table->cellDoubleClicked(0, 0); QCOMPARE(table->rowCount(), 1); QCOMPARE(table->item(0, 0)->text(), file.name);
-        up->click(); up->click(); QCOMPARE(table->rowCount(), 2);
-        emit table->cellDoubleClicked(1, 0); QCOMPARE(table->rowCount(), 0); QVERIFY(!w.isBusy());
+        QCOMPARE(table->model()->rowCount(), 2); QVERIFY(!up->isEnabled());
+        emit table->doubleClicked(table->model()->index(0, 0)); QCOMPARE(table->model()->rowCount(), 1); QVERIFY(up->isEnabled()); QVERIFY(!w.isBusy());
+        emit table->doubleClicked(table->model()->index(0, 0)); QCOMPARE(table->model()->rowCount(), 1); QCOMPARE(table->model()->index(0, 0).data().toString(), file.name);
+        up->click(); up->click(); QCOMPARE(table->model()->rowCount(), 2);
+        emit table->doubleClicked(table->model()->index(1, 0)); QCOMPARE(table->model()->rowCount(), 0); QVERIFY(!w.isBusy());
         up->click();
         auto *search = table->parentWidget()->findChild<QLineEdit*>(); QVERIFY(search);
-        search->setText("same.apk"); QTRY_COMPARE(table->rowCount(), 1);
+        search->setText("same.apk"); QTRY_COMPARE(table->model()->rowCount(), 1);
         QSignalSpy failed(service, &OpenListService::failed);
         QVERIFY(!service->download(dir)); QVERIFY(failed.isEmpty());
         w.close();
@@ -2689,10 +2806,10 @@ private slots:
             entries.append(entry);
         }
         emit service.listingReady(entries, QString());
-        auto *table = w.findChild<QTableWidget *>("openListFiles");
+        auto *table = w.findChild<QTableView *>("openListFiles");
         auto *install = w.findChild<QPushButton *>("openListInstallSelected");
         QVERIFY(table && install);
-        QCOMPARE(table->rowCount(), 20);
+        QCOMPARE(table->model()->rowCount(), 20);
         table->selectAll();
         install->click();
         QVERIFY(w.isBusy());
@@ -2739,12 +2856,12 @@ private slots:
             entries.append(entry);
         }
         emit service->listingReady(entries, QString());
-        auto *table = w.findChild<QTableWidget *>("openListFiles");
+        auto *table = w.findChild<QTableView *>("openListFiles");
         QVERIFY(table);
-        QCOMPARE(table->rowCount(), 9);
+        QCOMPARE(table->model()->rowCount(), 9);
         table->selectAll();
         QTest::qWait(30);
-        QCOMPARE(table->selectedItems().size(), 36);
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(), 36);
 
         auto *scroll = w.findChild<QScrollArea *>("openListSelectionScroll");
         auto *target = w.findChild<QWidget *>("openListTargetStrip");
@@ -2770,7 +2887,7 @@ private slots:
         w.close();
     }
 
-    void uiSnapshot(){OpenListWindow w;w.show();QTest::qWait(30);auto *files=w.findChild<QTableWidget*>("openListFiles");QVERIFY(files);for(auto*label:w.findChildren<QLabel*>())QVERIFY(!label->text().contains("pan.xn--ucy"));OpenList::Entry e; e.name=QStringLiteral("很长的中文软件名称用于检查缩放和省略显示.apk"); e.relativePath=e.name; e.size=12345678;
+    void uiSnapshot(){OpenListWindow w;w.show();QTest::qWait(30);auto *files=w.findChild<QTableView*>("openListFiles");QVERIFY(files);for(auto*label:w.findChildren<QLabel*>())QVERIFY(!label->text().contains("pan.xn--ucy"));OpenList::Entry e; e.name=QStringLiteral("很长的中文软件名称用于检查缩放和省略显示.apk"); e.relativePath=e.name; e.size=12345678;
         auto *service=w.findChild<OpenListService*>(); QVERIFY(service);
         auto tool=e; tool.name=QStringLiteral("中文工具脚本.sh"); tool.relativePath=tool.name;
         auto text=tool; text.name="README.txt"; text.relativePath=text.name;

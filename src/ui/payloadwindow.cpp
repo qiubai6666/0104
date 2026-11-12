@@ -1,23 +1,18 @@
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "payloadwindow.h"
+#include "payload-zip-model.h"
+#include <QListView>
 #include "resourceextractor.h"
 #include "uihelper.h"
 #include <QCryptographicHash>
 #include <QCoreApplication>
-#include <QEnterEvent>
-#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
-#include <QFontMetrics>
 #include <QFrame>
-#include <QMouseEvent>
-#include <QPainter>
-#include <QPainterPath>
 #include <QRegularExpression>
 #include <QSaveFile>
 #include <QScreen>
-#include <QScrollArea>
 #include <QScrollBar>
 #include <QGuiApplication>
 #include <QDesktopServices>
@@ -339,162 +334,7 @@ void setDeterminateProgress(const QSharedPointer<PayloadTaskState> &state, int v
     }
 }
 
-QString humanSize(quint64 bytes)
-{
-    if (bytes >= 1024ull * 1024 * 1024)
-        return QStringLiteral("%1 GB").arg(double(bytes) / (1024.0 * 1024 * 1024), 0, 'f', 1);
-    if (bytes >= 1024ull * 1024)
-        return QStringLiteral("%1 MB").arg(double(bytes) / (1024.0 * 1024), 0, 'f', 1);
-    if (bytes >= 1024)
-        return QStringLiteral("%1 KB").arg(double(bytes) / 1024.0, 0, 'f', 1);
-    return QStringLiteral("%1 B").arg(bytes);
 }
-
-// Keep the tail of a folder prefix visible in the entry row.
-QString elideLeft(const QFontMetrics &metrics, const QString &text, int width)
-{
-    if (metrics.horizontalAdvance(text) <= width)
-        return text;
-    const QString ellipsis = QStringLiteral("…");
-    int low = 0, high = text.size();
-    while (low < high) {
-        const int mid = (low + high + 1) / 2;
-        if (metrics.horizontalAdvance(ellipsis + text.right(mid)) <= width)
-            low = mid;
-        else
-            high = mid - 1;
-    }
-    return ellipsis + text.right(low);
-}
-}
-
-// A checkbox row custom-painted to match the drawer's list style; 48 entries
-// per OTA make per-row widget layouts wasteful.
-class ZipEntryRow final : public QWidget
-{
-public:
-    ZipEntryRow(int index, const QString &name, quint64 size,
-                std::function<void()> toggled, QWidget *parent = nullptr)
-        : QWidget(parent), m_index(index), m_sizeText(humanSize(size)),
-          m_toggled(std::move(toggled)) {
-        setObjectName("PayloadZipRow");
-        setFixedHeight(30);
-        setCursor(Qt::PointingHandCursor);
-        setAttribute(Qt::WA_Hover, true);
-        setToolTip(name);
-        setAccessibleName(name);
-        const qsizetype slash = name.lastIndexOf(QLatin1Char('/'));
-        m_dir = slash >= 0 ? name.left(int(slash) + 1) : QString();
-        m_file = slash >= 0 ? name.mid(int(slash) + 1) : name;
-    }
-    int index() const { return m_index; }
-    bool isChecked() const { return m_checked; }
-    void setChecked(bool checked) {
-        if (m_checked == checked)
-            return;
-        m_checked = checked;
-        update();
-    }
-
-protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        if (m_checked)
-            painter.fillRect(rect(), QColor(47, 128, 237, 26));
-        else if (m_hover)
-            painter.fillRect(rect(), QColor(47, 128, 237, 13));
-
-        const QRect box(9, (height() - 16) / 2, 16, 16);
-        painter.setPen(QPen(QColor(m_checked ? "#2F80ED" : "#B9C6D2"), 1.5));
-        painter.setBrush(m_checked ? QColor("#2F80ED") : QColor("#FFFFFF"));
-        painter.drawRoundedRect(QRectF(box).adjusted(0.75, 0.75, -0.75, -0.75),
-                                4, 4);
-        if (m_checked) {
-            QPainterPath check;
-            check.moveTo(box.left() + 4.2, box.center().y());
-            check.lineTo(box.center().x() - 0.6, box.bottom() - 4.4);
-            check.lineTo(box.right() - 3.6, box.top() + 4.6);
-            painter.setPen(QPen(Qt::white, 1.9, Qt::SolidLine, Qt::RoundCap,
-                                Qt::RoundJoin));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawPath(check);
-        }
-
-        updatePaintCache();
-        const auto &nameMetrics = *m_nameMetrics;
-        const QString &sizeText = m_sizeText;
-        const int sizeWidth = m_sizeWidth;
-        const int textLeft = box.right() + 7;
-        const int available =
-            qMax(0, width() - 9 - sizeWidth - 6 - textLeft);
-        painter.setFont(m_nameFont);
-        const QRect textRect(textLeft, 0, available, height());
-        if (m_dir.isEmpty() ||
-            nameMetrics.horizontalAdvance(m_file) >= available) {
-            painter.setPen(QColor("#2c3e50"));
-            painter.drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter,
-                             nameMetrics.elidedText(m_file, Qt::ElideRight,
-                                                    available));
-        } else {
-            const int fileWidth = nameMetrics.horizontalAdvance(m_file);
-            const int dirWidth = available - fileWidth;
-            painter.setPen(QColor("#93a4b3"));
-            painter.drawText(QRect(textLeft, 0, dirWidth, height()),
-                             Qt::AlignLeft | Qt::AlignVCenter,
-                             elideLeft(nameMetrics, m_dir, dirWidth));
-            painter.setPen(QColor("#2c3e50"));
-            painter.drawText(QRect(textLeft + dirWidth, 0, fileWidth, height()),
-                             Qt::AlignLeft | Qt::AlignVCenter, m_file);
-        }
-        painter.setFont(m_sizeFont);
-        painter.setPen(QColor("#647585"));
-        painter.drawText(QRect(width() - 9 - sizeWidth, 0, sizeWidth, height()),
-                         Qt::AlignRight | Qt::AlignVCenter, sizeText);
-    }
-    void mousePressEvent(QMouseEvent *event) override {
-        if (event->button() != Qt::LeftButton) {
-            QWidget::mousePressEvent(event);
-            return;
-        }
-        m_checked = !m_checked;
-        update();
-        if (m_toggled)
-            m_toggled();
-    }
-    void enterEvent(QEnterEvent *) override {
-        m_hover = true;
-        update();
-    }
-    void leaveEvent(QEvent *) override {
-        m_hover = false;
-        update();
-    }
-
-private:
-    int m_index;
-    QString m_dir, m_file;
-    void updatePaintCache() {
-        const QFont source = font();
-        const int dpi = logicalDpiY();
-        if (m_nameMetrics && source == m_sourceFont && dpi == m_logicalDpi) return;
-        m_sourceFont = source;
-        m_logicalDpi = dpi;
-        m_nameFont = source; m_nameFont.setPixelSize(12);
-        m_sizeFont = source; m_sizeFont.setPixelSize(11);
-        m_nameMetrics = std::make_unique<QFontMetrics>(m_nameFont, this);
-        const QFontMetrics sizeMetrics(m_sizeFont, this);
-        m_sizeWidth = sizeMetrics.horizontalAdvance(m_sizeText);
-    }
-    QString m_sizeText;
-    QFont m_sourceFont, m_nameFont, m_sizeFont;
-    std::unique_ptr<QFontMetrics> m_nameMetrics;
-    int m_logicalDpi = -1;
-    int m_sizeWidth = 0;
-    bool m_checked = false;
-    bool m_hover = false;
-    std::function<void()> m_toggled;
-};
 
 PayloadWindow::PayloadWindow(QWidget *parent)
     : QDialog(parent)
@@ -549,20 +389,20 @@ void PayloadWindow::setupUI()
     if (isWindow()) {
         // 独立窗口保留页内标题；嵌入控制中心时面板头部已显示页标题。
         QLabel *titleLabel = new QLabel("Payload 分区提取", container);
-        titleLabel->setStyleSheet("color:#2c3e50; background:transparent; font-size:17px; font-weight:normal;");
+        titleLabel->setStyleSheet(QStringLiteral("color:#2c3e50; background:transparent; font-size:17px; font-weight:normal;"));
         mainLayout->addWidget(titleLabel);
         mainLayout->addSpacing(3);
     }
     // URL 输入
     QLabel *urlLabel = new QLabel("Payload 文件：", container);
-    urlLabel->setStyleSheet("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }");
+    urlLabel->setStyleSheet(QStringLiteral("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }"));
     mainLayout->addWidget(urlLabel);
 
     urlEdit = new QLineEdit(container);
     urlEdit->setObjectName("PayloadUrlEdit");
     urlEdit->setPlaceholderText("粘贴 payload.bin 或 OTA ZIP 文件路径");
     urlEdit->setMinimumHeight(34);
-    urlEdit->setStyleSheet(R"(
+    urlEdit->setStyleSheet(QStringLiteral(R"(
         QLineEdit {
             padding: 6px 10px;
             border: 1px solid #D0DEEB;
@@ -575,7 +415,7 @@ void PayloadWindow::setupUI()
             border: 1px solid #83AECA;
             background-color: #FFFFFF;
         }
-    )");
+    )"));
     mainLayout->addWidget(urlEdit);
 
     // 提取镜像：boot / init_boot 可任意勾选（支持双选），并可自定义分区名。
@@ -585,15 +425,14 @@ void PayloadWindow::setupUI()
     payloadLayout->setContentsMargins(0, 0, 0, 0);
     payloadLayout->setSpacing(6);
     QLabel *imageLabel = new QLabel("提取镜像：", payloadSection);
-    imageLabel->setStyleSheet("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }");
+    imageLabel->setStyleSheet(QStringLiteral("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }"));
     payloadLayout->addWidget(imageLabel);
 
-    const QString checkStyle = QStringLiteral(
-        "QCheckBox { color:#2c3e50; background:transparent; font-size:12.5px; spacing:6px; }"
+    const QString checkStyle = QStringLiteral("QCheckBox { color:#2c3e50; background:transparent; font-size:12.5px; spacing:6px; }"
         "QCheckBox::indicator { width:16px; height:16px; border:1.5px solid #B9C6D2;"
         "border-radius:4px; background:#FFFFFF; }"
-        "QCheckBox::indicator:hover { border-color:#2F80ED; }"
-        "QCheckBox::indicator:checked { background:#2F80ED; border-color:#2F80ED; }");
+        "QCheckBox::indicator:hover { border-color:#2f80ed; }"
+        "QCheckBox::indicator:checked { background:#2f80ed; border-color:#2f80ed; }");
     QHBoxLayout *checkRow = new QHBoxLayout();
     checkRow->setSpacing(16);
     bootCheck = new QCheckBox("boot", container);
@@ -616,7 +455,7 @@ void PayloadWindow::setupUI()
     customEdit->setObjectName("PayloadCustomPartitionsEdit");
     customEdit->setPlaceholderText("自定义分区名，多个用英文逗号分隔（如 vbmeta,dtbo）");
     customEdit->setMinimumHeight(34);
-    customEdit->setStyleSheet(R"(
+    customEdit->setStyleSheet(QStringLiteral(R"(
         QLineEdit {
             padding: 6px 10px;
             border: 1px solid #D0DEEB;
@@ -629,7 +468,7 @@ void PayloadWindow::setupUI()
             border: 1px solid #83AECA;
             background-color: #FFFFFF;
         }
-    )");
+    )"));
     payloadLayout->addWidget(customEdit);
     mainLayout->addWidget(payloadSection);
 
@@ -644,11 +483,11 @@ void PayloadWindow::setupUI()
     zipNoticeRow->setSpacing(6);
     QLabel *zipTag = new QLabel("通用 ZIP", zipPanel);
     zipTag->setStyleSheet(
-        "QLabel { color:#2F80ED; background:#E8F1FD; border-radius:4px;"
-        " padding:2px 5px; font-size:10px; font-weight:600; }");
+        QStringLiteral("QLabel { color:#2f80ed; background:#E8F1FD; border-radius:4px;"
+        " padding:2px 5px; font-size:10px; font-weight:600; }"));
     zipNoticeLabel = new QLabel(zipPanel);
     zipNoticeLabel->setStyleSheet(
-        "QLabel { color:#647585; background:transparent; font-size:11px; }");
+        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
     zipNoticeRow->addWidget(zipTag);
     zipNoticeRow->addWidget(zipNoticeLabel, 1);
     zipLayout->addLayout(zipNoticeRow);
@@ -669,9 +508,8 @@ void PayloadWindow::setupUI()
     zipHeadLayout->setSpacing(10);
     QLabel *zipListTitle = new QLabel("ZIP 目录", zipHead);
     zipListTitle->setStyleSheet(
-        "QLabel { color:#647585; background:transparent; font-size:11px; }");
-    const QString zipLinkStyle = QStringLiteral(
-        "QPushButton { background:transparent; border:none; color:#2F80ED;"
+        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
+    const QString zipLinkStyle = QStringLiteral("QPushButton { background:transparent; border:none; color:#2f80ed;"
         " font-size:11px; padding:0; }"
         "QPushButton:hover { color:#2A73D1; }"
         "QPushButton:pressed { color:#2465B8; }"
@@ -697,14 +535,20 @@ void PayloadWindow::setupUI()
     zipDivider->setStyleSheet("background:#EDF3F8; border:none;");
     zipListLayout->addWidget(zipDivider);
 
-    QScrollArea *zipScroll = new QScrollArea(zipListBox);
-    zipScroll->setObjectName("PayloadZipScroll");
-    zipScroll->setFrameShape(QFrame::NoFrame);
-    zipScroll->setWidgetResizable(true);
-    zipScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    zipScroll->setStyleSheet(QStringLiteral(
-        "QScrollArea { background:transparent; border:none; }"
-        "QScrollArea > QWidget > QWidget { background:transparent; }"
+    zipList = new QListView(zipListBox);
+    zipList->setObjectName("PayloadZipList");
+    zipList->setFrameShape(QFrame::NoFrame);
+    zipList->setUniformItemSizes(true);
+    zipList->setSelectionMode(QAbstractItemView::NoSelection);
+    zipList->setEditTriggers(QAbstractItemView::NoEditTriggers);
+    zipList->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    zipList->setResizeMode(QListView::Adjust);
+    zipList->setMouseTracking(true);
+    zipList->setCursor(Qt::PointingHandCursor);
+    zipList->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    zipList->setStyleSheet(QStringLiteral(
+        "QListView { background:transparent; border:none; outline:none; }"
+        "QListView::item { border:none; }"
         "QScrollBar:vertical { background:transparent; width:6px; margin:0; }"
         "QScrollBar::handle:vertical { background:rgba(105,142,162,71);"
         " border-radius:3px; min-height:24px; }"
@@ -712,13 +556,11 @@ void PayloadWindow::setupUI()
         "QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }"
         "QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical"
         " { background:transparent; }"));
-    zipRowsHost = new QWidget(zipScroll);
-    zipRowsHost->setObjectName("PayloadZipRowsHost");
-    zipRowsLayout = new QVBoxLayout(zipRowsHost);
-    zipRowsLayout->setContentsMargins(0, 0, 0, 0);
-    zipRowsLayout->setSpacing(0);
-    zipScroll->setWidget(zipRowsHost);
-    zipListLayout->addWidget(zipScroll, 1);
+    m_zipModel = new PayloadZipModel(this);
+    zipList->setModel(m_zipModel);
+    zipList->setItemDelegate(new PayloadZipDelegate(zipList));
+    zipListLayout->addWidget(zipList, 1);
+    connect(m_zipModel, &PayloadZipModel::selectionChanged, this, &PayloadWindow::updateZipSelection);
     zipLayout->addWidget(zipListBox, 1);
 
     QHBoxLayout *zipSummaryRow = new QHBoxLayout();
@@ -727,12 +569,12 @@ void PayloadWindow::setupUI()
     zipCountLabel->setObjectName("PayloadZipCount");
     zipCountLabel->setTextFormat(Qt::RichText);
     zipCountLabel->setStyleSheet(
-        "QLabel { color:#647585; background:transparent; font-size:11px; }");
+        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
     zipTotalLabel = new QLabel(zipPanel);
     zipTotalLabel->setObjectName("PayloadZipTotal");
     zipTotalLabel->setTextFormat(Qt::RichText);
     zipTotalLabel->setStyleSheet(
-        "QLabel { color:#647585; background:transparent; font-size:11px; }");
+        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
     zipSummaryRow->addWidget(zipCountLabel);
     zipSummaryRow->addStretch(1);
     zipSummaryRow->addWidget(zipTotalLabel);
@@ -741,14 +583,10 @@ void PayloadWindow::setupUI()
     m_zipPanelIndex = mainLayout->count();
     mainLayout->addWidget(zipPanel, 0);
     connect(zipSelectAllButton, &QPushButton::clicked, this, [this] {
-        for (ZipEntryRow *row : m_zipRows)
-            row->setChecked(true);
-        updateZipSelection();
+        m_zipModel->setAllChecked(true);
     });
     connect(zipClearButton, &QPushButton::clicked, this, [this] {
-        for (ZipEntryRow *row : m_zipRows)
-            row->setChecked(false);
-        updateZipSelection();
+        m_zipModel->setAllChecked(false);
     });
     connect(urlEdit, &QLineEdit::textChanged, this, [this](const QString &text) {
         if (m_preparingLocal && text.trimmed() != m_taskSource)
@@ -764,7 +602,7 @@ void PayloadWindow::setupUI()
     progressBar->setValue(0);
     progressBar->setTextVisible(true);
     progressBar->setFixedHeight(20);
-    progressBar->setStyleSheet(R"(
+    progressBar->setStyleSheet(QStringLiteral(R"(
         QProgressBar {
             background-color: #FFFFFF;
             border: 1px solid #D0DEEB;
@@ -774,16 +612,16 @@ void PayloadWindow::setupUI()
             text-align: center;
         }
         QProgressBar::chunk {
-            background-color: #2F80ED;
+            background-color: #2f80ed;
             border-radius: 5px;
         }
-    )");
+    )"));
     progressBar->hide();
     mainLayout->addWidget(progressBar);
 
     // 提示信息
     infoLabel = new QLabel("输出路径：桌面/IMG 文件夹", container);
-    infoLabel->setStyleSheet("QLabel { color: #647585; background: transparent; font-size: 11px; }");
+    infoLabel->setStyleSheet(QStringLiteral("QLabel { color: #647585; background: transparent; font-size: 11px; }"));
     mainLayout->addWidget(infoLabel);
 
     m_stretchIndex = mainLayout->count();
@@ -797,7 +635,7 @@ void PayloadWindow::setupUI()
     cancelButton->setObjectName("PayloadCancelButton");
     cancelButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     cancelButton->setCursor(Qt::PointingHandCursor);
-    cancelButton->setStyleSheet(R"(
+    cancelButton->setStyleSheet(QStringLiteral(R"(
         QPushButton {
             padding: 6px 12px;
             background-color: #F3F7FB;
@@ -816,16 +654,16 @@ void PayloadWindow::setupUI()
         QPushButton:focus {
             border-color: #83AECA;
         }
-    )");
+    )"));
 
     extractButton = new QPushButton("开始提取", container);
     extractButton->setObjectName("PayloadExtractButton");
     extractButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     extractButton->setCursor(Qt::PointingHandCursor);
-    extractButton->setStyleSheet(R"(
+    extractButton->setStyleSheet(QStringLiteral(R"(
         QPushButton {
             padding: 6px 12px;
-            background-color: #2F80ED;
+            background-color: #2f80ed;
             color: white;
             border: none;
             border-radius: 6px;
@@ -845,7 +683,7 @@ void PayloadWindow::setupUI()
             background-color: #A9C7F1;
             color: white;
         }
-    )");
+    )"));
 
     buttonLayout->addWidget(cancelButton, 1);
     buttonLayout->addWidget(extractButton, 1);
@@ -888,13 +726,12 @@ QString PayloadWindow::getOutputPath()
 void PayloadWindow::reject()
 {
     requestCancellation();
-    if (m_zipBuilding) leaveZipMode();
     QDialog::reject();
 }
 
 void PayloadWindow::onExtractClicked()
 {
-    if (m_taskRunning || m_zipBuilding)
+    if (m_taskRunning)
         return;
 
     QString url = urlEdit->text().trimmed();
@@ -977,10 +814,9 @@ void PayloadWindow::enterZipMode(const QVector<OugaZipEntry> &entries,
 {
     m_zipMode = true;
     m_zipSource = source;
-    m_zipEntries = entries;
+    m_zipModel->setEntries(entries);
     zipNoticeLabel->setText(
         QStringLiteral("未检测到 payload.bin · 共 %1 个条目").arg(entries.size()));
-    rebuildZipRows();
     payloadSection->hide();
     zipPanel->show();
     if (m_zipPanelIndex >= 0)
@@ -999,11 +835,8 @@ void PayloadWindow::leaveZipMode()
     if (!m_zipMode)
         return;
     m_zipMode = false;
-    m_zipBuilding = false;
-    ++m_zipBuildGeneration;
     m_zipSource.clear();
-    m_zipEntries.clear();
-    clearZipRows();
+    m_zipModel->setEntries({});
     zipPanel->hide();
     payloadSection->show();
     if (m_zipPanelIndex >= 0)
@@ -1017,99 +850,19 @@ void PayloadWindow::leaveZipMode()
     infoLabel->setText(QStringLiteral("输出路径：桌面/IMG 文件夹"));
 }
 
-void PayloadWindow::clearZipRows()
-{
-    zipRowsLayout->setEnabled(false);
-    zipRowsHost->setUpdatesEnabled(false);
-    while (QLayoutItem *item = zipRowsLayout->takeAt(0)) {
-        if (QWidget *widget = item->widget()) {
-            widget->hide();
-            widget->setParent(nullptr);
-            widget->deleteLater();
-        }
-        delete item;
-    }
-    m_zipRows.clear();
-    zipRowsLayout->setEnabled(true);
-    zipRowsHost->setUpdatesEnabled(true);
-    zipSelectAllButton->setEnabled(false);
-    zipClearButton->setEnabled(false);
-}
-
-void PayloadWindow::rebuildZipRows()
-{
-    clearZipRows();
-    m_zipBuilding = true;
-    const quint64 generation = ++m_zipBuildGeneration;
-    // Lay out the completed directory once; activating after each batch
-    // repeatedly measures every row and becomes costly for large archives.
-    zipRowsLayout->setEnabled(false);
-    zipRowsHost->setUpdatesEnabled(false);
-    zipRowsLayout->addStretch(1);
-    QTimer::singleShot(0, this, [this, generation] { appendZipRows(generation); });
-}
-
-void PayloadWindow::appendZipRows(quint64 generation)
-{
-    if (!m_zipMode || !m_zipBuilding || generation != m_zipBuildGeneration)
-        return;
-    QElapsedTimer budget;
-    budget.start();
-    int added = 0;
-    while (m_zipRows.size() < m_zipEntries.size() && added < 32 &&
-           (added == 0 || budget.elapsed() < 4)) {
-        const int i = m_zipRows.size();
-        auto *row = new ZipEntryRow(
-            i, m_zipEntries[i].name, m_zipEntries[i].uncompressed,
-            [this] { updateZipSelection(); }, zipRowsHost);
-        m_zipRows << row;
-        // Keep layout insertion from queuing a show for every row. Polish and
-        // show within this batch so the remaining work obeys the same budget.
-        row->hide();
-        zipRowsLayout->insertWidget(zipRowsLayout->count() - 1, row);
-        row->ensurePolished();
-        row->show();
-        ++added;
-    }
-    if (m_zipRows.size() < m_zipEntries.size()) {
-        QTimer::singleShot(0, this, [this, generation] { appendZipRows(generation); });
-        return;
-    }
-    m_zipBuilding = false;
-    zipRowsLayout->setEnabled(true);
-    zipRowsLayout->activate();
-    zipRowsHost->setUpdatesEnabled(true);
-    updateZipSelection();
-}
-
 void PayloadWindow::updateZipSelection()
 {
-    int count = 0;
-    quint64 total = 0;
-    for (ZipEntryRow *row : m_zipRows) {
-        if (row->isChecked()) {
-            ++count;
-            total += m_zipEntries[row->index()].uncompressed;
-        }
-    }
-    zipCountLabel->setText(
-        QStringLiteral("已选 <b>%1</b> 项").arg(count));
-    zipTotalLabel->setText(
-        QStringLiteral("合计 <b>%1</b>").arg(humanSize(total)));
-    zipSelectAllButton->setEnabled(!m_zipBuilding && !m_taskRunning && count < m_zipRows.size());
-    zipClearButton->setEnabled(!m_zipBuilding && !m_taskRunning && count > 0);
-    if (m_zipMode)
-        extractButton->setEnabled(count > 0 && !m_taskRunning && !m_zipBuilding);
+    const int count = m_zipModel->checkedCount();
+    zipCountLabel->setText(QStringLiteral("已选 <b>%1</b> 项").arg(count));
+    zipTotalLabel->setText(QStringLiteral("合计 <b>%1</b>").arg(PayloadZipModel::formatSize(m_zipModel->checkedBytes())));
+    zipSelectAllButton->setEnabled(!m_taskRunning && count < m_zipModel->rowCount());
+    zipClearButton->setEnabled(!m_taskRunning && count > 0);
+    if (m_zipMode) extractButton->setEnabled(count > 0 && !m_taskRunning);
 }
 
 QStringList PayloadWindow::selectedZipNames() const
 {
-    QStringList names;
-    for (ZipEntryRow *row : m_zipRows) {
-        if (row->isChecked() && row->index() < m_zipEntries.size())
-            names << m_zipEntries[row->index()].name;
-    }
-    return names;
+    return m_zipModel->checkedNames();
 }
 
 void PayloadWindow::startZipDownload(const QString &source,
@@ -1183,7 +936,7 @@ void PayloadWindow::startZipDownload(const QString &source,
             callbacks.entryProgress = [state](const QString &name, quint64 done,
                                               quint64 total) {
                 state->setLabel(QStringLiteral("正在下载：%1（%2 / %3）")
-                                    .arg(name, humanSize(done), humanSize(total)));
+                                    .arg(name, PayloadZipModel::formatSize(done), PayloadZipModel::formatSize(total)));
             };
             callbacks.finished = [&completed](const QString &name) {
                 completed << name;
@@ -1290,7 +1043,7 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
 #ifdef ORANGE_PAYLOAD_TEST_HOOKS
     if (s_openOutput)
 #endif
-    QDesktopServices::openUrl(QUrl::fromLocalFile(m_outputPath));
+        QDesktopServices::openUrl(QUrl::fromLocalFile(m_outputPath));
     accept();
 }
 

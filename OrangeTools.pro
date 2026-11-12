@@ -37,6 +37,7 @@ SOURCES += \
     src/ui/repairwindow.cpp \
     src/ui/tool-workspace-window.cpp \
     src/ui/payloadwindow.cpp \
+    src/ui/payload-zip-model.cpp \
     src/ui/devicecheckwindow.cpp \
     src/ui/configwindow.cpp \
     src/services/processmanager.cpp \
@@ -59,6 +60,7 @@ HEADERS += \
     src/ui/repairwindow.h \
     src/ui/tool-workspace-window.h \
     src/ui/payloadwindow.h \
+    src/ui/payload-zip-model.h \
     src/ui/devicecheckwindow.h \
     src/ui/deviceinfoformat.h \
     src/ui/configwindow.h \

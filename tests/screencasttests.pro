@@ -21,6 +21,7 @@ SOURCES += $$PWD/screencasttests.cpp \
     $$PWD/../src/services/screencastcontroller.cpp \
     $$PWD/../src/ui/configwindow.cpp \
     $$PWD/../src/ui/payloadwindow.cpp \
+    $$PWD/../src/ui/payload-zip-model.cpp \
     $$PWD/../src/ui/uihelper.cpp \
     $$PWD/../src/services/externallauncher.cpp
 HEADERS += $$PWD/../src/services/devicemanager.h \
@@ -37,6 +38,7 @@ HEADERS += $$PWD/../src/services/devicemanager.h \
     $$PWD/../src/services/screencastcontroller.h \
     $$PWD/../src/ui/configwindow.h \
     $$PWD/../src/ui/payloadwindow.h \
+    $$PWD/../src/ui/payload-zip-model.h \
     $$PWD/../src/services/externallauncher.h
 
 include($$PWD/../ouga.pri)

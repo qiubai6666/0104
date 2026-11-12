@@ -3,12 +3,11 @@
 #include <QWidget>
 #include <QHash>
 #include <QPixmap>
-#include <QLocale>
 #include "openlistservice.h"
 #include "devicemanager.h"
 #include "../services/mtmanagerservice.h"
 class OpenListInstaller;
-class QTableWidget; class QLineEdit; class QLabel; class QProgressBar;
+class QTableView; class OpenListFilesModel; class QLineEdit; class QLabel; class QProgressBar;
 class QPushButton; class QPlainTextEdit; class QFrame; class QResizeEvent; class QTimer;
 
 class OpenListWindow final : public QWidget {
@@ -26,18 +25,19 @@ protected:
 private:
     QPointer<QWidget> m_launcher;
     DeviceManager::MonitoringLease m_monitoring;
-    OpenListService *m_service;
-    OpenListInstaller *m_installer;
-    MtManagerService *m_mtService;
-    QTableWidget *m_table;
-    QLineEdit *m_search;
-    QPushButton *m_up;
-    QLabel *m_directory;
+    OpenListService *m_service = nullptr;
+    OpenListInstaller *m_installer = nullptr;
+    MtManagerService *m_mtService = nullptr;
+    QTableView *m_table = nullptr;
+    OpenListFilesModel *m_filesModel = nullptr;
+    QLineEdit *m_search = nullptr;
+    QPushButton *m_up = nullptr;
+    QLabel *m_directory = nullptr;
     QString m_currentDirectory;
-    QLabel *m_count, *m_status;
-    QPushButton *m_refresh, *m_cancel, *m_installSelected, *m_transferSelected, *m_transferDesktop, *m_installMt;
-    QProgressBar *m_progress;
-    QPlainTextEdit *m_log;
+    QLabel *m_count = nullptr, *m_status = nullptr;
+    QPushButton *m_refresh = nullptr, *m_cancel = nullptr, *m_installSelected = nullptr, *m_transferSelected = nullptr, *m_transferDesktop = nullptr, *m_installMt = nullptr;
+    QProgressBar *m_progress = nullptr;
+    QPlainTextEdit *m_log = nullptr;
     QList<OpenList::Entry> m_entries;
     QSet<QString> m_entryPaths; // 已加载条目，缓存快照与分块结果按 remotePath 去重。
     QHash<QString, int> m_entryIndex; // remotePath -> m_entries 下标。
@@ -60,22 +60,22 @@ private:
     BatchMode m_batchMode = BatchMode::Install;
     bool m_installingBatch = false, m_cancelled = false;
     // 预览稿（TEMP/openlist-ui-preview-20261017）新增 UI 成员。
-    QLabel *m_pill;                       // 面包屑右侧「N 项」计数胶囊。
-    QLabel *m_deviceName, *m_deviceState; // 顶栏设备卡片两行文案。
-    QLabel *m_deviceDot;                  // 设备头像右下角状态点（子控件）。
-    QLabel *m_statusPill;                 // 任务面板状态 pill。
-    QLabel *m_selectionMeta;              // 已选资源统计。
-    QPushButton *m_selectAll, *m_clearSelection, *m_backToSelection;
-    QWidget *m_idleView, *m_selectionList, *m_selectionEmpty;
+    QLabel *m_pill = nullptr;                       // 面包屑右侧「N 项」计数胶囊。
+    QLabel *m_deviceName = nullptr, *m_deviceState = nullptr; // 顶栏设备卡片两行文案。
+    QLabel *m_deviceDot = nullptr;                  // 设备头像右下角状态点（子控件）。
+    QLabel *m_statusPill = nullptr;                 // 任务面板状态 pill。
+    QLabel *m_selectionMeta = nullptr;              // 已选资源统计。
+    QPushButton *m_selectAll = nullptr, *m_clearSelection = nullptr, *m_backToSelection = nullptr;
+    QWidget *m_idleView = nullptr, *m_selectionList = nullptr, *m_selectionEmpty = nullptr;
     class QScrollArea *m_selectionScroll = nullptr;
     class QScrollArea *m_queueScroll = nullptr;
-    QWidget *m_runView, *m_queueBox, *m_successView;
-    QLabel *m_runTile, *m_runFileName, *m_runFileSub, *m_runPercent, *m_runStatsLeft, *m_runStatsRight;
-    QLabel *m_successOrb, *m_successTitle, *m_successMessage, *m_successStats;
-    QLabel *m_targetName, *m_targetState;
-    QLabel *m_footerDot, *m_updatedAt, *m_logCount, *m_logTotal, *m_cancelNote;
-    QPushButton *m_logButton, *m_openLogInline;
-    QLabel *m_recentRow[3];
+    QWidget *m_runView = nullptr, *m_queueBox = nullptr, *m_successView = nullptr;
+    QLabel *m_runTile = nullptr, *m_runFileName = nullptr, *m_runFileSub = nullptr, *m_runPercent = nullptr, *m_runStatsLeft = nullptr, *m_runStatsRight = nullptr;
+    QLabel *m_successOrb = nullptr, *m_successTitle = nullptr, *m_successMessage = nullptr, *m_successStats = nullptr;
+    QLabel *m_targetName = nullptr, *m_targetState = nullptr;
+    QLabel *m_footerDot = nullptr, *m_updatedAt = nullptr, *m_logCount = nullptr, *m_logTotal = nullptr, *m_cancelNote = nullptr;
+    QPushButton *m_logButton = nullptr, *m_openLogInline = nullptr;
+    QLabel *m_recentRow[3] = {};
     QWidget *m_recentPanel = nullptr;
     QFrame *m_scrim = nullptr, *m_logSheet = nullptr;
     bool m_logOpen = false;
@@ -87,8 +87,7 @@ private:
     void beginListing();
     void refresh();
     void render(bool preserveScroll = false);
-    void fillRenderRows(quint64 generation);
-    void setRendering(bool rendering);
+    void updateFilesEnabled();
     void setListingEntries(const QList<OpenList::Entry> &entries);
     bool appendListingEntries(const QList<OpenList::Entry> &entries);
     void rebuildEntryIndexes();
@@ -113,29 +112,21 @@ private:
     QPixmap typeTilePixmap(const OpenList::Entry &entry, int size) const;
     mutable QHash<QString, QPixmap> m_glyphCache;
     mutable QHash<QString, QPixmap> m_tileCache;
-    struct DisplayEntry { QString parent, size, date, dateTooltip; };
-    const DisplayEntry &displayEntry(int index) const;
-    mutable QHash<int, DisplayEntry> m_displayEntries;
-    QLocale m_displayLocale;
-    bool m_displayListingComplete = false;
     QTimer *m_renderTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
     QTimer *m_selectionTimer = nullptr;
-    QList<int> m_visibleEntries;
-    int m_nextRenderRow = 0, m_renderScrollValue = 0;
     int m_selectedVisibleRows = 0;
-    quint64 m_renderGeneration = 0;
-    bool m_rendering = false;
+    quint64 m_listingRevision = 0;
     struct SelectionRow {
-        QWidget *widget;
-        QLabel *tile, *name, *size;
+        QWidget *widget = nullptr;
+        QLabel *tile = nullptr, *name = nullptr, *size = nullptr;
     };
     QList<SelectionRow> m_selectionRows;
     QList<QString> m_pickedPaths;
     void scheduleSelectionUpdate();
     void updateSelectionPanel(qint64 total, bool unknown);
     void updateSelectionRows();
-    void showTaskView(int view); // 0 空闲选择 / 1 执行中 / 2 结束态。
+    void showTaskView(int view);
     void updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer);
     void showRunProgress();
     void clearRunProgress();
@@ -145,8 +136,8 @@ private:
     bool m_hasPendingProgress = false;
     void rebuildQueue();
     struct QueueRow {
-        QWidget *widget;
-        QLabel *state, *name, *size;
+        QWidget *widget = nullptr;
+        QLabel *state = nullptr, *name = nullptr, *size = nullptr;
         QString path, title;
         qint64 bytes;
         int status;

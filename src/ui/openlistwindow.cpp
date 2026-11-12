@@ -1,4 +1,5 @@
 #include "openlistwindow.h"
+#include "openlist-files-model.h"
 #include "openlistinstaller.h"
 #include "devicemanager.h"
 #include "deviceoperationlease.h"
@@ -12,7 +13,6 @@
 #include <QShortcut>
 #include <QStyle>
 #include <QDateTime>
-#include <QElapsedTimer>
 #include <QDir>
 #include <QTime>
 #include <QFileInfo>
@@ -35,12 +35,14 @@
 #include <QScrollBar>
 #include <QScrollArea>
 #include <QSignalBlocker>
-#include <QTableWidget>
+#include <QTableView>
+#include <QStyledItemDelegate>
 #include <QVBoxLayout>
 #include <QTimer>
 #include <algorithm>
 #include <functional>
 #include <memory>
+#include <utility>
 
 namespace {
 constexpr int SelectionRowHeight = 26;
@@ -76,19 +78,19 @@ void stylePill(QLabel *pill, const QString &text, const QString &fg, const QStri
 }
 // 点击语义：普通单击只保留当前资源；只有按住 Ctrl 才切换多选。
 // Shift 不参与范围选择，避免出现未按 Ctrl 的多选。
-class OpenListFilesTable final : public QTableWidget {
+class OpenListFilesTable final : public QTableView {
 public:
-    explicit OpenListFilesTable(QWidget *parent = nullptr) : QTableWidget(parent) {}
+    explicit OpenListFilesTable(QWidget *parent = nullptr) : QTableView(parent) {}
     std::function<void()> selectionWillBeReplaced;
     std::function<void()> folderPressed, folderDoubleClicked;
 protected:
     void mousePressEvent(QMouseEvent *event) override {
-        if (event->button() != Qt::LeftButton) { QTableWidget::mousePressEvent(event); return; }
+        if (event->button() != Qt::LeftButton) { QTableView::mousePressEvent(event); return; }
         const bool extend = event->modifiers().testFlag(Qt::ControlModifier);
         const QModelIndex index = indexAt(event->position().toPoint());
-        auto *nameItem = index.isValid() ? item(index.row(), 0) : nullptr;
-        if (nameItem && nameItem->data(Qt::UserRole + 1).toBool() && folderPressed) folderPressed();
-        if (!extend && nameItem && nameItem->flags().testFlag(Qt::ItemIsSelectable)) {
+        const auto nameItem = index.isValid() ? model()->index(index.row(), 0) : QModelIndex();
+        if (nameItem.isValid() && nameItem.data(OpenListFilesModel::DirectoryRole).toBool() && folderPressed) folderPressed();
+        if (!extend && nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
             if (selectionWillBeReplaced) selectionWillBeReplaced();
             clearSelection();
         }
@@ -96,30 +98,30 @@ protected:
             QMouseEvent normalized(event->type(), event->position(), event->globalPosition(),
                                    event->button(), event->buttons(),
                                    extend ? Qt::ControlModifier : Qt::NoModifier, event->pointingDevice());
-            QTableWidget::mousePressEvent(&normalized);
+            QTableView::mousePressEvent(&normalized);
             return;
         }
-        QTableWidget::mousePressEvent(event);
+        QTableView::mousePressEvent(event);
     }
     void mouseDoubleClickEvent(QMouseEvent *event) override {
         const auto index = indexAt(event->position().toPoint());
-        const auto *name = index.isValid() ? item(index.row(), 0) : nullptr;
-        if (event->button() == Qt::LeftButton && name && name->data(Qt::UserRole + 1).toBool()) {
+        const auto name = index.isValid() ? model()->index(index.row(), 0) : QModelIndex();
+        if (event->button() == Qt::LeftButton && name.data(OpenListFilesModel::DirectoryRole).toBool()) {
             if (folderDoubleClicked) folderDoubleClicked();
-            emit cellDoubleClicked(index.row(), index.column());
+            emit doubleClicked(index);
             event->accept();
             return;
         }
-        QTableWidget::mouseDoubleClickEvent(event);
+        QTableView::mouseDoubleClickEvent(event);
     }
     void keyPressEvent(QKeyEvent *event) override {
         const bool control = event->modifiers().testFlag(Qt::ControlModifier);
         // 空格在没有 Ctrl 时只切换当前文件，不允许累积多选；Ctrl+空格保留切换语义。
         if (event->key() == Qt::Key_Space && !control) {
-            const int row = currentRow();
-            auto *nameItem = row >= 0 ? item(row, 0) : nullptr;
-            if (nameItem && nameItem->flags().testFlag(Qt::ItemIsSelectable)) {
-                const bool wasSelected = nameItem->isSelected();
+            const int row = currentIndex().row();
+            const auto nameItem = model()->index(row, 0);
+            if (nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
+                const bool wasSelected = selectionModel()->isSelected(nameItem);
                 if (selectionWillBeReplaced) selectionWillBeReplaced();
                 clearSelection();
                 if (!wasSelected) selectRow(row);
@@ -131,10 +133,10 @@ protected:
         if (!control && event->modifiers().testFlag(Qt::ShiftModifier)) {
             QKeyEvent normalized(event->type(), event->key(), event->modifiers() & ~Qt::ShiftModifier,
                                  event->text(), event->isAutoRepeat(), event->count());
-            QTableWidget::keyPressEvent(&normalized);
+            QTableView::keyPressEvent(&normalized);
             return;
         }
-        QTableWidget::keyPressEvent(event);
+        QTableView::keyPressEvent(event);
     }
 };
 }
@@ -406,6 +408,18 @@ void OpenListWindow::setupUi() {
     cardLayout->addWidget(caption);
 
     auto *table = new OpenListFilesTable(card); m_table = table;
+    m_filesModel = new OpenListFilesModel(table);
+    table->setModel(m_filesModel);
+    table->setItemDelegate(new QStyledItemDelegate(table));
+    m_filesModel->iconForEntry = [this](bool directory, const QString &name) {
+        static const QColor green(0x16, 0xA3, 0x4A), amber(0xD9, 0x77, 0x06);
+        if (directory) return glyphPixmap(QStringLiteral("folder"), QColor("#2F80ED"), 20);
+        const QString lower = name.toLower();
+        const QColor tone = lower.endsWith(QStringLiteral(".apk")) ? green
+            : lower.endsWith(QStringLiteral(".zip")) ? QColor("#2F80ED")
+            : lower.endsWith(QStringLiteral(".sh")) ? amber : QColor("#647585");
+        return glyphPixmap(QStringLiteral("file"), tone, 20);
+    };
     // 未按 Ctrl 的普通单击只保留当前文件；勾选顺序在选中状态变化时记录。
     table->selectionWillBeReplaced = [this] {
         m_selectedPaths.clear();
@@ -420,8 +434,6 @@ void OpenListWindow::setupUi() {
     };
     table->setObjectName("openListFiles");
     // 与旧版一致的 4 列：名称（类型图标 + 原生复选框）/ 目录 / 大小 / 更新。
-    table->setColumnCount(4);
-    table->setHorizontalHeaderLabels({QStringLiteral("名称"),QStringLiteral("目录"),QStringLiteral("大小"),QStringLiteral("更新")});
     table->horizontalHeader()->hide(); table->verticalHeader()->hide();
     table->verticalHeader()->setDefaultSectionSize(44);
     table->setSelectionBehavior(QAbstractItemView::SelectRows); table->setSelectionMode(QAbstractItemView::ExtendedSelection);
@@ -440,31 +452,29 @@ void OpenListWindow::setupUi() {
 
     connect(m_search,&QLineEdit::textChanged,this,[this,searchKbd] {
         searchKbd->setVisible(m_search->text().isEmpty());
-        ++m_renderGeneration;
-        setRendering(true);
         m_renderTimer->stop();
         m_searchTimer->start();
+        updateFilesEnabled();
     });
-    connect(table,&QTableWidget::cellDoubleClicked,this,[this](int row,int) { activate(row); });
+    connect(table,&QTableView::doubleClicked,this,[this](const QModelIndex &index) { activate(index.row()); });
     // 选中状态以 remotePath 集合为准：切换目录 / 搜索后重新渲染时回显，跨目录保留。
     connect(table->selectionModel(), &QItemSelectionModel::selectionChanged, this,
             [this](const QItemSelection &selected, const QItemSelection &deselected) {
-        if (m_rendering) return;
-        const QSignalBlocker blocker(m_table);
+        if (m_searchTimer->isActive()) return;
         const bool duplicatePaths = m_entryIndex.size() != m_entries.size();
         QSet<QString> removedPaths;
         const auto apply = [this, duplicatePaths, &removedPaths](const QItemSelection &changes, bool checked) {
             for (const auto &range : changes) {
                 if (range.left() > 0) continue;
+                m_filesModel->setCheckedRange(range.top(), range.bottom(), checked);
                 for (int row = range.top(); row <= range.bottom(); ++row) {
-                    auto *item = m_table->item(row, 0);
-                    if (!item) continue;
+                    const auto item = m_filesModel->index(row, 0);
+                    if (!item.isValid()) continue;
                     m_selectedVisibleRows += checked ? 1 : -1;
-                    item->setCheckState(checked ? Qt::Checked : Qt::Unchecked);
                     if (duplicatePaths) continue;
-                    const int index = item->data(Qt::UserRole).toInt();
+                    const int index = item.data(OpenListFilesModel::EntryIndexRole).toInt();
                     if (index < 0 || index >= m_entries.size()) continue;
-                    const auto &path = m_entries[index].remotePath;
+                    const auto &path = m_entries.at(index).remotePath;
                     if (checked) markSelected(path);
                     else if (m_selectedPaths.remove(path)) removedPaths.insert(path);
                 }
@@ -485,35 +495,34 @@ void OpenListWindow::setupUi() {
         // Legacy snapshots can contain duplicate paths. Retain their row-order
         // resolution while normal listings only visit the changed rows.
         if (duplicatePaths) {
-            for (int row = 0; row < m_table->rowCount(); ++row) {
-                const auto *item = m_table->item(row, 0);
-                if (!item) continue;
-                const int index = item->data(Qt::UserRole).toInt();
+            for (int row = 0; row < m_filesModel->rowCount(); ++row) {
+                const auto item = m_filesModel->index(row, 0);
+                const int index = item.data(OpenListFilesModel::EntryIndexRole).toInt();
                 if (index < 0 || index >= m_entries.size()) continue;
-                const auto &path = m_entries[index].remotePath;
-                if (item->isSelected()) markSelected(path);
+                const auto &path = m_entries.at(index).remotePath;
+                if (m_table->selectionModel()->isSelected(item)) markSelected(path);
                 else markDeselected(path);
             }
         }
         scheduleSelectionUpdate();
     });
     // 点击原生复选框：把勾选状态同步为该行的选中状态（选中集合仍是唯一真源）。
-    connect(table,&QTableWidget::itemChanged,this,[this](QTableWidgetItem *item) {
-        if (m_rendering || !item || item->column() != 0) return;
-        const int index = item->data(Qt::UserRole).toInt();
+    m_filesModel->checkStateChanged = [this](int row, bool checked) {
+        if (m_searchTimer->isActive()) return;
+        const auto item = m_filesModel->index(row, 0);
+        const int index = item.data(OpenListFilesModel::EntryIndexRole).toInt();
         if (index < 0 || index >= m_entries.size()) return;
-        const bool checked = item->checkState() == Qt::Checked;
-        if (checked != item->isSelected()) {
-            const QSignalBlocker blocker(m_table);
+        if (checked != m_table->selectionModel()->isSelected(item)) {
             // selectionChanged updates the business state synchronously.
-            item->setSelected(checked);
+            m_table->selectionModel()->select(item, (checked ? QItemSelectionModel::Select : QItemSelectionModel::Deselect)
+                                               | QItemSelectionModel::Rows);
             // A checkbox directly chooses its path, including legacy duplicate
             // rows whose normal selection changes use row-order resolution.
-            if (checked) markSelected(m_entries[index].remotePath);
-            else markDeselected(m_entries[index].remotePath);
+            if (checked) markSelected(m_entries.at(index).remotePath);
+            else markDeselected(m_entries.at(index).remotePath);
             scheduleSelectionUpdate();
         }
-    });
+    };
     connect(m_up, &QPushButton::clicked, this, [this] {
         if (m_busy) return;
         const int slash = m_currentDirectory.lastIndexOf('/');
@@ -521,7 +530,7 @@ void OpenListWindow::setupUi() {
         m_search->clear(); render();
     });
     connect(m_selectAll,&QPushButton::clicked,this,[this] {
-        if (m_selectedVisibleRows == m_table->rowCount()) m_table->clearSelection();
+        if (m_selectedVisibleRows == m_filesModel->rowCount()) m_table->clearSelection();
         else m_table->selectAll();
     });
     bodyLayout->addWidget(card,1);
@@ -637,7 +646,7 @@ void OpenListWindow::setupUi() {
     m_runFileName = new QLabel(m_runView); m_runFileName->setStyleSheet("font-size:11px;font-weight:600;color:#455B71;");
     m_runFileSub = new QLabel(m_runView); m_runFileSub->setStyleSheet("font-size:9px;color:#9AAABB;");
     runFileBox->addWidget(m_runFileName); runFileBox->addWidget(m_runFileSub);
-    m_runPercent = new QLabel(m_runView); m_runPercent->setStyleSheet("font-size:22px;font-weight:600;color:#2F80ED;");
+    m_runPercent = new QLabel(m_runView); m_runPercent->setStyleSheet(QStringLiteral("font-size:22px;font-weight:600;color:#2F80ED;"));
     runCurrent->addWidget(m_runTile); runCurrent->addLayout(runFileBox,1); runCurrent->addWidget(m_runPercent,0,Qt::AlignTop);
     runLayout->addLayout(runCurrent);
     m_progress = new QProgressBar(m_runView); m_progress->setObjectName("openListProgress");
@@ -816,7 +825,7 @@ void OpenListWindow::setupUi() {
         m_search->setFocus(Qt::ShortcutFocusReason);
     });
 
-    setStyleSheet(R"(
+    setStyleSheet(QStringLiteral(R"(
         QWidget#openListWindow { background:#F4F8FC; }
         QFrame#openListHeader { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #EAFFFFFF,stop:1 #ADFCFEFF); border-bottom:1px solid #E2ECF6; }
         QLabel#openListBrandMark { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #62A8FF,stop:0.48 #3383F3,stop:1 #1F68DA); border-radius:13px; }
@@ -841,11 +850,11 @@ void OpenListWindow::setupUi() {
         QPushButton#openListSelectAll { color:#7C90A5; border:1px solid #E4EDF6; background:#F8FBFE; border-radius:9px; padding:2px 8px; font-size:9px; font-weight:600; }
         QPushButton#openListSelectAll:hover { color:#2F80ED; border-color:#CFE4FB; background:#F1F8FF; }
         QPushButton#openListSelectAll:checked { color:#2F80ED; border-color:#BCD9F9; background:#ECF5FF; }
-        QTableWidget#openListFiles { background:#FFFFFF; color:#293C52; border:0; gridline-color:transparent; font-size:12.5px; }
-        QTableWidget#openListFiles::item { padding:4px 6px; }
-        QTableWidget#openListFiles::item:hover { background:#F8FBFF; }
-        QTableWidget#openListFiles::item:selected { background:#F2F8FF; color:#293C52; }
-        QTableWidget#openListFiles::item:disabled { color:#B7C6D5; }
+        QTableView#openListFiles { background:#FFFFFF; color:#293C52; border:0; gridline-color:transparent; font-size:12.5px; }
+        QTableView#openListFiles::item { padding:4px 6px; }
+        QTableView#openListFiles::item:hover { background:#F8FBFF; }
+        QTableView#openListFiles::item:selected { background:#F2F8FF; color:#293C52; }
+        QTableView#openListFiles::item:disabled { color:#B7C6D5; }
         QFrame#openListCardFooter { background:#FDFEFE; border-top:1px solid #EFF5FA; }
         QLabel#openListStatusPill { font-size:9.5px; font-weight:600; padding:0 9px; }
         QFrame#openListSelectionEmpty { border:1px dashed #DCE8F5; border-radius:10px; background:#FAFDFF; }
@@ -901,7 +910,7 @@ void OpenListWindow::setupUi() {
         QPlainTextEdit#openListLog QScrollBar::handle:vertical { background:#2A4057; }
         QProgressBar#openListProgress { border:0; background:#EAF2FA; border-radius:3px; min-height:6px; max-height:6px; }
         QProgressBar#openListProgress::chunk { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #4D9CFF,stop:0.6 #2F80ED,stop:1 #2476E7); border-radius:3px; }
-    )");
+    )"));
     updateDrawerGeometry();
     updateRecent();
 }
@@ -956,10 +965,10 @@ void OpenListWindow::refresh() {
     m_service->refresh();
 }
 void OpenListWindow::setListingEntries(const QList<OpenList::Entry> &entries) {
-    m_displayEntries.clear();
+    ++m_listingRevision;
     m_entries = entries;
     m_entryPaths.clear();
-    for (const auto &entry : m_entries) m_entryPaths.insert(entry.remotePath);
+    for (const auto &entry : std::as_const(m_entries)) m_entryPaths.insert(entry.remotePath);
     rebuildEntryIndexes();
 }
 void OpenListWindow::rebuildEntryIndexes() {
@@ -967,7 +976,7 @@ void OpenListWindow::rebuildEntryIndexes() {
     m_childrenByParent.clear();
     m_entryIndex.reserve(m_entries.size());
     for (int index = 0; index < m_entries.size(); ++index) {
-        const auto &entry = m_entries[index];
+        const auto &entry = m_entries.at(index);
         // 展示层保留重复路径的原始条目；索引只记录首个，用于选中项定位。
         if (!m_entryIndex.contains(entry.remotePath)) m_entryIndex.insert(entry.remotePath, index);
         m_childrenByParent[relativeParent(entry.relativePath)].append(index);
@@ -984,7 +993,7 @@ bool OpenListWindow::appendListingEntries(const QList<OpenList::Entry> &entries)
         m_childrenByParent[relativeParent(entry.relativePath)].append(index);
         changed = true;
     }
-    if (changed) m_displayEntries.clear();
+    if (changed) ++m_listingRevision;
     return changed;
 }
 void OpenListWindow::pruneSelection() {
@@ -1002,126 +1011,49 @@ void OpenListWindow::pruneSelection() {
 void OpenListWindow::render(bool preserveScroll) {
     m_renderTimer->stop();
     m_searchTimer->stop();
-    const quint64 generation = ++m_renderGeneration;
-    const QLocale locale;
-    if (locale != m_displayLocale || m_listingComplete != m_displayListingComplete) m_displayEntries.clear();
-    m_displayLocale = locale;
-    m_displayListingComplete = m_listingComplete;
-    auto *table = m_table;
-    m_renderScrollValue = preserveScroll ? table->verticalScrollBar()->value() : 0;
+    const int scrollValue = preserveScroll ? m_table->verticalScrollBar()->value() : 0;
     const auto filter = m_search->text().trimmed();
-    m_visibleEntries.clear();
+    QList<int> visibleEntries;
     if (filter.isEmpty()) {
-        m_visibleEntries = m_childrenByParent.value(m_currentDirectory);
+        visibleEntries = m_childrenByParent.value(m_currentDirectory);
     } else {
-        m_visibleEntries.reserve(m_entries.size());
+        visibleEntries.reserve(m_entries.size());
         for (int index = 0; index < m_entries.size(); ++index)
-            if (m_entries[index].relativePath.contains(filter, Qt::CaseInsensitive)) m_visibleEntries.append(index);
+            if (m_entries.at(index).relativePath.contains(filter, Qt::CaseInsensitive)) visibleEntries.append(index);
     }
-    setRendering(true);
-    m_selectedVisibleRows = 0;
     {
-        const QSignalBlocker blocker(table);
-        table->clearSelection();
-        // Keep existing items: repeated searches and listing snapshots reuse allocations.
-        table->setRowCount(m_visibleEntries.size());
+        // Reset and restore view selection without changing the cross-directory business state.
+        const QSignalBlocker blocker(m_table->selectionModel());
+        m_filesModel->setRows(m_entries, visibleEntries, m_childrenByParent, m_selectedPaths,
+                              m_listingComplete, m_listingRevision);
+        QItemSelection selection;
+        int first = -1;
+        for (int row = 0; row <= visibleEntries.size(); ++row) {
+            const bool checked = row < visibleEntries.size() && m_filesModel->isChecked(row);
+            if (checked && first < 0) first = row;
+            if (!checked && first >= 0) {
+                selection.select(m_filesModel->index(first, 0), m_filesModel->index(row - 1, 3));
+                first = -1;
+            }
+        }
+        m_table->selectionModel()->select(selection, QItemSelectionModel::Select);
+        m_selectedVisibleRows = m_filesModel->checkedRowCount();
     }
-    m_nextRenderRow = 0;
+    m_table->verticalScrollBar()->setValue(scrollValue);
     m_up->setEnabled(!m_busy && !m_currentDirectory.isEmpty());
     m_directory->setText(m_currentDirectory.isEmpty() ? QStringLiteral("秋白工作室")
                                                      : QStringLiteral("秋白工作室 / %1").arg(m_currentDirectory));
-    fillRenderRows(generation);
-}
-
-void OpenListWindow::setRendering(bool rendering) {
-    m_rendering = rendering;
-    // Keep one repaint boundary across all batches instead of redrawing the
-    // entire table after every small group of rows.
-    m_table->setUpdatesEnabled(!rendering);
-    m_table->setEnabled(!m_busy && !rendering);
-    m_selectAll->setEnabled(!m_busy && !rendering);
-    m_installSelected->setEnabled(!m_busy && !rendering);
-    m_transferSelected->setEnabled(!m_busy && !rendering);
-    m_transferDesktop->setEnabled(!m_busy && !rendering);
-}
-
-const OpenListWindow::DisplayEntry &OpenListWindow::displayEntry(int index) const {
-    auto cached = m_displayEntries.constFind(index);
-    if (cached != m_displayEntries.cend()) return cached.value();
-    const auto &entry = m_entries.at(index);
-    DisplayEntry display;
-    display.parent = relativeParent(entry.relativePath);
-    if (display.parent.isEmpty()) display.parent = QStringLiteral("根目录");
-    if (entry.directory) {
-        const int children = m_childrenByParent.value(entry.relativePath).size();
-        display.size = !m_listingComplete && children == 0 ? QStringLiteral("—") : QStringLiteral("%1 项").arg(children);
-    } else {
-        display.size = entry.size < 0 ? QStringLiteral("未知") : m_displayLocale.formattedDataSize(entry.size);
-    }
-    const auto date = QDateTime::fromString(entry.modified, Qt::ISODateWithMs).toLocalTime();
-    display.date = date.isValid() ? date.toString(QStringLiteral("MM-dd HH:mm")) : QStringLiteral("—");
-    if (date.isValid()) display.dateTooltip = date.toString(QStringLiteral("yyyy-MM-dd HH:mm"));
-    return m_displayEntries.insert(index, display).value();
-}
-
-void OpenListWindow::fillRenderRows(quint64 generation) {
-    if (generation != m_renderGeneration) return;
-    auto *table = m_table;
-    const QSignalBlocker blocker(table);
-    QElapsedTimer budget;
-    budget.start();
-    int filled = 0;
-    while (m_nextRenderRow < m_visibleEntries.size()) {
-        const int row = m_nextRenderRow++;
-        const int index = m_visibleEntries[row];
-        const auto &entry = m_entries[index];
-        auto cell = [table, row](int column, const QString &text) {
-            auto *item = table->item(row, column);
-            if (!item) { item = new QTableWidgetItem; table->setItem(row, column, item); }
-            item->setText(text);
-            item->setSelected(false);
-            return item;
-        };
-        auto *name = cell(0, entry.name);
-        // 目录行 accent 蓝文件夹图标；文件按类型着色（APK 绿 / ZIP 蓝 / SH 琥珀 / 其他墨灰）。
-        if (entry.directory) {
-            name->setIcon(glyphPixmap(QStringLiteral("folder"), QColor(QStringLiteral("#2F80ED")), 20));
-        } else {
-            const QString lower = entry.name.toLower();
-            QString tone = QStringLiteral("#647585");
-            if (lower.endsWith(QStringLiteral(".apk"))) tone = QStringLiteral("#16A34A");
-            else if (lower.endsWith(QStringLiteral(".zip"))) tone = QStringLiteral("#2F80ED");
-            else if (lower.endsWith(QStringLiteral(".sh"))) tone = QStringLiteral("#D97706");
-            name->setIcon(glyphPixmap(QStringLiteral("file"), QColor(tone), 20));
-        }
-        name->setData(Qt::UserRole,index); name->setToolTip(entry.relativePath);
-        name->setData(Qt::UserRole + 1, entry.directory);
-        name->setFlags(name->flags() | Qt::ItemIsUserCheckable);
-        name->setCheckState(m_selectedPaths.contains(entry.remotePath) ? Qt::Checked : Qt::Unchecked);
-        const auto &display = displayEntry(index);
-        auto *dirItem = cell(1, display.parent);
-        dirItem->setForeground(QColor("#5E7287")); dirItem->setToolTip(display.parent);
-        auto *sizeItem = cell(2, display.size);
-        sizeItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        sizeItem->setForeground(QColor("#5E7287")); sizeItem->setToolTip(display.size);
-        auto *dateItem = cell(3, display.date);
-        dateItem->setTextAlignment(Qt::AlignRight | Qt::AlignVCenter);
-        dateItem->setForeground(QColor("#9BABBB")); dateItem->setToolTip(display.dateTooltip);
-        if (m_selectedPaths.contains(entry.remotePath)) {
-            for (int col=0;col<4;++col) table->item(row,col)->setSelected(true);
-            ++m_selectedVisibleRows;
-        }
-        ++filled;
-        // Small lists stay immediate; larger lists yield before delaying input.
-        if (m_visibleEntries.size() > 32 && (filled >= 128 || budget.elapsed() >= 4)) break;
-    }
-    if (m_nextRenderRow < m_visibleEntries.size()) {
-        QTimer::singleShot(0, this, [this, generation] { fillRenderRows(generation); });
-        return;
-    }
-    table->verticalScrollBar()->setValue(m_renderScrollValue);
-    setRendering(false);
+    updateFilesEnabled();
     updateCount();
+}
+
+void OpenListWindow::updateFilesEnabled() {
+    const bool enabled = !m_busy && !m_searchTimer->isActive();
+    m_table->setEnabled(enabled);
+    m_selectAll->setEnabled(enabled);
+    m_installSelected->setEnabled(enabled);
+    m_transferSelected->setEnabled(enabled);
+    m_transferDesktop->setEnabled(enabled);
 }
 void OpenListWindow::updateCount() {
     m_selectionTimer->stop();
@@ -1133,11 +1065,11 @@ void OpenListWindow::updateCount() {
         const int index = m_entryIndex.value(path, -1);
         if (index < 0) continue;
         m_pickedPaths.append(path);
-        const auto &entry = m_entries[index];
+        const auto &entry = m_entries.at(index);
         if (entry.size >= 0) total += entry.size; else unknown = true;
     }
     const auto filter = m_search->text().trimmed();
-    const int rows = m_table->rowCount();
+    const int rows = m_filesModel->rowCount();
     m_pill->setText(rows > 0 ? QStringLiteral("%1 项").arg(rows) : QStringLiteral("—"));
     if (rows == 0) m_count->setText(filter.isEmpty() ? QStringLiteral("暂无资源") : QStringLiteral("没有匹配的资源"));
     else if (m_selectedPaths.isEmpty()) m_count->setText(QStringLiteral("共 %1 项资源").arg(rows));
@@ -1149,10 +1081,10 @@ void OpenListWindow::updateCount() {
     updateSelectionPanel(total, unknown);
 }
 void OpenListWindow::activate(int row) {
-    if (m_busy || m_rendering || row < 0 || row >= m_table->rowCount() || !m_table->item(row,0)) return;
-    const int index = m_table->item(row,0)->data(Qt::UserRole).toInt();
+    if (m_busy || m_searchTimer->isActive() || row < 0 || row >= m_filesModel->rowCount()) return;
+    const int index = m_filesModel->index(row, 0).data(OpenListFilesModel::EntryIndexRole).toInt();
     if (index < 0 || index >= m_entries.size()) return;
-    const auto entry = m_entries[index];
+    const auto entry = m_entries.at(index);
     if (entry.directory) {
         m_currentDirectory = entry.relativePath; m_search->clear(); render(); return;
     }
@@ -1165,7 +1097,7 @@ void OpenListWindow::appendSelection(const OpenList::Entry &selection, const QSt
     if (!targetPath.isEmpty()) m_transferPaths.insert(selection.remotePath, targetPath);
     if (selection.directory) {
         for (int index : m_childrenByParent.value(selection.relativePath)) {
-            const auto &child = m_entries[index];
+            const auto &child = m_entries.at(index);
             appendSelection(child, targetPath + '/' + child.name, paths);
         }
     }
@@ -1186,12 +1118,12 @@ void OpenListWindow::clearSelectionState() {
     updateCount();
 }
 void OpenListWindow::startSelection(BatchMode mode) {
-    if (m_busy || m_rendering) return;
+    if (m_busy || m_searchTimer->isActive()) return;
     QList<OpenList::Entry> selected;
     // 按勾选顺序收集，而不是按服务器列表顺序；批量下载和安装都沿用该顺序。
     for (const auto &path : m_selectionOrder) {
         const int index = m_entryIndex.value(path, -1);
-        if (index >= 0 && m_selectedPaths.contains(path)) selected.append(m_entries[index]);
+        if (index >= 0 && m_selectedPaths.contains(path)) selected.append(m_entries.at(index));
     }
     if (selected.isEmpty()) log(QStringLiteral("请先选择文件或文件夹；单击单选，按住 Ctrl 点击可多选。"));
     else startBatch(selected, mode);
@@ -1386,7 +1318,7 @@ void OpenListWindow::advanceBatch() {
 void OpenListWindow::setBusy(bool busy) {
     clearRunProgress();
     m_busy = busy; m_refresh->setEnabled(!busy && m_pending == 0); m_installSelected->setEnabled(!busy); m_transferSelected->setEnabled(!busy); m_transferDesktop->setEnabled(!busy); m_installMt->setEnabled(!busy);
-    setRendering(m_rendering); m_search->setEnabled(!busy); m_up->setEnabled(!busy && !m_currentDirectory.isEmpty());
+    updateFilesEnabled(); m_search->setEnabled(!busy); m_up->setEnabled(!busy && !m_currentDirectory.isEmpty());
     m_cancel->setEnabled(busy && m_downloading);
     if (busy) {
         stylePill(m_statusPill, QStringLiteral("● 执行中"), "#B27317", "#FFF8EC", "#F8E9CE");
@@ -1562,7 +1494,7 @@ void OpenListWindow::updateSelectionPanel(qint64 total, bool unknown) {
         m_selectionScroll->setMaximumHeight(0);
     }
     updateSelectionRows();
-    m_selectAll->setChecked(m_table->rowCount() > 0 && m_selectedVisibleRows == m_table->rowCount());
+    m_selectAll->setChecked(m_filesModel->rowCount() > 0 && m_selectedVisibleRows == m_filesModel->rowCount());
 }
 
 void OpenListWindow::updateSelectionRows() {
@@ -1592,7 +1524,7 @@ void OpenListWindow::updateSelectionRows() {
         // Resolve by path: a newer listing may reorder entries before feedback runs.
         const int index = m_entryIndex.value(m_pickedPaths[first + i], -1);
         if (index < 0 || index >= m_entries.size()) { row.widget->hide(); continue; }
-        const auto &entry = m_entries[index];
+        const auto &entry = m_entries.at(index);
         row.widget->setGeometry(0, SelectionTopMargin + (first + i) * stride,
                                 m_selectionList->width(), SelectionRowHeight);
         row.tile->setPixmap(typeTilePixmap(entry, 20));

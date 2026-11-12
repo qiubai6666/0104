@@ -25,7 +25,8 @@
 #include <QDir>
 #include "ougaziparchive.h"
 
-class ZipEntryRow;
+class QListView;
+class PayloadZipModel;
 
 struct PayloadExtractionResult {
     QString error;
@@ -96,9 +97,6 @@ private:
     void startLocalPreparation(const QString &path, const QStringList &targets);
     void enterZipMode(const QVector<OugaZipEntry> &entries, const QString &source);
     void leaveZipMode();
-    void rebuildZipRows();
-    void appendZipRows(quint64 generation);
-    void clearZipRows();
     void updateZipSelection();
     QStringList selectedZipNames() const;
     void startZipDownload(const QString &source, const QStringList &names);
@@ -121,19 +119,15 @@ private:
     QLabel *infoLabel = nullptr;
 
     QWidget *zipPanel = nullptr;
-    QWidget *zipRowsHost = nullptr;
-    QVBoxLayout *zipRowsLayout = nullptr;
+    QListView *zipList = nullptr;
+    PayloadZipModel *m_zipModel = nullptr;
     QLabel *zipNoticeLabel = nullptr;
     QLabel *zipCountLabel = nullptr;
     QLabel *zipTotalLabel = nullptr;
     QPushButton *zipSelectAllButton = nullptr;
     QPushButton *zipClearButton = nullptr;
-    QVector<ZipEntryRow *> m_zipRows;
-    QVector<OugaZipEntry> m_zipEntries;
     QString m_zipSource;
     bool m_zipMode = false;
-    bool m_zipBuilding = false;
-    quint64 m_zipBuildGeneration = 0;
     int m_zipPanelIndex = -1;
     int m_stretchIndex = -1;
 
