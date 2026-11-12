@@ -8,7 +8,6 @@
 #include <QApplication>
 #include <QClipboard>
 #include <QProgressBar>
-#include <QGraphicsDropShadowEffect>
 #include <QRegularExpressionValidator>
 #include <QScrollArea>
 #include <QStackedWidget>
@@ -797,12 +796,6 @@ void WirelessCastWindow::buildPairSheet()
     bodyLayout->addWidget(note);
     layout->addWidget(body);
 
-    auto *shadow = new QGraphicsDropShadowEffect(sheet);
-    shadow->setBlurRadius(30);
-    shadow->setOffset(0, -6);
-    shadow->setColor(QColor(25, 55, 75, 64));
-    sheet->setGraphicsEffect(shadow);
-
     overlay->setSheet(sheet);
 }
 
@@ -993,12 +986,6 @@ void WirelessCastWindow::buildHelpSheet()
     connect(m_helpDoneButton, &QPushButton::clicked, this, &WirelessCastWindow::closeHelpSheet);
     footerLayout->addWidget(m_helpDoneButton);
     layout->addWidget(footer);
-
-    auto *shadow = new QGraphicsDropShadowEffect(sheet);
-    shadow->setBlurRadius(30);
-    shadow->setOffset(0, -6);
-    shadow->setColor(QColor(25, 55, 75, 64));
-    sheet->setGraphicsEffect(shadow);
 
     overlay->setSheet(sheet);
 }

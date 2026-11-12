@@ -20,7 +20,6 @@
 #include <QEvent>
 #include <QFocusEvent>
 #include <QFrame>
-#include <QGraphicsDropShadowEffect>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QHideEvent>

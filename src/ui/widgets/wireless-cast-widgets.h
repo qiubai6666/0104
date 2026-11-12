@@ -4,6 +4,7 @@
 #include "../uihelper.h"
 #include "status-pill.h"
 #include "../../app/apptheme.h"
+#include <QEvent>
 #include <QFrame>
 #include <QHideEvent>
 #include <QHBoxLayout>
@@ -388,18 +389,42 @@ public:
     {
         m_sheet = sheet;
         m_layout->addWidget(sheet);
+        sheet->installEventFilter(this);
     }
 
     std::function<void()> onDismiss;
 
 protected:
+    bool eventFilter(QObject *watched, QEvent *event) override
+    {
+        if (watched == m_sheet && (event->type() == QEvent::Move
+            || event->type() == QEvent::Resize || event->type() == QEvent::Show
+            || event->type() == QEvent::Hide)) {
+            // 配对错误改变弹层高度时，阴影也要覆盖到新的顶边。
+            update();
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         // 直角遮罩会涂到面板圆角之外，把窗口底部画成方的。
         const QRectF glass = QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75);
-        painter.fillPath(bottomRoundedPath(glass, surfaceRadius(this)), QColor(22, 38, 52, 77));
+        const QPainterPath clip = bottomRoundedPath(glass, surfaceRadius(this));
+        painter.fillPath(clip, QColor(22, 38, 52, 77));
+        if (m_sheet && m_sheet->isVisible()) {
+            // 子树 graphics effect 在缩放代理内会错用离屏坐标；阴影直接随遮罩绘制。
+            painter.setClipPath(clip);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush(QColor(25, 55, 75, 3));
+            const QRectF shadow = QRectF(m_sheet->geometry()).translated(0, -6);
+            for (int spread = 12; spread > 0; --spread) {
+                painter.drawRoundedRect(shadow.adjusted(-spread, -spread, spread, spread),
+                                        20 + spread, 20 + spread);
+            }
+        }
     }
 
     void mousePressEvent(QMouseEvent *event) override

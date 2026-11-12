@@ -1827,6 +1827,82 @@ private slots:
         QCOMPARE(page.m_ipEdit->text(), QStringLiteral("192.168.1.99"));
         QVERIFY(adbCommands(QStringLiteral("mdns")).isEmpty());
     }
+    void wirelessSheetsRenderWithinBounds_data() {
+        QTest::addColumn<bool>("help");
+        QTest::addColumn<bool>("pairError");
+        QTest::newRow("pair") << false << false;
+        QTest::newRow("pair-error") << false << true;
+        QTest::newRow("help") << true << false;
+    }
+    void wirelessSheetsRenderWithinBounds() {
+        QFETCH(bool, help);
+        QFETCH(bool, pairError);
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        menu.wirelessCastEntry->click();
+        auto *page = menu.wirelessCastWindow;
+        QVERIFY(page);
+        page->m_discovery->stop();
+        if (help) {
+            page->openHelpSheet();
+        } else {
+            page->openPairSheet();
+            page->m_pairAddressEdit->setText(QStringLiteral("192.168.31.164:37105"));
+            page->m_pairCodeEdit->setText(QStringLiteral("482913"));
+            page->m_pairAddressEdit->selectAll();
+            if (pairError)
+                page->setPairError(QStringLiteral("配对失败，请检查配对地址和配对码"));
+        }
+        QCoreApplication::processEvents();
+        auto *overlay = help ? page->m_helpOverlay : page->m_pairOverlay;
+        auto *sheet = help ? page->m_helpSheet : page->m_pairSheet;
+        QVERIFY(overlay->isVisible());
+        QCOMPARE(menu.contentView->contentScale(), qreal(0.95));
+        QList<QWidget *> controls;
+        if (help) {
+            controls = {page->m_helpCloseButton, page->m_helpDoneButton,
+                sheet->findChild<QWidget *>(QStringLiteral("wirelessHelpScroll"))};
+        } else {
+            controls = {page->m_pairAddressEdit->parentWidget(),
+                page->m_pairCodeEdit->parentWidget(), page->m_pairButton,
+                page->m_pairCloseButton,
+                sheet->findChild<QWidget *>(QStringLiteral("wirelessPairNote"))};
+            if (pairError) controls.append(page->m_pairError);
+        }
+
+        auto *view = menu.contentView;
+        const QImage rendered = menu.grab().toImage();
+        const qreal ratio = rendered.devicePixelRatio();
+        // Child graphics effects ignored the menu's 0.95 transform: geometry
+        // stayed correct while the sheet's controls painted beyond their bounds.
+        auto *button = help ? page->m_helpDoneButton : page->m_pairButton;
+        const QPoint buttonRight = view->mapFromContent(button,
+            QPoint(button->width() - 1, button->height() / 2));
+        for (int offset : {4, 6, 8}) {
+            const QPoint sample(qRound((buttonRight.x() + offset) * ratio),
+                                qRound(buttonRight.y() * ratio));
+            QVERIFY(rendered.rect().contains(sample));
+            const QColor color = rendered.pixelColor(sample);
+            QVERIFY2(color.red() > 220 && color.green() > 220 && color.blue() > 220,
+                qPrintable(QStringLiteral("Sheet button paints outside its geometry at %1,%2: %3")
+                    .arg(sample.x()).arg(sample.y()).arg(color.name())));
+        }
+
+        QCOMPARE(overlay->size(), page->size());
+        controls.prepend(sheet);
+        for (QWidget *control : controls) {
+            QVERIFY(control->isVisible());
+            const QRect bounds(control->mapTo(overlay, QPoint()), control->size());
+            QVERIFY2(overlay->rect().contains(bounds), qPrintable(
+                QStringLiteral("%1 exceeds overlay: %2,%3 %4x%5 inside %6x%7")
+                    .arg(control->objectName()).arg(bounds.x()).arg(bounds.y())
+                    .arg(bounds.width()).arg(bounds.height())
+                    .arg(overlay->width()).arg(overlay->height())));
+        }
+    }
     void wirelessPairingFlow() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
         QVERIFY(writeFile(fixturePath + "/mdns.txt",
