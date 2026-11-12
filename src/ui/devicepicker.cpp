@@ -4,9 +4,9 @@
 #include "uihelper.h"
 
 #include <QApplication>
-#include <QGraphicsDropShadowEffect>
 #include <QHBoxLayout>
 #include <QLabel>
+#include <QMouseEvent>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPropertyAnimation>
@@ -42,12 +42,6 @@ DevicePicker::DevicePicker(QWidget *parent)
     setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
 
     const bool dark = isDark();
-    auto *shadow = new QGraphicsDropShadowEffect(this);
-    shadow->setBlurRadius(34);
-    shadow->setOffset(0, 9);
-    shadow->setColor(QColor(31, 58, 84, dark ? 118 : 44));
-    setGraphicsEffect(shadow);
-
     const QColor ink = dark ? QColor("#e9edf3") : QColor("#22364a");
     const QColor faint = dark ? QColor("#7f95a6") : QColor("#95a5b2");
     const QColor accent = dark ? kAccentDark : kAccentLight;
@@ -177,7 +171,7 @@ void DevicePicker::paintEvent(QPaintEvent *)
     QPainter painter(this);
     painter.setRenderHint(QPainter::Antialiasing);
 
-    // 圆角面板与顶部指针一次成形，阴影会沿实际轮廓绘制。
+    // 圆角面板与顶部指针一次成形。
     const QRectF body = QRectF(rect()).adjusted(0.5, 6.5, -0.5, -0.5);
     QPainterPath surface;
     surface.addRoundedRect(body, 14, 14);
@@ -189,7 +183,7 @@ void DevicePicker::paintEvent(QPaintEvent *)
     const QPainterPath outline = surface.united(pointer);
 
     painter.setPen(QPen(dark ? QColor(146, 166, 181, 76) : QColor(103, 141, 164, 64), 1.0));
-    painter.setBrush(dark ? QColor(24, 36, 48, 252) : QColor(255, 255, 255, 252));
+    painter.setBrush(dark ? QColor(24, 36, 48) : QColor(Qt::white));
     painter.drawPath(outline);
 
     painter.save();
@@ -200,6 +194,17 @@ void DevicePicker::paintEvent(QPaintEvent *)
     painter.drawLine(QPointF(39, body.top() + 1.1),
                      QPointF(body.right() - 12, body.top() + 1.1));
     painter.restore();
+}
+
+void DevicePicker::mousePressEvent(QMouseEvent *event)
+{
+    // Keep blank-area presses inside this overlay and its graphics proxy.
+    event->accept();
+}
+
+void DevicePicker::mouseReleaseEvent(QMouseEvent *event)
+{
+    event->accept();
 }
 
 bool DevicePicker::isDark() const

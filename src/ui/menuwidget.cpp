@@ -359,7 +359,10 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
         auto *widget = qobject_cast<QWidget *>(watched);
         if (widget && isVisible()) {
             // 选择器展开时，面板内其他位置的点击先收起浮层，不吞掉本次点击。
-            if (devicePicker && devicePicker->isVisible()) {
+            // The viewport receives the native press before the proxy forwards
+            // it to a content widget. Wait for that mapped event before closing.
+            if (devicePicker && devicePicker->isVisible() && widget != contentView &&
+                widget != contentView->viewport()) {
                 const bool insidePicker = widget == devicePicker || devicePicker->isAncestorOf(widget);
                 const bool insideRow = widget == deviceRowButton || deviceRowButton->isAncestorOf(widget);
                 if (!insidePicker && !insideRow && isAncestorOf(widget)) closeDevicePicker();

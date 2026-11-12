@@ -7,6 +7,7 @@
 #include <QVector>
 
 class QLabel;
+class QMouseEvent;
 class QPaintEvent;
 class QPushButton;
 class QScrollArea;
@@ -37,6 +38,8 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
 
 private:
     void rebuildList();

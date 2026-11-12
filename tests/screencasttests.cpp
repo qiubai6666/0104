@@ -392,7 +392,24 @@ private slots:
         auto *second = item(QStringLiteral("serial-b"));
         QVERIFY(second);
         QCOMPARE(second->accessibleDescription(), QStringLiteral("serial-b，在线"));
-        QTest::mouseClick(second, Qt::LeftButton);
+        auto clickThroughView = [&menu](QWidget *widget, const QPoint &position) {
+            QCoreApplication::processEvents();
+            auto *view = menu.contentView;
+            const QPoint point = view->viewport()->mapFrom(&menu,
+                view->mapFromContent(widget, position));
+            QTest::mouseClick(view->viewport(), Qt::LeftButton, Qt::NoModifier, point);
+        };
+        QList<std::shared_ptr<QSignalSpy>> underlyingClicks;
+        for (auto *button : menu.buttons)
+            underlyingClicks.append(std::make_shared<QSignalSpy>(button, &QPushButton::clicked));
+        clickThroughView(menu.devicePicker, QPoint(4, menu.devicePicker->height() / 2));
+        QVERIFY(menu.devicePicker->isVisible());
+        clickThroughView(menu.deviceRowButton, menu.deviceRowButton->rect().center());
+        QVERIFY(!menu.devicePicker->isVisible());
+        clickThroughView(menu.deviceRowButton, menu.deviceRowButton->rect().center());
+        QVERIFY(menu.devicePicker->isVisible());
+        clickThroughView(second, second->rect().center());
+        for (const auto &clicks : underlyingClicks) QCOMPARE(clicks->count(), 0);
         QTRY_COMPARE(manager->deviceSerial(), QStringLiteral("serial-b"));
         QVERIFY(!menu.devicePicker->isVisible());
         QCOMPARE(menu.deviceSerialLabel->text(), QStringLiteral("serial-b"));
@@ -407,11 +424,12 @@ private slots:
         QObject owner;
         QString leaseError;
         QVERIFY2(DeviceOperationLease::acquire(&owner, &leaseError), qPrintable(leaseError));
-        menu.deviceRowButton->click();
+        clickThroughView(menu.deviceRowButton, menu.deviceRowButton->rect().center());
         QVERIFY(menu.devicePicker->isVisible());
         auto *first = item(QStringLiteral("serial-a"));
         QVERIFY(first);
-        QTest::mouseClick(first, Qt::LeftButton);
+        clickThroughView(first, first->rect().center());
+        for (const auto &clicks : underlyingClicks) QCOMPARE(clicks->count(), 0);
         QCOMPARE(manager->deviceSerial(), QStringLiteral("serial-b"));
         QVERIFY(menu.devicePicker->isVisible());
         auto *hint = menu.devicePicker->findChild<QLabel *>(QStringLiteral("devicePickerHint"));
@@ -421,6 +439,80 @@ private slots:
         QTest::keyClick(&menu, Qt::Key_Escape);
         QVERIFY(!menu.devicePicker->isVisible());
         QVERIFY(menu.isVisible());
+        clickThroughView(menu.deviceRowButton, menu.deviceRowButton->rect().center());
+        auto *close = menu.devicePicker->findChild<QPushButton *>(QStringLiteral("devicePickerClose"));
+        QVERIFY(close);
+        clickThroughView(close, close->rect().center());
+        QVERIFY(!menu.devicePicker->isVisible());
+        clickThroughView(menu.deviceRowButton, menu.deviceRowButton->rect().center());
+        clickThroughView(menu.wirelessCastEntry, menu.wirelessCastEntry->rect().center());
+        QVERIFY(!menu.devicePicker->isVisible());
+        QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(menu.wirelessCastWindow));
+    }
+    void devicePickerCoversUnderlyingControls_data() {
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+    void devicePickerCoversUnderlyingControls() {
+        QFETCH(bool, dark);
+        const QPalette originalPalette = QApplication::palette();
+        const auto restorePalette = qScopeGuard([originalPalette] {
+            QApplication::setPalette(originalPalette);
+        });
+        QPalette palette = originalPalette;
+        palette.setColor(QPalette::Window, dark ? QColor("#182430") : QColor(Qt::white));
+        QApplication::setPalette(palette);
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        auto *picker = menu.devicePicker;
+        auto *manager = DeviceManager::instance();
+        manager->setDetectedEntries(DeviceManager::ADB, {
+            {QStringLiteral("serial-a"), QStringLiteral("Phone A"), QStringLiteral("device")},
+            {QStringLiteral("serial-b"), QStringLiteral("Phone B"), QStringLiteral("device")}});
+        menu.deviceRowButton->click();
+        QVERIFY(picker->isVisible());
+        auto *tools = menu.homePage->findChild<QWidget *>(QStringLiteral("toolGroup"));
+        QVERIFY(tools);
+        tools->setStyleSheet(QStringLiteral("QFrame#toolGroup { background:#00ff00; }"));
+        QCoreApplication::processEvents();
+        const QImage rendered = menu.grab().toImage();
+        const qreal ratio = rendered.devicePixelRatio();
+        const QRect overlap = picker->geometry().adjusted(16, 16, -16, -16)
+            .intersected(tools->geometry());
+        QVERIFY(!overlap.isEmpty());
+        const QPoint topLeft = menu.contentView->mapFromContent(menu.homePage, overlap.topLeft());
+        const QPoint bottomRight = menu.contentView->mapFromContent(menu.homePage, overlap.bottomRight());
+        const QRect sample(qRound(topLeft.x() * ratio), qRound(topLeft.y() * ratio),
+            qRound((bottomRight.x() - topLeft.x()) * ratio),
+            qRound((bottomRight.y() - topLeft.y()) * ratio));
+        QVERIFY(rendered.rect().contains(sample));
+        // Full captures hide the graphics effect's missing background during
+        // partial updates; narrow captures exercise the same exposed regions.
+        for (int y = 0; y < menu.height(); y += 16) {
+            const QRect region(0, y, menu.width(), qMin(16, menu.height() - y));
+            const QPoint origin(0, qRound(y * ratio));
+            const QRect strip(0, origin.y(), rendered.width(), qRound(region.height() * ratio));
+            const QRect covered = sample.intersected(strip);
+            if (covered.isEmpty()) continue;
+            picker->update();
+            const QImage partial = menu.grab(region).toImage();
+            QVERIFY(partial.rect().contains(covered.translated(-origin)));
+            for (int py = covered.top(); py <= covered.bottom(); ++py) {
+                for (int px = covered.left(); px <= covered.right(); ++px) {
+                    const QColor a = partial.pixelColor(QPoint(px, py) - origin);
+                    const QColor b = rendered.pixelColor(px, py);
+                    // Clipping can round the translucent row gradient by one
+                    // channel level; exposed underlying controls differ widely.
+                    QVERIFY2(qAbs(a.red() - b.red()) <= 2 && qAbs(a.green() - b.green()) <= 2 &&
+                             qAbs(a.blue() - b.blue()) <= 2 && qAbs(a.alpha() - b.alpha()) <= 2,
+                             "Partial repaint reveals the controls beneath the device picker");
+                }
+            }
+        }
     }
     void menuTracksFastbootAndAdbWithoutOpeningDevicePage() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
