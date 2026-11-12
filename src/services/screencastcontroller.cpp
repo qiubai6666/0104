@@ -278,6 +278,8 @@ void ScreenCastController::sendNavigationKey(int keyCode)
     auto *manager = DeviceManager::instance();
     if (!m_wireless && manager->currentMode() != DeviceManager::ADB) return;
     QProcess *process = ProcessManager::createProcess(this);
+    // One-shot key injection is auxiliary and must not hold the device channel.
+    ProcessManager::setRole(process, ProcessManager::Role::ExternalTool);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     ProcessManager::connectBusiness(process, &QProcess::readyReadStandardOutput, process, [process] { process->readAllStandardOutput(); });
     ProcessManager::connectBusiness(process, &QProcess::readyReadStandardError, process, [process] { process->readAllStandardError(); });

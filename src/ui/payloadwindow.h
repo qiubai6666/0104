@@ -27,6 +27,7 @@
 
 class QListView;
 class PayloadZipModel;
+class DeviceOperationTests;
 
 struct PayloadExtractionResult {
     QString error;
@@ -72,8 +73,6 @@ class PayloadWindow : public QDialog
 public:
     explicit PayloadWindow(QWidget *parent = nullptr);
     ~PayloadWindow();
-    static void setOutputRootForTest(const QString &path);
-    static void setLocalProbeHookForTest(std::function<void()> hook);
 
 protected:
     void reject() override;
@@ -84,6 +83,9 @@ private slots:
     void onProgressTick();
 
 private:
+    friend class DeviceOperationTests;
+    static void setOutputRootForTest(const QString &path);
+    static void setLocalProbeHookForTest(std::function<void()> hook);
     void setupUI();
     QString getOutputPath();
     void beginTask();

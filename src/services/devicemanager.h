@@ -108,7 +108,7 @@ public:
     QString operableDeviceSerial(QString *error = nullptr) const;
     // 立即重新枚举设备列表；暂停或未监控时为空操作。
     void refreshDevices();
-    // Monitoring is paused while a lease is held. Re-enumerate before each command.
+    // 设备操作租约持有期间监控会暂停；命令执行前仍要复核目标。
     void verifyOperationTarget(DeviceMode mode, const QString &serial, QObject *context,
                                std::function<void(const QString &)> completed);
     // 目标序列号是否仍在指定模式的设备列表中；Unknown 表示探测失败、无法确认。

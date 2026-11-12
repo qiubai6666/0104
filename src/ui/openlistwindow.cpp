@@ -327,6 +327,9 @@ void OpenListWindow::pruneSelection() {
     QList<QString> order;
     for (const auto &path : m_selectionOrder) if (kept.contains(path)) order.append(path);
     m_selectionOrder = order;
+    // Pruning can remove entries that contributed to the cached byte/size totals.
+    // Recalibrate here rather than relying on the caller having just replaced the listing.
+    rebuildSelectionSummary();
     updateCount();
 }
 
