@@ -66,7 +66,7 @@ inline QString ghostButtonStyle()
         "QPushButton { border:0; background:transparent; padding:0; color:${subtle};"
         " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:11px; font-weight:600;"
         " text-align:left; }"
-        "QPushButton:hover:enabled { color:#1f63c7; }"
+        "QPushButton:hover:enabled { color:${accentStrong}; }"
         "QPushButton:disabled { color:#8fa0ae; }"));
 }
 

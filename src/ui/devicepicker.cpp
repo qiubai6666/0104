@@ -23,12 +23,6 @@ const QColor kWarn("#E29A2D");
 const QColor kOff("#9AA8B5");
 const char *kDefaultHint = "投屏与设备检测将使用所选设备";
 
-QString rgba(const QColor &color, int alpha)
-{
-    return QStringLiteral("rgba(%1,%2,%3,%4)")
-        .arg(color.red()).arg(color.green()).arg(color.blue()).arg(alpha);
-}
-
 QString stateLabel(const QString &state)
 {
     if (state == QStringLiteral("device")) return QStringLiteral("在线");
@@ -74,8 +68,8 @@ DevicePicker::DevicePicker(QWidget *parent)
     m_countLabel->setStyleSheet(QStringLiteral(
         "background:%1; color:%2; border-radius:7px; padding:2px 6px;"
         " font-size:9px; font-weight:600;")
-        .arg(rgba(accent, dark ? 34 : 20),
-             dark ? QStringLiteral("#8fc0f5") : QStringLiteral("#1F63C7")));
+        .arg(AppTheme::qssRgba(accent, dark ? 34 : 20),
+             dark ? QStringLiteral("#8fc0f5") : AppTheme::AccentStrong.name()));
     headLayout->addWidget(title);
     headLayout->addWidget(m_countLabel);
     headLayout->addStretch(1);
@@ -84,7 +78,7 @@ DevicePicker::DevicePicker(QWidget *parent)
         "QPushButton { background:transparent; border:none; border-radius:8px; }"
         "QPushButton:hover { background:%1; }"
         "QPushButton:pressed { background:%2; }")
-        .arg(rgba(accent, dark ? 40 : 22), rgba(accent, dark ? 64 : 42));
+        .arg(AppTheme::qssRgba(accent, dark ? 40 : 22), AppTheme::qssRgba(accent, dark ? 64 : 42));
     const QColor iconColor = dark ? QColor("#9db0be") : QColor("#6E8290");
     m_refreshButton = new QPushButton(head);
     m_refreshButton->setObjectName("devicePickerRefresh");
@@ -312,7 +306,7 @@ void DevicePicker::rebuildList()
             .arg(selected ? selectedBg : QStringLiteral("transparent"),
                  selected ? selectedBorder : QStringLiteral("transparent"),
                  selected ? selectedHover : hoverBg,
-                 rgba(accent, dark ? 120 : 96)));
+                 AppTheme::qssRgba(accent, dark ? 120 : 96)));
 
         auto *row = new QHBoxLayout(button);
         row->setContentsMargins(8, 7, 8, 7);
@@ -324,12 +318,12 @@ void DevicePicker::rebuildList()
             avatarBg = dark
                 ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #274057, stop:1 #223a4d)")
                 : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #F3F9FF, stop:1 #E2EFFD)");
-            avatarBorder = rgba(accent, dark ? 74 : 54);
+            avatarBorder = AppTheme::qssRgba(accent, dark ? 74 : 54);
         } else if (unauthorized) {
             avatarBg = dark
                 ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #353225, stop:1 #2e2f28)")
                 : QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #FDF8EF, stop:1 #FAF1E1)");
-            avatarBorder = rgba(kWarn, dark ? 58 : 46);
+            avatarBorder = AppTheme::qssRgba(kWarn, dark ? 58 : 46);
         } else {
             avatarBg = dark
                 ? QStringLiteral("qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #263541, stop:1 #222f3a)")
@@ -409,7 +403,7 @@ void DevicePicker::rebuildList()
                 "color:%1; background:%2; border:1px solid %3; border-radius:6px;"
                 " padding:3px 6px; font-size:9px; font-weight:600;")
                 .arg(dark && unauthorized ? QStringLiteral("#f4c66a") : pillInk.name(),
-                     rgba(pillInk, dark ? 34 : 26), rgba(pillInk, dark ? 48 : 36)));
+                     AppTheme::qssRgba(pillInk, dark ? 34 : 26), AppTheme::qssRgba(pillInk, dark ? 48 : 36)));
             row->addWidget(warn, 0, Qt::AlignVCenter);
         }
 

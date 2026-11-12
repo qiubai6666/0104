@@ -136,8 +136,8 @@ void WirelessCastWindow::updateHeroTone(const QString &tone, const QString &icon
     QString top = QStringLiteral("#FEFFFF");
     QString bottom = QStringLiteral("#F6FBFE");
     QString border = QStringLiteral("rgba(108,147,173,56)");
-    QString wellBg = QStringLiteral("rgba(47,128,237,26)");
-    QString wellBorder = QStringLiteral("rgba(47,128,237,46)");
+    QString wellBg = AppTheme::qssRgba(AppTheme::Accent, 26);
+    QString wellBorder = AppTheme::qssRgba(AppTheme::Accent, 46);
     if (tone == QStringLiteral("green")) {
         bottom = QStringLiteral("#F4FAF7");
         border = QStringLiteral("rgba(28,157,91,51)");

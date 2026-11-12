@@ -28,11 +28,33 @@ inline const QColor DisabledBorder(0xe4, 0xeb, 0xf1);
 inline const QColor DisabledText(0x8f, 0xa0, 0xae);
 inline const QColor OutlineInk(0x2c, 0x43, 0x56);
 
+// Keep the caller's QSS alpha spelling: Qt accepts both integer and decimal forms.
+inline QString qssRgba(const QColor &color, const QString &alpha)
+{
+    return QStringLiteral("rgba(%1,%2,%3,%4)")
+        .arg(color.red()).arg(color.green()).arg(color.blue()).arg(alpha);
+}
+
+inline QString qssRgba(const QColor &color, int alpha)
+{
+    return qssRgba(color, QString::number(alpha));
+}
+
 // Resolve shared colors after each caller has composed its local QSS. Geometry,
 // selectors and window-specific states remain beside the corresponding UI.
 inline QString style(QString sheet)
 {
     sheet.replace(QStringLiteral("${accent}"), Accent.name());
+    sheet.replace(QStringLiteral("${accentStrong}"), AccentStrong.name());
+    const QString prefix = QStringLiteral("${accent:");
+    qsizetype offset = 0;
+    while ((offset = sheet.indexOf(prefix, offset)) >= 0) {
+        const qsizetype end = sheet.indexOf(QLatin1Char('}'), offset + prefix.size());
+        if (end < 0) break;
+        const QString rgba = qssRgba(Accent, sheet.mid(offset + prefix.size(), end - offset - prefix.size()));
+        sheet.replace(offset, end - offset + 1, rgba);
+        offset += rgba.size();
+    }
     sheet.replace(QStringLiteral("${text}"), Text.name());
     sheet.replace(QStringLiteral("${subtle}"), Subtle.name());
     sheet.replace(QStringLiteral("${secondaryText}"), SecondaryText.name());
@@ -62,24 +84,24 @@ inline QString outlineButtonStyle(bool includeFont = false)
 {
     const QString font = includeFont ? QStringLiteral(
         " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;") : QString();
-    return QStringLiteral(
+    return style(QStringLiteral(
         "QPushButton { border:1px solid %1; border-radius:10px;"
         " background:rgba(255,255,255,148); color:%2;%3 padding:0 6px; }"
-        "QPushButton:hover:enabled { background:rgba(47,128,237,26); border-color:rgba(47,128,237,97); color:%4; }"
-        "QPushButton:pressed:enabled { background:rgba(47,128,237,44); }"
-        "QPushButton:focus { border-color:rgba(47,128,237,133); }"
+        "QPushButton:hover:enabled { background:${accent:26}; border-color:${accent:97}; color:%4; }"
+        "QPushButton:pressed:enabled { background:${accent:44}; }"
+        "QPushButton:focus { border-color:${accent:133}; }"
         "QPushButton:disabled { background:%5; border-color:%6; color:%7; }")
         .arg(FieldBorder.name(), OutlineInk.name(), font, AccentStrong.name(),
-             DisabledField.name(), DisabledBorder.name(), DisabledText.name());
+             DisabledField.name(), DisabledBorder.name(), DisabledText.name()));
 }
 
 inline QString sheetCloseStyle()
 {
-    return QStringLiteral(
+    return style(QStringLiteral(
         "QPushButton { border:0; border-radius:9px; background:rgba(146,166,181,36); color:%1; padding:0; }"
-        "QPushButton:hover { background:rgba(47,128,237,31); color:%2; }"
-        "QPushButton:pressed { background:rgba(47,128,237,51); }"
-        "QPushButton:focus { background:rgba(47,128,237,26); color:%2; }").arg(Subtle.name(), AccentStrong.name());
+        "QPushButton:hover { background:${accent:31}; color:%2; }"
+        "QPushButton:pressed { background:${accent:51}; }"
+        "QPushButton:focus { background:${accent:26}; color:%2; }").arg(Subtle.name(), AccentStrong.name()));
 }
 }
 

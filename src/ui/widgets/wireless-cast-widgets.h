@@ -49,18 +49,18 @@ inline QString ghostButtonStyle()
 {
     return AppTheme::style(QStringLiteral(
         "QPushButton { border:0; background:transparent; color:${subtle}; }"
-        "QPushButton:hover { color:#1f63c7; }"
+        "QPushButton:hover { color:${accentStrong}; }"
         "QPushButton:disabled { color:#8fa0ae; }"));
 }
 
 inline QString portEditStyle()
 {
-    return QStringLiteral(
+    return AppTheme::style(QStringLiteral(
         "QLineEdit { background:#f7fafd; border:1px solid #d7e3ec; border-radius:10px;"
         " padding:0 5px; color:#22364a; }"
-        "QLineEdit:hover { background:#ffffff; border-color:rgba(47,128,237,71); }"
-        "QLineEdit:focus { background:#ffffff; border-color:rgba(47,128,237,133); }"
-        "QLineEdit[invalid=\"true\"] { border-color:rgba(210,139,34,153); background:rgba(251,243,227,97); }");
+        "QLineEdit:hover { background:#ffffff; border-color:${accent:71}; }"
+        "QLineEdit:focus { background:#ffffff; border-color:${accent:133}; }"
+        "QLineEdit[invalid=\"true\"] { border-color:rgba(210,139,34,153); background:rgba(251,243,227,97); }"));
 }
 
 inline QLabel *makeLabel(QWidget *parent, const QString &text, int pixelSize,
@@ -153,19 +153,19 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     button->setCursor(Qt::PointingHandCursor);
     button->setFixedHeight(helpCard ? 50 : 48);
     button->setAccessibleName(titleText);
-    button->setStyleSheet(helpCard
+    button->setStyleSheet(AppTheme::style(helpCard
         ? QStringLiteral(
-            "QPushButton { background:rgba(47,128,237,12); border:1px dashed rgba(47,128,237,71);"
+            "QPushButton { background:${accent:12}; border:1px dashed ${accent:71};"
             " border-radius:12px; text-align:left; }"
-            "QPushButton:hover { background:rgba(47,128,237,26); border-color:rgba(47,128,237,117); }"
-            "QPushButton:pressed { background:rgba(47,128,237,38); }"
-            "QPushButton:focus { border-color:rgba(47,128,237,133); }")
+            "QPushButton:hover { background:${accent:26}; border-color:${accent:117}; }"
+            "QPushButton:pressed { background:${accent:38}; }"
+            "QPushButton:focus { border-color:${accent:133}; }")
         : QStringLiteral(
             "QPushButton { background:rgba(255,255,255,148); border:1px solid #d7e3ec;"
             " border-radius:12px; text-align:left; }"
-            "QPushButton:hover { background:#ffffff; border-color:rgba(47,128,237,92); }"
-            "QPushButton:pressed { background:rgba(47,128,237,26); }"
-            "QPushButton:focus { border-color:rgba(47,128,237,133); }"));
+            "QPushButton:hover { background:#ffffff; border-color:${accent:92}; }"
+            "QPushButton:pressed { background:${accent:26}; }"
+            "QPushButton:focus { border-color:${accent:133}; }")));
 
     auto *layout = new QHBoxLayout(button);
     layout->setContentsMargins(9, 0, 9, 0);
@@ -175,7 +175,7 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
                                13, 26,
                                helpCard ? QStringLiteral("rgba(255,255,255,214)")
                                         : QStringLiteral("rgba(146,166,181,31)"),
-                               helpCard ? QStringLiteral("rgba(47,128,237,41)")
+                               helpCard ? AppTheme::qssRgba(AppTheme::Accent, 41)
                                         : QStringLiteral("rgba(146,166,181,41)"));
     makeTransparent(well);
     layout->addWidget(well, 0, Qt::AlignVCenter);
@@ -290,8 +290,8 @@ public:
             m_action->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
             m_action->setStyleSheet(AppTheme::style(QStringLiteral(
                 "QPushButton { border:0; border-radius:6px; background:transparent; color:${subtle}; }"
-                "QPushButton:hover { background:rgba(47,128,237,26); color:#1f63c7; }"
-                "QPushButton:pressed { background:rgba(47,128,237,44); }")));
+                "QPushButton:hover { background:${accent:26}; color:${accentStrong}; }"
+                "QPushButton:pressed { background:${accent:44}; }")));
             layout->addWidget(m_action, 0, Qt::AlignVCenter);
         }
         updateStyle();

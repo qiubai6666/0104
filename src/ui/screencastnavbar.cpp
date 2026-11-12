@@ -1,4 +1,5 @@
 #include "app-logging.h"
+#include "../app/apptheme.h"
 #include "screencastnavbar.h"
 #include "uihelper.h"
 
@@ -149,8 +150,8 @@ void ScreenCastNavBar::buildButtons()
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
     const QColor ink(dark ? "#e9edf3" : "#1f1f1f");
     const QColor buttonBorder(dark ? "#4a5a68" : "#e0e0e0");
-    const QColor hover(dark ? "#42616e" : "rgba(47,128,237,30)");
-    const QColor pressed(dark ? "#4c6e7d" : "rgba(47,128,237,50)");
+    const QColor hover(dark ? QStringLiteral("#42616e") : AppTheme::qssRgba(AppTheme::Accent, 30));
+    const QColor pressed(dark ? QStringLiteral("#4c6e7d") : AppTheme::qssRgba(AppTheme::Accent, 50));
     const QString style = QStringLiteral(
         "QPushButton { background:transparent; border:1px solid %1; border-radius:9px;"
         " color:%2; }"

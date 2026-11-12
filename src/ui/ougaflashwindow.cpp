@@ -347,13 +347,13 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
     QPushButton:hover { border-color:#9DBDEF; background:#F4F8FC; }
     QPushButton:pressed { background:#E9F1FA; }
     QPushButton[tone="sky"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
-    QPushButton[tone="sky"]:hover { border-color:${accent}; color:${accent}; background:rgba(47,128,237,.06); }
+    QPushButton[tone="sky"]:hover { border-color:${accent}; color:${accent}; background:${accent:.06}; }
     QPushButton[tone="unpack"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
-    QPushButton[tone="unpack"]:hover { border-color:${accent}; color:${accent}; background:rgba(47,128,237,.06); }
+    QPushButton[tone="unpack"]:hover { border-color:${accent}; color:${accent}; background:${accent:.06}; }
     QPushButton[tone="start"] { background:${accent}; color:#FFFFFF; border-color:${accent}; font-weight:600; }
     QPushButton[tone="start"]:hover { background:#2A73D6; border-color:#2A73D6; }
     QPushButton[tone="repair"] { background:#FFFFFF; color:${accent}; border-color:#9DBDEF; }
-    QPushButton[tone="repair"]:hover { background:rgba(47,128,237,.08); border-color:${accent}; }
+    QPushButton[tone="repair"]:hover { background:${accent:.08}; border-color:${accent}; }
     QPushButton[tone="stop"] { background:#FFFFFF; color:#DC2626; border-color:#F3C9C9; }
     QPushButton[tone="stop"]:hover { background:#FEF2F2; border-color:#DC2626; }
     QPushButton:disabled { color:#A9B5C1; border-color:#D9E2EC; }

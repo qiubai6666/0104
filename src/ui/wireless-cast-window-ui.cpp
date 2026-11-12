@@ -161,8 +161,8 @@ QWidget *WirelessCastWindow::buildAddressEditor(QLineEdit **ipEdit, QLineEdit **
     autoTag->setObjectName(objectPrefix + QStringLiteral("AutoTag"));
     autoTag->setFont(UIHelper::uiFont(kFontCaption, QFont::DemiBold));
     autoTag->setFixedHeight(15);
-    autoTag->setStyleSheet(QStringLiteral(
-        "QLabel { background:rgba(47,128,237,26); color:#1f63c7; border-radius:5px; padding:0 5px; }"));
+    autoTag->setStyleSheet(AppTheme::style(QStringLiteral(
+        "QLabel { background:${accent:26}; color:${accentStrong}; border-radius:5px; padding:0 5px; }")));
     autoTag->setToolTip(QStringLiteral("自动使用无线调试发现或上次连接的地址"));
     labelLayout->addWidget(ipLabel);
     labelLayout->addWidget(autoTag);
@@ -319,7 +319,7 @@ QWidget *WirelessCastWindow::buildConnectingView()
     progress->setTextVisible(false);
     progress->setFixedHeight(3);
     progress->setStyleSheet(AppTheme::style(QStringLiteral(
-        "QProgressBar { background:rgba(47,128,237,31); border:0; border-radius:1px; }"
+        "QProgressBar { background:${accent:31}; border:0; border-radius:1px; }"
         "QProgressBar::chunk { background:${accent}; border-radius:1px; }")));
     cardLayout->addSpacing(11);
     cardLayout->addWidget(progress);
@@ -337,11 +337,11 @@ QWidget *WirelessCastWindow::buildConnectingView()
                                active ? AppTheme::AccentStrong : AppTheme::Faint);
         node->setFixedSize(17, 17);
         node->setAlignment(Qt::AlignCenter);
-        node->setStyleSheet(active
-            ? QStringLiteral("QLabel { background:rgba(47,128,237,26); border:1px solid rgba(47,128,237,56);"
-                             " border-radius:8px; color:#1f63c7; }")
+        node->setStyleSheet(AppTheme::style(active
+            ? QStringLiteral("QLabel { background:${accent:26}; border:1px solid ${accent:56};"
+                             " border-radius:8px; color:${accentStrong}; }")
             : QStringLiteral("QLabel { background:rgba(255,255,255,184); border:1px solid rgba(120,150,170,66);"
-                             " border-radius:8px; color:#8b9ba8; }"));
+                             " border-radius:8px; color:#8b9ba8; }")));
         auto *label = makeLabel(row, text, kFontBody, active ? QFont::DemiBold : QFont::Normal,
                                 active ? AppTheme::Ink : AppTheme::Subtle);
         auto *metaLabel = makeLabel(row, meta, kFontCaption, QFont::Normal, AppTheme::Faint);
@@ -391,8 +391,8 @@ QWidget *WirelessCastWindow::buildStreamingView()
     topLayout->setContentsMargins(0, 0, 0, 0);
     topLayout->setSpacing(9);
     auto *avatar = makeIconLabel(top, QStringLiteral("smartphone"), AppTheme::Accent, 15, 32,
-                                 QStringLiteral("rgba(47,128,237,26)"),
-                                 QStringLiteral("rgba(47,128,237,36)"));
+                                 AppTheme::qssRgba(AppTheme::Accent, 26),
+                                 AppTheme::qssRgba(AppTheme::Accent, 36));
     avatar->setObjectName(QStringLiteral("wirelessSessionAvatar"));
     topLayout->addWidget(avatar);
     auto *copy = new QWidget(top);
@@ -920,8 +920,8 @@ void WirelessCastWindow::buildHelpSheet()
         auto *badge = makeLabel(row, QString::number(number), kFontCaption, QFont::DemiBold, AppTheme::AccentStrong);
         badge->setFixedSize(18, 18);
         badge->setAlignment(Qt::AlignCenter);
-        badge->setStyleSheet(QStringLiteral(
-            "QLabel { background:rgba(47,128,237,26); border-radius:6px; color:#1f63c7; }"));
+        badge->setStyleSheet(AppTheme::style(QStringLiteral(
+            "QLabel { background:${accent:26}; border-radius:6px; color:${accentStrong}; }")));
         rowLayout->addWidget(badge, 0, Qt::AlignTop);
         auto *copy = new QWidget(row);
         auto *copyLayout = new QVBoxLayout(copy);

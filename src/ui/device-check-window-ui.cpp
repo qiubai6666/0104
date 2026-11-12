@@ -63,7 +63,7 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     detectionPauseButton->setFixedHeight(20);
     detectionPauseButton->setStyleSheet(AppTheme::style(QStringLiteral(
         "QPushButton { color: ${subtle}; background: transparent; border: none; padding: 0 4px; }"
-        "QPushButton:hover { color: #1f63c7; }"
+        "QPushButton:hover { color: ${accentStrong}; }"
         "QPushButton:disabled { color: #b0bcc7; }")));
     detectionPauseButton->setText(QStringLiteral("暂停检测"));
     detectionPauseButton->setAccessibleName(QStringLiteral("暂停设备检测"));
@@ -610,7 +610,7 @@ void DeviceCheckWindow::buildDetailsSheet()
         auto *dot = new QLabel(row);
         dot->setFixedSize(3, 3);
         dot->setAttribute(Qt::WA_StyledBackground, true);
-        dot->setStyleSheet(QStringLiteral("background:rgba(47,128,237,140); border-radius:1px;"));
+        dot->setStyleSheet(AppTheme::style(QStringLiteral("background:${accent:140}; border-radius:1px;")));
         layout->addWidget(dot, 0, Qt::AlignVCenter);
         auto *label = new QLabel(text, row);
         QFont font = uiFont(9, QFont::DemiBold);

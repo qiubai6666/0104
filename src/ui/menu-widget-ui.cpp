@@ -41,9 +41,9 @@ void MenuWidget::setupUI()
     backButton->setIconSize(QSize(15, 15));
     backButton->setCursor(Qt::PointingHandCursor);
     backButton->setAccessibleName(QStringLiteral("返回"));
-    backButton->setStyleSheet("QPushButton { background:rgba(146,166,181,40); border:none; border-radius:9px; }"
-                              "QPushButton:hover { background:rgba(47,128,237,30); }"
-                              "QPushButton:pressed { background:rgba(47,128,237,50); }");
+    backButton->setStyleSheet(AppTheme::style(QStringLiteral("QPushButton { background:rgba(146,166,181,40); border:none; border-radius:9px; }"
+                              "QPushButton:hover { background:${accent:30}; }"
+                              "QPushButton:pressed { background:${accent:50}; }")));
     headerLayout->addWidget(backButton);
     pageTitle = new QLabel(header);
     pageTitle->setFont(UIHelper::uiFont(15, QFont::DemiBold));
@@ -179,11 +179,11 @@ QWidget *MenuWidget::buildHomePage()
             " background:rgba(63,140,242,34); color:#8fc0f5; font-size:8px; font-weight:600; padding:0 3px; }"
             "QPushButton:hover { background:rgba(63,140,242,58); border-color:rgba(63,140,242,117); }"
             "QPushButton:pressed { background:rgba(63,140,242,82); }")
-        : QStringLiteral(
-            "QPushButton { border:1px solid rgba(47,128,237,61); border-radius:7px;"
-            " background:rgba(47,128,237,26); color:#1F63C7; font-size:8px; font-weight:600; padding:0 3px; }"
-            "QPushButton:hover { background:rgba(47,128,237,44); border-color:rgba(47,128,237,107); }"
-            "QPushButton:pressed { background:rgba(47,128,237,66); }"));
+        : AppTheme::style(QStringLiteral(
+            "QPushButton { border:1px solid ${accent:61}; border-radius:7px;"
+            " background:${accent:26}; color:${accentStrong}; font-size:8px; font-weight:600; padding:0 3px; }"
+            "QPushButton:hover { background:${accent:44}; border-color:${accent:107}; }"
+            "QPushButton:pressed { background:${accent:66}; }")));
     connect(wirelessCastEntry, &QPushButton::clicked, this, &MenuWidget::openWirelessCast);
 
     auto *castTexts = new QVBoxLayout;
@@ -313,9 +313,9 @@ QWidget *MenuWidget::buildHomePage()
     const QString divider = dark ? QStringLiteral("rgba(146,166,181,36)")
                                  : QStringLiteral("rgba(120,150,170,31)");
     const QString hoverBg = dark ? QStringLiteral("rgba(63,140,242,26)")
-                                 : QStringLiteral("rgba(47,128,237,13)");
+                                 : AppTheme::qssRgba(AppTheme::Accent, 13);
     const QString pressedBg = dark ? QStringLiteral("rgba(63,140,242,40)")
-                                   : QStringLiteral("rgba(47,128,237,22)");
+                                   : AppTheme::qssRgba(AppTheme::Accent, 22);
     for (int index = 0; index < tiles.size(); ++index) {
         auto *tile = new QPushButton(toolGroup);
         tile->setObjectName(QString("menuAction%1").arg(tiles[index].first));
@@ -386,9 +386,9 @@ QWidget *MenuWidget::buildHomePage()
             "QPushButton:hover { background:%3; color:%4; }"
             "QPushButton:pressed { background:%5; }")
             .arg(dark ? "#93a7b6" : "#607687", sideRadius,
-                 dark ? "rgba(63,140,242,22)" : "rgba(47,128,237,15)",
+                 dark ? QStringLiteral("rgba(63,140,242,22)") : AppTheme::qssRgba(AppTheme::Accent, 15),
                  dark ? QStringLiteral("#8fc0f5") : AppTheme::AccentStrong.name(),
-                 dark ? "rgba(63,140,242,38)" : "rgba(47,128,237,26)"));
+                 dark ? QStringLiteral("rgba(63,140,242,38)") : AppTheme::qssRgba(AppTheme::Accent, 26)));
         footerRow->addWidget(button);
         connect(button, &QPushButton::clicked, this, &MenuWidget::onButtonClicked);
         footerButtons[index] = button;

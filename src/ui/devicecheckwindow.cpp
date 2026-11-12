@@ -923,9 +923,9 @@ void DeviceCheckWindow::updateDropZoneStyle()
 
     if (connected) {
         dropTitleLabel->setTextFormat(Qt::RichText);
-        dropTitleLabel->setText(QStringLiteral(
+        dropTitleLabel->setText(AppTheme::style(QStringLiteral(
             "<span style=\"color:#22364a;\">拖入文件传到 "
-            "<span style=\"font-family:Consolas;color:#1f63c7;font-size:10px;\">/sdcard/</span></span>"));
+            "<span style=\"font-family:Consolas;color:${accentStrong};font-size:10px;\">/sdcard/</span></span>")));
         dropSubLabel->setText(QStringLiteral("同名文件会覆盖 · 仅 ADB 模式"));
     } else {
         dropTitleLabel->setTextFormat(Qt::PlainText);
