@@ -137,6 +137,8 @@ OpenList 对比使用 `da65e02` 与 `1adf554` 对应的模型实现、相同 Rel
 
 首次 model/view 采样发现一万行全选因逐行 `dataChanged` 通知增加约 3.4 毫秒同步耗时；已合并为连续范围通知，并在最终上述采样中复测。低规模心跳约 6 毫秒，不能依据亚毫秒同步调用推断总交互延迟。OpenList 最终完整离线回归 163 项通过、0 失败、0 跳过，包含模型角色、范围通知边界、重复路径、元数据刷新、鼠标键盘语义和链接目录；在线云盘读取未启用。
 
-最终 OpenList 证据为本任务 `openlist/model-view-{head,current,summary}.json`、`benchmark-run.json` 与离线回归日志。主应用最终 Release 已更新 `OrangeToolsApp`；程序 SHA-256 为 `8297C11DA2EFAEB7F49F296255ADC2B875AEF7AB24022A894E210991491D5424`，构建与部署一致，签名、匹配 Qt 套件哈希、PE 依赖及干净 PATH 冒烟均通过。
+最终 OpenList 证据为本任务 `openlist/model-view-{head,current,summary}.json`、`benchmark-run.json` 与离线回归日志。主应用最终 Release 已更新 `OrangeToolsApp`；程序 SHA-256 为 `DA773C0461E08A233DCF49D40C1F233FB8E0A8055CB7EF13E229B999527932D8`，构建与部署一致，签名、匹配 Qt 套件哈希、PE 依赖及干净 PATH 冒烟均通过。
 
 后续补齐 OpenList 增量合计缓存：点选时直接更新已知字节和未知大小数量，延迟反馈不再遍历全部已选项。列表替换和缺失路径恢复时重新校准，保留重复路径与选择顺序语义。此补充没有重复性能采样，上表保留原测量值；新增正确性回归后，离线套件 164 项通过、0 失败、0 跳过，链接目录边界另测 3 项通过。
+
+最后补齐主题透明度共享色源，以及 OpenList/Payload 的界面与控制实现分离；样式输出和搬移方法定义等价核对通过。再次运行受影响的窗口回归、Release 构建与部署冒烟，均通过；此次结构拆分没有重新采样性能，上表仍对应标明的模型版本。

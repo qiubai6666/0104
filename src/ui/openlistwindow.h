@@ -92,6 +92,8 @@ private:
     LogFilter m_logFilter = LogFilter::All;
     QList<QPushButton*> m_logFilters;
     void setupUi();
+    static void stylePill(QLabel *pill, const QString &text, const QString &fg,
+                          const QString &bg, const QString &border);
     void beginListing();
     void refresh();
     void render(bool preserveScroll = false);
