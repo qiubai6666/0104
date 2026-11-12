@@ -292,6 +292,9 @@ private slots:
         QTRY_VERIFY(table->isEnabled());
         table->selectRow(0);
         auto *model = table->model();
+        auto *footer = window.findChild<QWidget *>("openListCardFooter"); QVERIFY(footer);
+        const auto feedback = [&] { return footer->findChild<QLabel *>()->text(); };
+        QTRY_VERIFY(feedback().endsWith(QLocale().formattedDataSize(3)));
         search->setText("file-1"); search->setText("file-19"); search->setText("file-199");
         QVERIFY(!table->isEnabled());
         QTest::qWait(80);
@@ -301,11 +304,14 @@ private slots:
         QCOMPARE(table->model(), model);
         QCOMPARE(table->model()->index(0, 0).data().toString(), QString("file-199.apk"));
         QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0)));
+        QVERIFY(feedback().contains(QStringLiteral("已选 1 项")));
+        QVERIFY(feedback().endsWith(QLocale().formattedDataSize(3)));
         search->clear();
         QTRY_COMPARE(table->model()->rowCount(), 200);
         QTRY_VERIFY(table->isEnabled());
         QVERIFY(table->selectionModel()->isSelected(table->model()->index(0, 0)));
         QCOMPARE(table->selectionModel()->selectedIndexes().size(), 4);
+        QVERIFY(feedback().endsWith(QLocale().formattedDataSize(3)));
     }
 
     void largeSelectionUsesBoundedRowsAndReusesThem() {
@@ -389,6 +395,111 @@ private slots:
         QVERIFY(row);
         QCOMPARE(scroll->widget()->findChildren<QWidget *>("openListSelectionRow").first(), row.data());
         window.close();
+    }
+
+    void selectionSummaryTracksKnownAndUnknownSizes() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        auto first = resourceEntry("first.txt"), unknown = resourceEntry("unknown.txt"), other = resourceEntry("other.txt");
+        first.size = 1024; unknown.size = -1; other.size = -1;
+        emit service.listingReady({first, unknown, other}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *footer = window.findChild<QWidget *>("openListCardFooter");
+        auto *clear = window.findChild<QPushButton *>("openListClearSelection");
+        QVERIFY(table && footer && clear);
+        const auto feedback = [&] { return footer->findChild<QLabel *>()->text(); };
+        const auto expected = [](int count, const QString &size) {
+            return QStringLiteral("共 3 项资源 · 已选 %1 项 · 合计 %2").arg(count).arg(size);
+        };
+        table->selectAll();
+        QTRY_COMPARE(feedback(), expected(3, QStringLiteral("大小未知")));
+        table->model()->setData(table->model()->index(1, 0), Qt::Unchecked, Qt::CheckStateRole);
+        QTRY_COMPARE(feedback(), expected(2, QStringLiteral("大小未知")));
+        table->model()->setData(table->model()->index(2, 0), Qt::Unchecked, Qt::CheckStateRole);
+        QTRY_COMPARE(feedback(), expected(1, QLocale().formattedDataSize(1024)));
+        clear->click();
+        QTRY_COMPARE(feedback(), QStringLiteral("共 3 项资源"));
+        table->model()->setData(table->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole);
+        QTRY_COMPARE(feedback(), expected(1, QLocale().formattedDataSize(1024)));
+        // Replacing a normal single selection must discard all old contributions.
+        window.show(); QTRY_VERIFY(table->isVisible());
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier,
+                          table->visualRect(table->model()->index(1, 0)).center());
+        QTRY_COMPARE(feedback(), expected(1, QStringLiteral("大小未知")));
+        unknown.size = 2048; other.size = 4096;
+        emit service.listingReady({first, unknown, other}, {});
+        table->selectAll();
+        QTRY_COMPARE(feedback(), expected(3, QLocale().formattedDataSize(7168)));
+        const QItemSelection deselected(table->model()->index(1, 0), table->model()->index(2, 3));
+        table->selectionModel()->select(deselected, QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+        QTRY_COMPARE(feedback(), expected(1, QLocale().formattedDataSize(1024)));
+        auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
+        QVERIFY(scroll);
+        QStringList names;
+        for (auto *row : scroll->widget()->findChildren<QWidget *>("openListSelectionRow")) {
+            auto *name = row->findChild<QLabel *>("openListSelectionName");
+            if (row->isVisible() && name) names.append(name->text());
+        }
+        QCOMPARE(names, QStringList({first.name}));
+    }
+
+    void selectionSummaryRefreshesFirstDuplicateAndMissingPaths() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service);
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        auto first = resourceEntry("first.txt"), second = resourceEntry("second.txt");
+        first.size = 1024; second.size = 2048;
+        emit service.listingReady({first, second}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *footer = window.findChild<QWidget *>("openListCardFooter");
+        auto *scroll = window.findChild<QScrollArea *>("openListSelectionScroll");
+        QVERIFY(table && footer && scroll);
+        const auto feedback = [&] { return footer->findChild<QLabel *>()->text(); };
+        const auto total = [](int rows, int count, qint64 size) {
+            return QStringLiteral("共 %1 项资源 · 已选 %2 项 · 合计 %3")
+                .arg(rows).arg(count).arg(QLocale().formattedDataSize(size));
+        };
+        table->model()->setData(table->model()->index(1, 0), Qt::Checked, Qt::CheckStateRole);
+        table->model()->setData(table->model()->index(0, 0), Qt::Checked, Qt::CheckStateRole);
+        QTRY_COMPARE(feedback(), total(2, 2, 3072));
+        auto duplicate = first; duplicate.size = 7 * 1024;
+        first.size = -1;
+        emit service.listingReady({first, duplicate, second}, {});
+        QTRY_VERIFY(feedback().endsWith(QStringLiteral("大小未知")));
+        // The first metadata record for a duplicate path remains authoritative.
+        emit service.listingReady({duplicate, first, second}, {});
+        QTRY_COMPARE(feedback(), total(3, 2, 9 * 1024));
+        first.size = 4096;
+        emit service.listingReady({first}, QStringLiteral("partial"));
+        // Incomplete snapshots retain the missing path for later restoration.
+        emit service.listingUpdated({second});
+        QTRY_COMPARE(table->model()->rowCount(), 2);
+        QTRY_COMPARE(feedback(), total(2, 2, 6144));
+        window.show();
+        QTRY_VERIFY(scroll->isVisible());
+        QStringList names;
+        for (auto *row : scroll->widget()->findChildren<QWidget *>("openListSelectionRow")) {
+            auto *name = row->findChild<QLabel *>("openListSelectionName");
+            if (row->isVisible() && name) names.append(name->text());
+        }
+        QCOMPARE(names, QStringList({second.name, first.name}));
+        emit service.listingReady({first, second}, {});
+        QTRY_COMPARE(feedback(), total(2, 2, 6144));
+        emit service.listingReady({first}, {});
+        QTRY_COMPARE(feedback(), total(1, 1, 4096));
+        table->model()->setData(table->model()->index(0, 0), Qt::Unchecked, Qt::CheckStateRole);
+        QTRY_COMPARE(feedback(), QStringLiteral("共 1 项资源"));
     }
 
     void checkboxSelectionIsReadyBeforeDeferredFeedback() {
@@ -2524,18 +2635,26 @@ private slots:
         emit service.listingReady({resourceEntry("folder", true), resourceEntry("folder/child.txt"), resourceEntry("loose.txt")}, {});
         window.show(); QTest::qWait(20);
         auto *table = window.findChild<QTableView*>("openListFiles");
+        auto *footer = window.findChild<QWidget *>("openListCardFooter");
+        QVERIFY(footer);
+        const auto feedback = [&] { return footer->findChild<QLabel *>()->text(); };
         table->selectRow(1);
+        QTRY_VERIFY(feedback().endsWith(QLocale().formattedDataSize(3)));
         const QPoint folderPoint = table->visualRect(table->model()->index(0, 0)).center();
         QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
         QTest::mouseDClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, folderPoint);
         QCOMPARE(table->model()->rowCount(), 1); QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("child.txt"));
         window.findChild<QPushButton*>("openListUp")->click();
         QVERIFY(!table->selectionModel()->isSelected(table->model()->index(0, 0))); QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
+        QTRY_VERIFY(feedback().contains(QStringLiteral("已选 1 项")));
+        QVERIFY(feedback().endsWith(QLocale().formattedDataSize(3)));
         // Ctrl 点击目录的原生复选框可与已有文件混选。
         const QRect folderRect = table->visualRect(table->model()->index(0, 0));
         QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::ControlModifier, QPoint(folderRect.left() + 10, folderRect.center().y()));
         QCOMPARE(table->model()->index(0, 0).data(Qt::CheckStateRole).toInt(), Qt::Checked);
         QVERIFY(table->selectionModel()->isSelected(table->model()->index(1, 0)));
+        QTRY_VERIFY(feedback().contains(QStringLiteral("已选 2 项")));
+        QVERIFY(feedback().endsWith(QStringLiteral("大小未知")));
         window.close();
     }
     void folderTransferRequiresCompleteListing() {

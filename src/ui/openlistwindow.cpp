@@ -424,8 +424,7 @@ void OpenListWindow::setupUi() {
     };
     // 未按 Ctrl 的普通单击只保留当前文件；勾选顺序在选中状态变化时记录。
     table->selectionWillBeReplaced = [this] {
-        m_selectedPaths.clear();
-        m_selectionOrder.clear();
+        resetSelectionState();
     };
     // 双击进入目录时恢复第一次按下前的选择，避免导航替换跨目录已选资源。
     auto navigationSelection = std::make_shared<QList<QString>>();
@@ -433,6 +432,7 @@ void OpenListWindow::setupUi() {
     table->folderDoubleClicked = [this, navigationSelection] {
         m_selectionOrder = *navigationSelection;
         m_selectedPaths = QSet<QString>(m_selectionOrder.begin(), m_selectionOrder.end());
+        rebuildSelectionSummary();
     };
     table->setObjectName("openListFiles");
     // 与旧版一致的 4 列：名称（类型图标 + 原生复选框）/ 目录 / 大小 / 更新。
@@ -478,7 +478,7 @@ void OpenListWindow::setupUi() {
                     if (index < 0 || index >= m_entries.size()) continue;
                     const auto &path = m_entries.at(index).remotePath;
                     if (checked) markSelected(path);
-                    else if (m_selectedPaths.remove(path)) removedPaths.insert(path);
+                    else if (removeSelectedPath(path)) removedPaths.insert(path);
                 }
             }
         };
@@ -486,6 +486,8 @@ void OpenListWindow::setupUi() {
         if (!removedPaths.isEmpty()) {
             m_selectionOrder.erase(std::remove_if(m_selectionOrder.begin(), m_selectionOrder.end(),
                 [&removedPaths](const QString &path) { return removedPaths.contains(path); }), m_selectionOrder.end());
+            m_pickedPaths.erase(std::remove_if(m_pickedPaths.begin(), m_pickedPaths.end(),
+                [&removedPaths](const QString &path) { return removedPaths.contains(path); }), m_pickedPaths.end());
         }
         // Bulk selection keeps the existing table-row order, even when callers
         // supply disjoint selection ranges in a different order.
@@ -972,6 +974,7 @@ void OpenListWindow::setListingEntries(const QList<OpenList::Entry> &entries) {
     m_entryPaths.clear();
     for (const auto &entry : std::as_const(m_entries)) m_entryPaths.insert(entry.remotePath);
     rebuildEntryIndexes();
+    rebuildSelectionSummary();
 }
 void OpenListWindow::rebuildEntryIndexes() {
     m_entryIndex.clear();
@@ -986,6 +989,7 @@ void OpenListWindow::rebuildEntryIndexes() {
 }
 bool OpenListWindow::appendListingEntries(const QList<OpenList::Entry> &entries) {
     bool changed = false;
+    bool selectedPathArrived = false;
     for (const auto &entry : entries) {
         if (m_entryPaths.contains(entry.remotePath)) continue;
         m_entryPaths.insert(entry.remotePath);
@@ -993,9 +997,13 @@ bool OpenListWindow::appendListingEntries(const QList<OpenList::Entry> &entries)
         m_entries.append(entry);
         m_entryIndex.insert(entry.remotePath, index);
         m_childrenByParent[relativeParent(entry.relativePath)].append(index);
+        selectedPathArrived |= m_selectedPaths.contains(entry.remotePath);
         changed = true;
     }
     if (changed) ++m_listingRevision;
+    // A partial refresh may temporarily omit selected paths. Restore their
+    // original selection order only when one of those paths arrives again.
+    if (selectedPathArrived) rebuildSelectionSummary();
     return changed;
 }
 void OpenListWindow::pruneSelection() {
@@ -1059,17 +1067,8 @@ void OpenListWindow::updateFilesEnabled() {
 }
 void OpenListWindow::updateCount() {
     m_selectionTimer->stop();
-    qint64 total = 0;
-    bool unknown = false;
-    m_pickedPaths.clear();
-    m_pickedPaths.reserve(m_selectionOrder.size());
-    for (const auto &path : m_selectionOrder) {
-        const int index = m_entryIndex.value(path, -1);
-        if (index < 0) continue;
-        m_pickedPaths.append(path);
-        const auto &entry = m_entries.at(index);
-        if (entry.size >= 0) total += entry.size; else unknown = true;
-    }
+    const qint64 total = m_selectedBytes;
+    const bool unknown = m_selectedUnknownSizes > 0;
     const auto filter = m_search->text().trimmed();
     const int rows = m_filesModel->rowCount();
     m_pill->setText(rows > 0 ? QStringLiteral("%1 项").arg(rows) : QStringLiteral("—"));
@@ -1108,14 +1107,53 @@ void OpenListWindow::markSelected(const QString &path) {
     if (m_selectedPaths.contains(path)) return;
     m_selectedPaths.insert(path);
     m_selectionOrder.append(path);
+    const int index = m_entryIndex.value(path, -1);
+    if (index < 0) return;
+    m_pickedPaths.append(path);
+    const qint64 size = m_entries.at(index).size;
+    if (size >= 0) m_selectedBytes += size;
+    else ++m_selectedUnknownSizes;
 }
 void OpenListWindow::markDeselected(const QString &path) {
-    if (!m_selectedPaths.remove(path)) return;
+    if (!removeSelectedPath(path)) return;
     m_selectionOrder.removeAll(path);
+    m_pickedPaths.removeAll(path);
 }
-void OpenListWindow::clearSelectionState() {
+bool OpenListWindow::removeSelectedPath(const QString &path) {
+    if (!m_selectedPaths.remove(path)) return false;
+    const int index = m_entryIndex.value(path, -1);
+    if (index >= 0) {
+        const qint64 size = m_entries.at(index).size;
+        if (size >= 0) m_selectedBytes -= size;
+        else --m_selectedUnknownSizes;
+    }
+    return true;
+}
+void OpenListWindow::resetSelectionState() {
     m_selectedPaths.clear();
     m_selectionOrder.clear();
+    m_pickedPaths.clear();
+    m_selectedBytes = 0;
+    m_selectedUnknownSizes = 0;
+}
+void OpenListWindow::rebuildSelectionSummary() {
+    m_selectedBytes = 0;
+    m_selectedUnknownSizes = 0;
+    m_pickedPaths.clear();
+    m_pickedPaths.reserve(m_selectionOrder.size());
+    // Listing replacement can change sizes or the first duplicate-path entry.
+    // Selection changes otherwise update these cached contributions directly.
+    for (const auto &path : std::as_const(m_selectionOrder)) {
+        const int index = m_entryIndex.value(path, -1);
+        if (index < 0) continue;
+        m_pickedPaths.append(path);
+        const qint64 size = m_entries.at(index).size;
+        if (size >= 0) m_selectedBytes += size;
+        else ++m_selectedUnknownSizes;
+    }
+}
+void OpenListWindow::clearSelectionState() {
+    resetSelectionState();
     m_table->clearSelection();
     updateCount();
 }

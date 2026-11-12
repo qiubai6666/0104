@@ -44,6 +44,8 @@ private:
     QHash<QString, QList<int>> m_childrenByParent; // 父相对路径 -> 直接子条目下标。
     QSet<QString> m_selectedPaths; // 跨目录保留的选中项（remotePath）。
     QList<QString> m_selectionOrder; // 勾选顺序；批量下载与安装按此顺序执行。
+    qint64 m_selectedBytes = 0;
+    int m_selectedUnknownSizes = 0;
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
     QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
     OpenList::Entry m_selected;
@@ -105,6 +107,9 @@ private:
     void appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths);
     void markSelected(const QString &path);
     void markDeselected(const QString &path);
+    bool removeSelectedPath(const QString &path);
+    void resetSelectionState();
+    void rebuildSelectionSummary();
     void clearSelectionState();
     void advanceBatch();
     void setBusy(bool busy);
