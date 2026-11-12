@@ -208,7 +208,6 @@ QWidget *MenuWidget::buildHomePage()
 
     // 设备行：显示投屏与设备检测的共同目标，点击展开选择器。
     const QColor ink = dark ? QColor("#e9edf3") : AppTheme::Ink;
-    const QColor inkDim = dark ? QColor("#93a7b6") : AppTheme::Subtle;
     const QColor inkFaint(dark ? "#7f95a6" : "#95a5b2");
     deviceRowButton = new QPushButton(page);
     deviceRowButton->setObjectName("deviceRowButton");

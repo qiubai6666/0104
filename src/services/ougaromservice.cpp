@@ -7,10 +7,13 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QNetworkRequest>
+#include <QPointer>
 #include <QRegularExpression>
 #include <QSaveFile>
+#include <QTimer>
 #include <QUrlQuery>
 #include <QtConcurrent>
+#include <memory>
 OugaRomService::OugaRomService(QObject *parent) : QObject(parent) {}
 bool OugaRomService::safeUrl(const QUrl &u) {
   return u.isValid() && !u.host().isEmpty() && u.userInfo().isEmpty() &&
@@ -34,6 +37,34 @@ QStringList OugaRomService::items(const QJsonObject &o) {
       items << n;
   }
   return items;
+}
+void OugaRomService::requestAsync(
+    const QString &endpoint, const QJsonObject &parameters, QObject *context,
+    std::function<void(bool, const QJsonObject &, const QString &)> completed) {
+  if (!context) return;
+  const QPointer<OugaRomService> service(this);
+  if (busy()) {
+    QTimer::singleShot(0, context, [service, completed] {
+      if (service && completed) completed(false, {}, QStringLiteral("ROM 服务正在处理其它请求"));
+    });
+    return;
+  }
+  auto *scope = new QObject(context);
+  auto responseData = std::make_shared<QJsonObject>();
+  connect(this, &OugaRomService::response, scope,
+          [responseData, endpoint](const QString &received, const QJsonObject &data) {
+    if (received == endpoint) *responseData = data;
+  });
+  connect(this, &OugaRomService::finished, scope,
+          [this, service, scope, context, responseData, completed](bool success, const QString &message) {
+    disconnect(this, nullptr, scope, nullptr);
+    scope->deleteLater();
+    // Leave the current finished emission before starting another request.
+    QTimer::singleShot(0, context, [service, responseData, completed, success, message] {
+      if (service && completed) completed(success, *responseData, message);
+    });
+  });
+  request(endpoint, parameters);
 }
 void OugaRomService::request(const QString &endpoint,
                              const QJsonObject &parameters) {
@@ -85,7 +116,9 @@ void OugaRomService::request(const QString &endpoint,
                                "（不输出 URL、凭证或响应正文）");
       return;
     }
+    const QPointer<OugaRomService> guard(this);
     emit response(endpoint, doc.object());
+    if (!guard) return;
     emit finished(true, "ROM 服务请求完成");
   });
 }

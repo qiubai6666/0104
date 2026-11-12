@@ -1,3 +1,4 @@
+#include "fixtures/process-test-support.h"
 #include <QtTest>
 #include <QApplication>
 #include <QCryptographicHash>
@@ -191,7 +192,7 @@ private slots:
     void cleanup() {
         QVERIFY(!DeviceOperationLease::owner());
         DeviceManager::instance()->stopMonitoring();
-        ProcessManager::stopAllProcesses();
+        ProcessTestSupport::stopAllProcesses();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(DeviceManager::instance()->m_adbOnlyRefCount, 0);
         QCOMPARE(DeviceManager::instance()->m_fullModeRefCount, 0);

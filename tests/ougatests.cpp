@@ -1,3 +1,7 @@
+#include "fixtures/process-test-support.h"
+#include <QListWidget>
+#include <QPointer>
+#include <QHostAddress>
 #include "deviceoperationlease.h"
 #include "ougaziparchive.h"
 #include "ougaflashplanner.h"
@@ -899,6 +903,94 @@ class OugaTests : public QObject {
     s.configure(dir + "/fake-fastboot.exe", dir + "/logs");
   }
 private slots:
+  void widgetRescueSelectionLifetime_data() {
+    QTest::addColumn<QString>("action");
+    QTest::addColumn<QString>("stage");
+    for (const auto &stage : {"model", "version", "save"}) {
+      QTest::newRow(qPrintable(QStringLiteral("destroy-") + stage))
+          << QStringLiteral("destroy") << QString::fromLatin1(stage);
+      QTest::newRow(qPrintable(QStringLiteral("stop-restart-") + stage))
+          << QStringLiteral("restart") << QString::fromLatin1(stage);
+    }
+  }
+
+  void widgetRescueSelectionLifetime() {
+    QFETCH(QString, action);
+    QFETCH(QString, stage);
+    QTcpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost));
+    QStringList requests;
+    connect(&server, &QTcpServer::newConnection, this, [&] {
+      while (server.hasPendingConnections()) {
+        auto *socket = server.nextPendingConnection();
+        connect(socket, &QTcpSocket::disconnected, socket, &QObject::deleteLater);
+        connect(socket, &QTcpSocket::readyRead, socket, [&, socket] {
+          QByteArray buffer = socket->property("buffer").toByteArray() + socket->readAll();
+          socket->setProperty("buffer", buffer);
+          if (!buffer.contains("\r\n\r\n") || socket->property("handled").toBool()) return;
+          socket->setProperty("handled", true);
+          const QString target = QString::fromLatin1(buffer.split(' ').value(1));
+          requests << target;
+          const QByteArray body = target.startsWith("/versions")
+              ? QByteArrayLiteral("{\"items\":[\"v1\"]}")
+              : QByteArrayLiteral("{\"links\":[\"https://example.invalid/rom.zip\"]}");
+          socket->write("HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: "
+              + QByteArray::number(body.size()) + "\r\n\r\n" + body);
+          socket->disconnectFromHost();
+        });
+      }
+    });
+    QSettings().setValue("Ouga/rom", "http://127.0.0.1:" + QString::number(server.serverPort()));
+    FakeRunner runner;
+    QPointer<OugaFlashWindow> window = new OugaFlashWindow(nullptr, &runner, dir + "/logs");
+    const auto cleanup = qScopeGuard([&] { delete window; });
+    window->show();
+    window->findChild<QCheckBox *>("AfterSalesPackageModeCheckBox")->click();
+    window->findChild<QCheckBox *>("AfterSalesAutoBrickRecoveryModeToggle")->setChecked(true);
+    bool acted = false, replacementPrompt = false;
+    QTimer answer;
+    connect(&answer, &QTimer::timeout, this, [&] {
+      auto *dialog = qobject_cast<QDialog *>(QApplication::activeModalWidget());
+      if (!dialog) return;
+      const QString current = dialog->windowTitle().contains("设备机型") ? "model"
+          : dialog->windowTitle().contains("售后包版本") ? "version" : "save";
+      if (acted) {
+        replacementPrompt |= current == "model";
+        dialog->reject();
+        return;
+      }
+      if (current != stage) {
+        if (auto *list = dialog->findChild<QListWidget *>()) list->setCurrentRow(0);
+        dialog->accept();
+        return;
+      }
+      acted = true;
+      if (action == "destroy") {
+        delete window;
+        return;
+      }
+      window->findChild<QPushButton *>("OugaFlashStopPanel")->click();
+      // Completing the old modal after stopping must not continue its task.
+      if (auto *list = dialog->findChild<QListWidget *>()) list->setCurrentRow(0);
+      dialog->accept();
+      QTimer::singleShot(0, this, [&] {
+        if (window) window->findChild<QPushButton *>("AfterSalesStartFlashButton")->click();
+      });
+    });
+    answer.start(5);
+    window->findChild<QPushButton *>("AfterSalesStartFlashButton")->click();
+    QTRY_VERIFY_WITH_TIMEOUT(acted, 5000);
+    if (action == "destroy") QVERIFY(!window);
+    else {
+      QTRY_VERIFY_WITH_TIMEOUT(replacementPrompt, 5000);
+      QTRY_VERIFY_WITH_TIMEOUT(!window->isBusy(), 5000);
+    }
+    answer.stop();
+    const int expected = stage == "model" ? 0 : stage == "version" ? 1 : 2;
+    QCOMPARE(requests.size(), expected);
+    QVERIFY(runner.trace.isEmpty());
+    QVERIFY(!DeviceOperationLease::owner());
+  }
   void decorativeTimersFollowVisibility() {
     FakeRunner runner;
     OugaFlashWindow window(nullptr, &runner, dir + "/logs");

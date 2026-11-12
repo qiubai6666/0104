@@ -1,3 +1,4 @@
+#include "fixtures/process-test-support.h"
 #include <QtTest>
 #include <QApplication>
 #include <QFile>
@@ -3235,7 +3236,7 @@ void DeviceOperationTests::cleanup()
     if (sessionLeaked) manager->endConsoleSession(nullptr);
     if (manager->manuallyPaused()) manager->setManualPause(false);
     manager->stopMonitoring();
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QCOMPARE(manager->m_fullModeRefCount, 0);
     // Native tool windows are released after their retained launcher is deleted.

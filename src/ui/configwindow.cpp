@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "deviceoperationlease.h"
 #include "configwindow.h"
 #include "externallauncher.h"
@@ -60,7 +61,7 @@ ConfigWindow::ConfigWindow(QWidget *parent)
     // 配置文件缺失时触发异步下载（通常启动预热已提前下载好），
     // 窗口立即显示占位文字，配置到达后自动刷新按钮，不再阻塞 UI。
     if (!QFile::exists(configPath)) {
-        qDebug() << "配置文件不存在，开始下载...";
+        qCDebug(AppLogging::configuration()) << "配置文件不存在，开始下载...";
         downloadConfig();
     }
 
@@ -218,7 +219,7 @@ void ConfigWindow::downloadConfig()
         }, [this](const ConfigIoService::Result &result) {
             loadingConfig = false;
             if (result.error.isEmpty()) { loadConfigFile(); refreshConfigButtonLabels(); }
-            else if (!result.cancelled) qWarning() << "配置文件下载失败:" << result.error;
+            else if (!result.cancelled) qCWarning(AppLogging::configuration()) << "配置文件下载失败:" << result.error;
         })) loadingConfig = false;
 }
 
@@ -230,7 +231,7 @@ void ConfigWindow::loadConfigFile()
     configData.clear();
     QFile file(configPath);
     if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) {
-        qDebug() << "无法打开配置文件:" << configPath;
+        qCDebug(AppLogging::configuration()) << "无法打开配置文件:" << configPath;
         return;
     }
 
@@ -259,17 +260,17 @@ void ConfigWindow::loadConfigFile()
                 !isSafeFileName(fileName) || !parsedUrl.isValid() || parsedUrl.host().isEmpty() ||
                 (fileType == "exe" && !fileName.endsWith(".exe", Qt::CaseInsensitive)) ||
                 parsedUrl.scheme().compare("https", Qt::CaseInsensitive) != 0) {
-                qWarning() << "忽略无效下载配置:" << line;
+                qCWarning(AppLogging::configuration()) << "忽略无效下载配置:" << line;
                 continue;
             }
             configData[id] = DownloadConfig{fileType, fileName, url};
         } else {
-            qWarning() << "忽略字段数量无效的下载配置:" << line;
+            qCWarning(AppLogging::configuration()) << "忽略字段数量无效的下载配置:" << line;
         }
     }
 
     file.close();
-    qDebug() << "配置文件加载完成，共" << configData.size() << "项";
+    qCDebug(AppLogging::configuration()) << "配置文件加载完成，共" << configData.size() << "项";
 }
 
 void ConfigWindow::refreshConfigButtonLabels()
@@ -297,7 +298,7 @@ void ConfigWindow::preloadConfigFile()
         [configPath](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
             return ConfigIoService::download(QUrl(configFileUrl()), configPath, {}, cancel, progress);
         }, [](const ConfigIoService::Result &result) {
-            if (!result.error.isEmpty() && !result.cancelled) qWarning() << "配置预热下载失败:" << result.error;
+            if (!result.error.isEmpty() && !result.cancelled) qCWarning(AppLogging::configuration()) << "配置预热下载失败:" << result.error;
         });
 }
 
@@ -522,7 +523,7 @@ void ConfigWindow::onExtractError(QProcess::ProcessError error)
     }
     if (error == QProcess::Crashed) {
         // 崩溃会继续触发 finished(CrashExit)，由 onExtractFinished 统一提示。
-        qWarning() << "解压进程异常退出:" << process->errorString();
+        qCWarning(AppLogging::configuration()) << "解压进程异常退出:" << process->errorString();
         return;
     }
     if (error != QProcess::FailedToStart) {
@@ -557,7 +558,7 @@ void ConfigWindow::openExecutable(const QString &exePath)
     QFileInfo fileInfo(exePath);
     const QString workingDir = fileInfo.absolutePath();
     const QString fileName = fileInfo.fileName();
-    qDebug() << "正在启动程序:" << exePath;
+    qCDebug(AppLogging::configuration()) << "正在启动程序:" << exePath;
 
     if (ExternalLauncher::executableKind(exePath) == ExternalLauncher::Kind::Gui) {
         ProcessManager::startProcessAsync(exePath, {}, workingDir, this,
@@ -574,7 +575,7 @@ void ConfigWindow::openExecutable(const QString &exePath)
     if (DeviceOperationLease::busyFor(this)) { UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用", "请等待设备操作完成后再启动外部工具。", this); return; }
     const QString error = ExternalLauncher::launch(exePath, workingDir);
     if (error.isEmpty()) {
-        qDebug() << "程序已通过系统 Shell 启动:" << exePath;
+        qCDebug(AppLogging::configuration()) << "程序已通过系统 Shell 启动:" << exePath;
         return;
     }
     UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法启动程序",

@@ -1,3 +1,4 @@
+#include "fixtures/process-test-support.h"
 #include "asyncprocess.h"
 #include "deviceinfoformat.h"
 #include "devicemanager.h"
@@ -178,7 +179,7 @@ private slots:
         if (manager->manuallyPaused()) manager->setManualPause(false);
         manager->stopMonitoring();
         manager->setDetectedDevice(DeviceManager::None, QString());
-        ProcessManager::stopAllProcesses();
+        ProcessTestSupport::stopAllProcesses();
         QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
         QCOMPARE(manager->m_fullModeRefCount, 0);
         QCOMPARE(manager->m_adbOnlyRefCount, 0);

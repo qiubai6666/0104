@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "processmanager.h"
 #include "ougaflashwindow.h"
 #include "xiaomiflashwindow.h"
@@ -673,7 +674,7 @@ void RepairWindow::onApkInstallStepFinished()
     switch (apkInstallStep) {
     case ApkInstallStep::Push:  // push完成
         if (exitCode != 0) {
-            qDebug() << "推送失败:" << apkName << error;
+            qCDebug(AppLogging::devices()) << "推送失败:" << apkName << error;
             failCount++;
             // 跳过这个APK，继续下一个
             currentApkIndex++;
@@ -699,13 +700,13 @@ void RepairWindow::onApkInstallStepFinished()
     case ApkInstallStep::InstallWithSuC:  // install with -c 完成
         if (installationSucceeded(repairProcess, output + "\n" + error, true)) {
             successCount++;
-            qDebug() << "安装成功:" << apkName;
+            qCDebug(AppLogging::devices()) << "安装成功:" << apkName;
             // 删除临时文件
             apkInstallStep = ApkInstallStep::DeleteTemporaryFile;
             startAdbCommand(QStringList() << "shell" << ShellCommand::asRoot("rm -f " + ShellCommand::quote(remotePath)));
         } else {
             // -c 失败，尝试使用 -s
-            qDebug() << "su -c 失败，尝试 su -s:" << apkName;
+            qCDebug(AppLogging::devices()) << "su -c 失败，尝试 su -s:" << apkName;
             apkInstallStep = ApkInstallStep::InstallWithSuS;
             startAdbCommand(QStringList() << "shell" << ShellCommand::asRoot("pm install -r " + ShellCommand::quote(remotePath), "-s"));
         }
@@ -714,10 +715,10 @@ void RepairWindow::onApkInstallStepFinished()
     case ApkInstallStep::InstallWithSuS:  // install with -s 完成
         if (installationSucceeded(repairProcess, output + "\n" + error, true)) {
             successCount++;
-            qDebug() << "安装成功(su -s):" << apkName;
+            qCDebug(AppLogging::devices()) << "安装成功(su -s):" << apkName;
         } else {
             failCount++;
-            qDebug() << "安装失败:" << apkName << output << error;
+            qCDebug(AppLogging::devices()) << "安装失败:" << apkName << output << error;
         }
         // 删除临时文件
         apkInstallStep = ApkInstallStep::DeleteTemporaryFile;
@@ -850,7 +851,7 @@ void RepairWindow::onRootDetectFinished()
     QString error = QString::fromLocal8Bit(repairProcess->readAllStandardError());
     QString combined = output + error;
 
-    qDebug() << "Root检测结果:" << combined;
+    qCDebug(AppLogging::devices()) << "Root检测结果:" << combined;
 
     // 解析检测结果
     bool hasMagisk = combined.contains("MAGISK:YES");
@@ -935,7 +936,7 @@ void RepairWindow::onModuleInstallStepFinished()
     switch (moduleInstallStep) {
     case ModuleInstallStep::Push:  // push完成
         if (exitCode != 0) {
-            qDebug() << "推送失败:" << moduleName << error;
+            qCDebug(AppLogging::devices()) << "推送失败:" << moduleName << error;
             moduleFailCount++;
             // 跳过这个模块，继续下一个
             currentModuleIndex++;
@@ -979,10 +980,10 @@ void RepairWindow::onModuleInstallStepFinished()
 
             if (success) {
                 moduleSuccessCount++;
-                qDebug() << "模块安装成功:" << moduleName;
+                qCDebug(AppLogging::devices()) << "模块安装成功:" << moduleName;
             } else {
                 moduleFailCount++;
-                qDebug() << "模块安装失败:" << moduleName << combined;
+                qCDebug(AppLogging::devices()) << "模块安装失败:" << moduleName << combined;
             }
 
             // 删除临时文件

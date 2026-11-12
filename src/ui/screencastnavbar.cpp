@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "screencastnavbar.h"
 #include "uihelper.h"
 
@@ -326,7 +327,7 @@ void ScreenCastNavBar::applyAutoFit(void *castWindow)
     if (target == windowRect) return;
     if (!SetWindowPos(cast, nullptr, target.x(), target.y(), target.width(), target.height(),
                       SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)) {
-        qWarning() << "投屏窗口自动适配失败";
+        qCWarning(AppLogging::userInterface()) << "投屏窗口自动适配失败";
     }
 }
 

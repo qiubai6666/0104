@@ -1,3 +1,4 @@
+#include "../app/app-logging.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
 #include "devicemanager.h"
@@ -275,21 +276,21 @@ DeviceManager::DeviceManager(QObject *parent)
     m_consoleToolWatch = new QTimer(this);
     m_consoleToolWatch->setInterval(kConsoleToolWatchMs);
     connect(m_consoleToolWatch, &QTimer::timeout, this, &DeviceManager::onConsoleToolWatch);
-    qDebug() << "DeviceManager 单例已创建";
+    qCDebug(AppLogging::monitoring) << "DeviceManager 单例已创建";
 }
 
 DeviceManager::~DeviceManager()
 {
     // stopMonitoring 负责断开并终止全部探测/信息进程；进程对象由父子关系清理。
     stopMonitoring();
-    qDebug() << "DeviceManager 已销毁";
+    qCDebug(AppLogging::monitoring) << "DeviceManager 已销毁";
 }
 
 void DeviceManager::ensureMonitoring()
 {
     m_fullModeRefCount++;
     if (m_fullModeRefCount == 1) m_infoRefreshTimer.invalidate();
-    qDebug() << "DeviceManager 全模式引用计数:" << m_fullModeRefCount;
+    qCDebug(AppLogging::monitoring) << "DeviceManager 全模式引用计数:" << m_fullModeRefCount;
     syncMonitoring(true);
 }
 
@@ -298,7 +299,7 @@ void DeviceManager::releaseFullModeMonitoring()
     // 减少全模式引用计数
     if (m_fullModeRefCount > 0) {
         m_fullModeRefCount--;
-        qDebug() << "DeviceManager 释放全模式，引用计数:" << m_fullModeRefCount;
+        qCDebug(AppLogging::monitoring) << "DeviceManager 释放全模式，引用计数:" << m_fullModeRefCount;
     }
 
     syncMonitoring();
@@ -307,7 +308,7 @@ void DeviceManager::releaseFullModeMonitoring()
 void DeviceManager::ensureAdbOnlyMonitoring()
 {
     m_adbOnlyRefCount++;
-    qDebug() << "DeviceManager ADB-only 引用计数:" << m_adbOnlyRefCount;
+    qCDebug(AppLogging::monitoring) << "DeviceManager ADB-only 引用计数:" << m_adbOnlyRefCount;
     syncMonitoring(true);
 }
 
@@ -316,7 +317,7 @@ void DeviceManager::releaseAdbOnlyMonitoring()
     // 减少 ADB-only 引用计数
     if (m_adbOnlyRefCount > 0) {
         m_adbOnlyRefCount--;
-        qDebug() << "DeviceManager 释放 ADB-only，引用计数:" << m_adbOnlyRefCount;
+        qCDebug(AppLogging::monitoring) << "DeviceManager 释放 ADB-only，引用计数:" << m_adbOnlyRefCount;
     }
 
     syncMonitoring();
@@ -325,14 +326,14 @@ void DeviceManager::releaseAdbOnlyMonitoring()
 void DeviceManager::ensureConnectionMonitoring()
 {
     ++m_connectionRefCount;
-    qDebug() << "DeviceManager 连接状态监控引用计数:" << m_connectionRefCount;
+    qCDebug(AppLogging::monitoring) << "DeviceManager 连接状态监控引用计数:" << m_connectionRefCount;
     syncMonitoring(true);
 }
 
 void DeviceManager::releaseConnectionMonitoring()
 {
     if (m_connectionRefCount > 0) --m_connectionRefCount;
-    qDebug() << "DeviceManager 释放连接状态监控，引用计数:" << m_connectionRefCount;
+    qCDebug(AppLogging::monitoring) << "DeviceManager 释放连接状态监控，引用计数:" << m_connectionRefCount;
     syncMonitoring();
 }
 
@@ -345,7 +346,7 @@ void DeviceManager::syncMonitoring(bool startIfNeeded)
 {
     if (!hasMonitoringRequests()) {
         stopMonitoring();
-        qDebug() << "DeviceManager 所有引用已释放，停止监控";
+        qCDebug(AppLogging::monitoring) << "DeviceManager 所有引用已释放，停止监控";
         return;
     }
     m_adbOnly = m_fullModeRefCount == 0 && m_connectionRefCount == 0;
@@ -439,7 +440,7 @@ void DeviceManager::pauseMonitoring()
                         QStringLiteral("handoff-timeout"));
                     markFastbootInfoFault(process == m_infoProcess ? m_infoSerial : m_deviceSerial,
                                           QStringLiteral("handoff-timeout"));
-                    qWarning() << "Fastboot 检测未能自然结束，停止本次刷写交接:" << process->arguments();
+                    qCWarning(AppLogging::monitoring) << "Fastboot 检测未能自然结束，停止本次刷写交接:" << process->arguments();
                 }
                 process->kill();
             }
@@ -482,7 +483,7 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
     if (m_isPaused) {
         m_isPaused = false;
         m_pauseInterruptedFastboot = false;
-        qDebug() << "DeviceManager 恢复监控";
+        qCDebug(AppLogging::monitoring) << "DeviceManager 恢复监控";
     }
     if (waitingOwner && hasMonitoringRequests() && !m_checkTimer->isActive()) {
         m_checkTimer->start(DEVICE_CHECK_INTERVAL);
@@ -665,7 +666,7 @@ void DeviceManager::onProbeWatchdog()
                                                kProbeStuckRetryMs));
     }
     if (!released) {
-        qWarning() << "DeviceManager 设备检测进程超时，已强制结束并恢复监控";
+        qCWarning(AppLogging::monitoring) << "DeviceManager 设备检测进程超时，已强制结束并恢复监控";
     }
 }
 
@@ -685,7 +686,7 @@ void DeviceManager::onProbeStuck()
         m_probeStuck->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
                                                kProbeStuckRetryMs));
     } else {
-        qWarning() << "设备检测进程仍未退出，等待设备重新枚举后再恢复";
+        qCWarning(AppLogging::monitoring) << "设备检测进程仍未退出，等待设备重新枚举后再恢复";
         publishUnknownDetailsFallback();
     }
 }
@@ -829,7 +830,7 @@ void DeviceManager::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus e
         && DeviceOperationLease::owner() == nullptr;
     if (targetMissingFromFastboot) {
         if (++m_fastbootMissStreak < kFastbootDisconnectConfirmations) {
-            qWarning() << "Fastboot 暂未发现目标，保留状态:" << m_deviceSerial
+            qCWarning(AppLogging::monitoring) << "Fastboot 暂未发现目标，保留状态:" << m_deviceSerial
                        << "(" << m_fastbootMissStreak << "/"
                        << kFastbootDisconnectConfirmations << ")";
             m_isChecking = false;
@@ -1221,7 +1222,7 @@ void DeviceManager::onInfoWatchdog()
             m_infoProcess->readAllStandardError() + m_infoProcess->readAllStandardOutput()),
             QStringLiteral("information-watchdog-timeout"));
     }
-    qWarning() << "设备信息查询超时，发布未知快照并等待下一轮重试";
+    qCWarning(AppLogging::monitoring) << "设备信息查询超时，发布未知快照并等待下一轮重试";
     cancelInfoQuery();
     publishDetailsFallback();
 }
@@ -1404,7 +1405,7 @@ void DeviceManager::finishInfoStep(bool success, const QString &output)
     }
     // 查询超时后不继续 current-slot/unlocked，避免向状态不明的端点追加命令。
     if (interruptedFastboot || transportFailure) {
-        qWarning() << "Fastboot 信息查询被中断，停止本轮查询:" << m_infoProcess->arguments();
+        qCWarning(AppLogging::monitoring) << "Fastboot 信息查询被中断，停止本轮查询:" << m_infoProcess->arguments();
         publishDetailsFallback();
         return;
     }

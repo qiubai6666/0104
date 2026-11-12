@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "resourceextractor.h"
 #include "version.h"
 #include <QCryptographicHash>
@@ -18,13 +19,13 @@ bool ResourceExtractor::extractFile(const QString &resourcePath, const QString &
 {
     QFile resourceFile(resourcePath);
     if (!resourceFile.open(QIODevice::ReadOnly)) {
-        qWarning() << "无法打开资源文件:" << resourcePath << resourceFile.errorString();
+        qCWarning(AppLogging::resources()) << "无法打开资源文件:" << resourcePath << resourceFile.errorString();
         return false;
     }
 
     QFile outputFile(outputPath);
     if (!outputFile.open(QIODevice::WriteOnly)) {
-        qWarning() << "无法创建输出文件:" << outputPath << outputFile.errorString();
+        qCWarning(AppLogging::resources()) << "无法创建输出文件:" << outputPath << outputFile.errorString();
         resourceFile.close();
         return false;
     }
@@ -40,7 +41,7 @@ bool ResourceExtractor::extractFile(const QString &resourcePath, const QString &
     }
     success = success && resourceFile.error() == QFileDevice::NoError && outputFile.flush();
     if (!success) {
-        qWarning() << "写入资源失败:" << outputPath << outputFile.errorString();
+        qCWarning(AppLogging::resources()) << "写入资源失败:" << outputPath << outputFile.errorString();
     }
     outputFile.close();
     resourceFile.close();
@@ -85,20 +86,20 @@ bool ResourceExtractor::extractResources(const QString &targetPath, const QStrin
 
     // 如果目录已存在，先删除；被运行中工具占用的文件会保留，后续按内容一致性复用。
     if (targetDir.exists()) {
-        qDebug() << "资源目录已存在，删除旧目录:" << targetPath;
+        qCDebug(AppLogging::resources()) << "资源目录已存在，删除旧目录:" << targetPath;
         if (!targetDir.removeRecursively()) {
-            qDebug() << "警告：无法完全删除旧目录，尝试继续...";
+            qCDebug(AppLogging::resources()) << "警告：无法完全删除旧目录，尝试继续...";
         }
     }
 
     // 创建目录
     QDir dir;
     if (!dir.mkpath(targetPath)) {
-        qWarning() << "无法创建目录:" << targetPath;
+        qCWarning(AppLogging::resources()) << "无法创建目录:" << targetPath;
         return false;
     }
 
-    qDebug() << "开始提取资源到:" << targetPath;
+    qCDebug(AppLogging::resources()) << "开始提取资源到:" << targetPath;
 
     // 遍历所有qiubai资源
     const QDir resourceRoot(":/qiubai/qiubai");
@@ -127,19 +128,19 @@ bool ResourceExtractor::extractResources(const QString &targetPath, const QStrin
             if (QFile::exists(outputPath) && isIdenticalToResource(resourcePath, outputPath)) {
                 // 运行中的工具会锁定自身文件；内容一致时直接复用，避免整体启动失败。
                 successCount++;
-                qDebug() << "资源已存在且一致，跳过写入:" << relativeName;
+                qCDebug(AppLogging::resources()) << "资源已存在且一致，跳过写入:" << relativeName;
             } else if (dir.mkpath(QFileInfo(outputPath).absolutePath()) &&
                        extractFile(resourcePath, outputPath)) {
                 successCount++;
-                qDebug() << "提取成功:" << relativeName;
+                qCDebug(AppLogging::resources()) << "提取成功:" << relativeName;
             } else {
                 failures.append(relativeName);
-                qDebug() << "提取失败:" << relativeName;
+                qCDebug(AppLogging::resources()) << "提取失败:" << relativeName;
             }
         }
     }
 
-    qDebug() << "资源提取完成:" << successCount << "/" << totalCount;
+    qCDebug(AppLogging::resources()) << "资源提取完成:" << successCount << "/" << totalCount;
     if (failedFiles) {
         *failedFiles = failures;
     }

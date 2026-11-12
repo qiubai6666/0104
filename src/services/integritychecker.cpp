@@ -1,11 +1,8 @@
 #include "integritychecker.h"
 #include "sensitivestrings.h"
-#include "resourceextractor.h"
+#include "app-logging.h"
 #include <QFile>
-#include <QFileInfo>
-#include <QCryptographicHash>
 #include <QDebug>
-#include <QDirIterator>
 
 #ifdef Q_OS_WIN
 #include <windows.h>
@@ -30,58 +27,6 @@ QStringList IntegrityChecker::getCriticalFiles()
         << "swresample-6.dll";
 }
 
-QString IntegrityChecker::calculateFileHash(const QString &filePath)
-{
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return QString();
-    }
-
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(&file);
-    file.close();
-
-    return hash.result().toHex();
-}
-
-QString IntegrityChecker::calculateResourceHash(const QString &resourcePath)
-{
-    QFile file(resourcePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return QString();
-    }
-
-    QCryptographicHash hash(QCryptographicHash::Sha256);
-    hash.addData(file.readAll());
-    file.close();
-
-    return hash.result().toHex();
-}
-
-bool IntegrityChecker::verifyFile(const QString &filePath)
-{
-    QFileInfo fileInfo(filePath);
-
-    // 检查文件是否存在
-    if (!fileInfo.exists()) {
-        return false;
-    }
-
-    // 检查文件大小是否合理（不为0）
-    if (fileInfo.size() == 0) {
-        return false;
-    }
-
-    // 尝试打开文件验证可读性
-    QFile file(filePath);
-    if (!file.open(QIODevice::ReadOnly)) {
-        return false;
-    }
-    file.close();
-
-    return true;
-}
-
 IntegrityChecker::CheckResult IntegrityChecker::verifyEmbeddedResources()
 {
     CheckResult result;
@@ -96,7 +41,7 @@ IntegrityChecker::CheckResult IntegrityChecker::verifyEmbeddedResources()
         if (!resourceFile.exists() || !resourceFile.open(QIODevice::ReadOnly)) {
             result.missingFiles.append(fileName);
             result.success = false;
-            qDebug() << "嵌入资源缺失:" << fileName;
+            qCDebug(AppLogging::startup()) << "嵌入资源缺失:" << fileName;
         } else {
             // Opening plus size validates presence/readability without loading every tool.
             const bool empty = resourceFile.size() <= 0;
@@ -105,7 +50,7 @@ IntegrityChecker::CheckResult IntegrityChecker::verifyEmbeddedResources()
             if (empty) {
                 result.corruptedFiles.append(fileName);
                 result.success = false;
-                qDebug() << "嵌入资源损坏:" << fileName;
+                qCDebug(AppLogging::startup()) << "嵌入资源损坏:" << fileName;
             }
         }
     }
@@ -117,43 +62,18 @@ IntegrityChecker::CheckResult IntegrityChecker::verifyEmbeddedResources()
     return result;
 }
 
-IntegrityChecker::CheckResult IntegrityChecker::verifyExtractedResources()
-{
-    CheckResult result;
-    result.success = true;
-
-    QString resourcePath = ResourceExtractor::getResourcePath();
-    QStringList criticalFiles = getCriticalFiles();
-
-    for (const QString &fileName : criticalFiles) {
-        QString filePath = resourcePath + "/" + fileName;
-
-        if (!verifyFile(filePath)) {
-            result.missingFiles.append(fileName);
-            result.success = false;
-            qDebug() << "提取的资源文件缺失或损坏:" << fileName;
-        }
-    }
-
-    if (!result.success) {
-        result.errorMessage = "资源文件提取不完整！";
-    }
-
-    return result;
-}
-
 IntegrityChecker::CheckResult IntegrityChecker::verifyIntegrity()
 {
     CheckResult result;
     result.success = true;
 
-    qDebug() << OrangeSecrets::integrityStarted();
+    qCDebug(AppLogging::startup()) << OrangeSecrets::integrityStarted();
 
     // 1. 反调试检测
     if (isDebuggerAttached()) {
         result.success = false;
         result.errorMessage = "检测到调试器，程序拒绝运行！";
-        qDebug() << OrangeSecrets::debuggerWarning();
+        qCDebug(AppLogging::startup()) << OrangeSecrets::debuggerWarning();
         return result;
     }
 
@@ -167,7 +87,7 @@ IntegrityChecker::CheckResult IntegrityChecker::verifyIntegrity()
         return result;
     }
 
-    qDebug() << OrangeSecrets::integrityAccepted();
+    qCDebug(AppLogging::startup()) << OrangeSecrets::integrityAccepted();
     return result;
 }
 

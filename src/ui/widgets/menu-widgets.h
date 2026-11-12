@@ -158,8 +158,6 @@ inline QIcon tileIcon(const QString &iconName, const QString &label, qreal ratio
     return QIcon(pixmap);
 }
 
-// 柔和状态胶囊：浅色底 + 同色圆点，用于投屏卡与目标设备行。
-
 // 目标行尾部锁图标：投屏中替代 chevron，提示目标已被锁定。
 inline QPixmap lockPixmap(const QColor &color, qreal ratio)
 {
@@ -225,6 +223,10 @@ inline bool panelIsDark()
 
 } // namespace MenuUi
 
+// 主入口悬浮球：浅玻璃外壳内常驻播放 Gengar 动画；悬停加内圈蓝环，
+// 投屏启动中压暗动画并叠加琥珀进度环，流式中显示绿色徽标。
+// 点击由 MenuWidget 接管面板显隐。
+// 定义在全局作用域，与 menuwidget.h 中的前置声明（成员 ball）保持同一类型。
 class FloatingBall : public QWidget
 {
 public:

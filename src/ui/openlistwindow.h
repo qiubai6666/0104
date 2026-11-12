@@ -79,9 +79,15 @@ private:
     QWidget *m_recentPanel = nullptr;
     QFrame *m_scrim = nullptr, *m_logSheet = nullptr;
     bool m_logOpen = false;
-    struct LogEntry { QString time; QString text; int level; }; // 0 info / 1 ok / 2 warn。
+    enum class TaskView { Selection, Running, Result };
+    enum class LogLevel { Info, Ok, Warning };
+    enum class LogFilter { All, Info, Ok, Warning };
+    enum class QueueStatus { Unset, Pending, Active, Done };
+    struct LogEntry { QString time; QString text; LogLevel level; };
+    static LogLevel classifyLog(const QString &text);
+    bool acceptsLog(const LogEntry &entry) const;
     QList<LogEntry> m_logEntries;
-    int m_logFilter = 0;
+    LogFilter m_logFilter = LogFilter::All;
     QList<QPushButton*> m_logFilters;
     void setupUi();
     void beginListing();
@@ -126,7 +132,7 @@ private:
     void scheduleSelectionUpdate();
     void updateSelectionPanel(qint64 total, bool unknown);
     void updateSelectionRows();
-    void showTaskView(int view);
+    void showTaskView(TaskView view);
     void updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer);
     void showRunProgress();
     void clearRunProgress();
@@ -140,12 +146,12 @@ private:
         QLabel *state = nullptr, *name = nullptr, *size = nullptr;
         QString path, title;
         qint64 bytes;
-        int status;
+        QueueStatus status;
     };
     QList<QueueRow> m_queueRows;
     void appendLogHtml(const LogEntry &entry);
     void renderLog();
-    void setLogFilter(int filter);
+    void setLogFilter(LogFilter filter);
     void toggleLogSheet(bool open);
     void updateDrawerGeometry();
     void updateRecent();

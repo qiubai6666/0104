@@ -1,4 +1,5 @@
 #include "menuwidget.h"
+#include "../app/app-logging.h"
 #include "img-extraction-service.h"
 #include "application-shutdown.h"
 #include "deviceoperationlease.h"
@@ -59,12 +60,6 @@
 #include "widgets/menu-widgets.h"
 
 using namespace MenuUi;
-
-
-// 主入口悬浮球：浅玻璃外壳内常驻播放 Gengar 动画；悬停加内圈蓝环，
-// 投屏启动中压暗动画并叠加琥珀进度环，流式中显示绿色徽标。
-// 点击由 MenuWidget 接管面板显隐。
-// 定义在全局作用域，与 menuwidget.h 中的前置声明（成员 ball）保持同一类型。
 
 MenuWidget::MenuWidget(QWidget *parent)
     : QWidget(parent)
@@ -136,8 +131,6 @@ MenuWidget::~MenuWidget()
     }
 
 }
-
-
 
 void MenuWidget::showSubmenu(MenuAction action, QWidget *window)
 {
@@ -925,13 +918,13 @@ void MenuWidget::openAuthorImage()
     if (QFile::exists(neilImagePath)) {
         // 使用系统默认图片查看器打开
         if (QDesktopServices::openUrl(QUrl::fromLocalFile(neilImagePath))) {
-            qDebug() << "成功打开 Neil.jpg";
+            qCDebug(AppLogging::userInterface()) << "成功打开 Neil.jpg";
         } else {
             // 如果系统默认程序打开失败，尝试用浏览器打开
-            qDebug() << "系统默认程序打开失败，尝试使用浏览器打开";
+            qCDebug(AppLogging::userInterface()) << "系统默认程序打开失败，尝试使用浏览器打开";
             QString browserPath = "file:///" + neilImagePath;
             if (QDesktopServices::openUrl(QUrl(browserPath))) {
-                qDebug() << "使用浏览器打开成功";
+                qCDebug(AppLogging::userInterface()) << "使用浏览器打开成功";
             } else {
                 UIHelper::showCenteredMessageBox(QMessageBox::Warning, "错误",
                     "无法打开图片，请检查系统是否有图片查看器或浏览器。");
@@ -962,12 +955,6 @@ void MenuWidget::extractImg()
 #endif
     imgExtractionService->start(serial, desktop, imgTimeoutMs);
 }
-
-
-
-
-
-
 void MenuWidget::closeEvent(QCloseEvent *event)
 {
     if (DeviceOperationLease::blocksApplicationExit() || (repairWindow && repairWindow->hasActiveOugaTask()) || (deviceCheckWindow && deviceCheckWindow->isOperationInProgress())) {

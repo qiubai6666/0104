@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "externallauncher.h"
 
 #include <QDebug>
@@ -95,7 +96,7 @@ QString ExternalLauncher::launch(const QString &program, const QString &workingD
         return QString();
     }
 
-    qWarning() << "Shell 启动失败:" << program << "错误码:" << errorCode;
+    qCWarning(AppLogging::processes()) << "Shell 启动失败:" << program << "错误码:" << errorCode;
     return describeError(int(errorCode));
 #else
     return QProcess::startDetached(program, QStringList(), workingDirectory)

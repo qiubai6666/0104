@@ -2,7 +2,6 @@
 #define MENUWIDGET_H
 
 #include "devicemanager.h"
-
 #include <QWidget>
 #include <QVector>
 #include <QHash>
@@ -97,7 +96,7 @@ private:
 
     ScaledWindowContent *contentView = nullptr;
     DeviceManager::MonitoringLease m_monitoring;
-    QVBoxLayout *mainLayout;
+    QVBoxLayout *mainLayout = nullptr;
     QStackedWidget *pages = nullptr;
     QWidget *homePage = nullptr;
     QWidget *header = nullptr;
@@ -129,17 +128,17 @@ private:
     QHash<QWidget *, QString> pageTitles;
     FloatingBall *ball = nullptr;
     QVector<QPushButton*> buttons;
-    ScreenCastController *screenCastController;
+    ScreenCastController *screenCastController = nullptr;
     // 投屏导航条（返回/主页/多任务/亮屏·息屏），生命周期跟随 screenCastController 会话。
     ScreenCastNavBar *screenCastNavBar = nullptr;
-    QTimer *screenCastSpinnerTimer;
+    QTimer *screenCastSpinnerTimer = nullptr;
     int screenCastSpinnerAngle = 0;
-    RepairWindow *repairWindow;
-    PayloadWindow *payloadWindow;
-    DeviceCheckWindow *deviceCheckWindow;
-    ConfigWindow *configWindow;
+    RepairWindow *repairWindow = nullptr;
+    PayloadWindow *payloadWindow = nullptr;
+    DeviceCheckWindow *deviceCheckWindow = nullptr;
+    ConfigWindow *configWindow = nullptr;
     WirelessCastWindow *wirelessCastWindow = nullptr;
-    OpenListService *openListService;
+    OpenListService *openListService = nullptr;
 
     ImgExtractionService *imgExtractionService = nullptr;
     int imgTimeoutMs = 120000;

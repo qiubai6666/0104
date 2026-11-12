@@ -21,7 +21,7 @@
 #include <functional>
 
 namespace DeviceCheckUi {
-inline constexpr qreal kTwoPi = 6.28318530717958647692;
+constexpr qreal kTwoPi = 6.28318530717958647692;
 
 inline QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal)
 {
@@ -69,14 +69,6 @@ inline QString ghostButtonStyle()
         "QPushButton:hover:enabled { color:#1f63c7; }"
         "QPushButton:disabled { color:#8fa0ae; }"));
 }
-
-enum UiState {
-    StateDisconnected,
-    StateAdb,
-    StateFastboot,
-    StateTransfer,
-    StateOperation
-};
 
 class ModePill final : public QLabel
 {

@@ -46,7 +46,6 @@
 
 using namespace WirelessCastUi;
 
-
 WirelessCastWindow::WirelessCastWindow(QWidget *parent, ScreenCastController *castController)
     : QWidget(parent)
     , m_castController(castController)
@@ -83,16 +82,6 @@ WirelessCastWindow::~WirelessCastWindow()
         else m_adbProcess->deleteLater();
     }
 }
-
-
-
-
-
-
-
-
-
-
 
 void WirelessCastWindow::setView(View view)
 {

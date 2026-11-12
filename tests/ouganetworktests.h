@@ -16,6 +16,13 @@ private slots:
   void endpointContract_data();
   void endpointContract();
   void defaultOffline();
+  void asynchronousRequestChainsWithoutNestedLoop();
+  void asynchronousRequestHonorsContext();
+  void asynchronousRequestReportsFailureAndCancel();
+  void asynchronousRequestStopsWhenServiceDies_data();
+  void asynchronousRequestStopsWhenServiceDies();
+  void asynchronousRequestResponseCanDeleteService();
+  void asynchronousRequestCancelAllowsReplacement();
   void downloadIntegrity_data();
   void downloadIntegrity();
   void resumeValidation_data();

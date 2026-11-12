@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include <QApplication>
 #include <QDebug>
 #include <QMessageBox>
@@ -59,7 +60,7 @@ int main(int argc, char *argv[])
             errorMsg += "\n\n损坏文件: " + integrityResult.corruptedFiles.join(", ");
         }
         QMessageBox::critical(nullptr, "完整性验证失败", errorMsg);
-        qDebug() << "程序完整性验证失败，程序退出";
+        qCDebug(AppLogging::startup()) << "程序完整性验证失败，程序退出";
         return -1;
     }
 
@@ -70,7 +71,7 @@ int main(int argc, char *argv[])
     StartupPreparation::Result preparationResult;
     QObject::connect(&passwordDialog, &PasswordDialog::passwordVerified, &passwordDialog, [&] {
         authorized = true;
-        qDebug() << OrangeSecrets::passwordAccepted();
+        qCDebug(AppLogging::startup()) << OrangeSecrets::passwordAccepted();
         const QString targetPath = ResourceExtractor::getResourcePath();
         const QString imagePath = ResourceExtractor::getNeilImagePath();
         StartupPreparation::start(authorized, &passwordDialog,
@@ -85,7 +86,7 @@ int main(int argc, char *argv[])
     });
     if (passwordDialog.exec() != QDialog::Accepted) {
         if (!authorized) {
-            qDebug() << OrangeSecrets::passwordRejected();
+            qCDebug(AppLogging::startup()) << OrangeSecrets::passwordRejected();
             return 0;
         }
         const QStringList failedResources = preparationResult.failedFiles;

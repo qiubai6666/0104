@@ -69,6 +69,7 @@ HEADERS += \
     src/services/shellcommand.h \
     src/services/resourceextractor.h \
     src/app/version.h \
+    src/app/app-logging.h \
     src/ui/uihelper.h \
     src/services/devicemanager.h \
     src/services/integritychecker.h \

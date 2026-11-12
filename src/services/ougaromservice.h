@@ -6,6 +6,7 @@
 #include <QNetworkReply>
 #include <QObject>
 #include <QUrl>
+#include <functional>
 class OugaRomService : public QObject {
   Q_OBJECT
 public:
@@ -13,6 +14,9 @@ public:
   void setBaseUrl(const QUrl &url) { m_base = url; }
   bool busy() const { return m_reply != nullptr || m_verifying; }
   void request(const QString &endpoint, const QJsonObject &parameters);
+  void requestAsync(const QString &endpoint, const QJsonObject &parameters,
+                    QObject *context,
+                    std::function<void(bool, const QJsonObject &, const QString &)> completed);
   void download(const QUrl &url, const QString &destination,
                 const QMap<QByteArray, QByteArray> &headers = {},
                 const QByteArray &sha256 = {}, qint64 length = -1);

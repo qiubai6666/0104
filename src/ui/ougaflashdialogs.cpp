@@ -7,7 +7,6 @@
 #include <QCheckBox>
 #include <QDialog>
 #include <QDialogButtonBox>
-#include <QEventLoop>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFutureWatcher>
@@ -23,6 +22,7 @@
 #include <QPushButton>
 #include <QRadioButton>
 #include <QRegularExpression>
+#include <QSettings>
 #include <QVBoxLayout>
 #include <QtConcurrent>
 #include <algorithm>
@@ -31,11 +31,12 @@ using namespace Ouga;
 namespace {
 QString selectItem(QWidget *parent, const QString &title, const QString &prompt,
                    const QStringList &items, int width = 470) {
-  QDialog dialog(parent);
-  dialog.setObjectName("OugaSelectionDialog");
-  dialog.setWindowTitle(title);
-  dialog.resize(width, 560);
-  auto layout = new QVBoxLayout(&dialog);
+  auto *dialog = new QDialog(parent);
+  const QPointer<QDialog> guard(dialog);
+  dialog->setObjectName("OugaSelectionDialog");
+  dialog->setWindowTitle(title);
+  dialog->resize(width, 560);
+  auto layout = new QVBoxLayout(dialog);
   layout->setContentsMargins(18, 18, 18, 18);
   auto heading = new QLabel(title);
   heading->setStyleSheet("font-size:17px; font-weight:600; color:#334155;");
@@ -59,20 +60,22 @@ QString selectItem(QWidget *parent, const QString &title, const QString &prompt,
                  buttons->button(QDialogButtonBox::Cancel)})
     b->setFixedSize(88, 32);
   QObject::connect(
-      list, &QListWidget::currentRowChanged, &dialog, [buttons](int row) {
+      list, &QListWidget::currentRowChanged, dialog, [buttons](int row) {
         buttons->button(QDialogButtonBox::Ok)->setEnabled(row >= 0);
       });
-  QObject::connect(buttons, &QDialogButtonBox::accepted, &dialog, [&] {
+  QObject::connect(buttons, &QDialogButtonBox::accepted, dialog, [dialog, list] {
     if (list->currentItem() && !list->currentItem()->isHidden())
-      dialog.accept();
+      dialog->accept();
   });
-  QObject::connect(buttons, &QDialogButtonBox::rejected, &dialog,
+  QObject::connect(buttons, &QDialogButtonBox::rejected, dialog,
                    &QDialog::reject);
-  QObject::connect(list, &QListWidget::itemDoubleClicked, &dialog,
+  QObject::connect(list, &QListWidget::itemDoubleClicked, dialog,
                    &QDialog::accept);
-  return dialog.exec() == QDialog::Accepted && list->currentItem()
-             ? list->currentItem()->text()
-             : QString();
+  const bool accepted = dialog->exec() == QDialog::Accepted;
+  if (!guard) return {};
+  const QString selected = accepted && list->currentItem() ? list->currentItem()->text() : QString();
+  delete dialog;
+  return selected;
 }
 } // namespace
 
@@ -339,7 +342,7 @@ void OugaFlashWindow::arbDialog() {
 void OugaFlashWindow::rescueDialog() {
   if (isBusy())
     return;
-  QUrl base(toolPath("rom"));
+  QUrl base(QSettings().value("Ouga/rom").toString().trimmed());
   if (!OugaRomService::safeUrl(base)) {
     log("错误：未配置ROM服务地址，自动救砖不可用；不会访问参考作者的线上服务");
     return;
@@ -398,9 +401,10 @@ void OugaFlashWindow::rescueDialog() {
   for (const auto &model : models)
     names << model.display;
   log("启动自动救砖模式（Fastboot/FastbootD工作流）");
+  const QPointer<OugaFlashWindow> guard(this);
   QString name =
       selectItem(this, "选择设备机型", "请选择您的设备机型：", names);
-  if (generation != m_generation)
+  if (!guard || generation != m_generation)
     return;
   auto model = std::find_if(models.cbegin(), models.cend(),
                             [&](const Model &m) { return m.display == name; });
@@ -410,62 +414,47 @@ void OugaFlashWindow::rescueDialog() {
   }
   log("已选择机型：" + model->display);
   m_rom->setBaseUrl(base);
-  auto fetch = [this, generation](const QString &endpoint,
-                                  const QJsonObject &parameters,
-                                  QJsonObject *response) {
-    QEventLoop loop;
-    QObject scope;
-    bool complete = false, success = false;
-    connect(m_rom, &OugaRomService::response, &scope,
-            [response, endpoint](const QString &received,
-                                 const QJsonObject &object) {
-              if (received == endpoint)
-                *response = object;
-            });
-    connect(m_rom, &OugaRomService::finished, &scope,
-            [&](bool ok, const QString &message) {
-              complete = true;
-              success = ok;
-              if (!ok)
-                log(message);
-              loop.quit();
-            });
-    m_rom->request(endpoint, parameters);
-    if (!complete)
-      loop.exec();
-    return success && !m_stopRequested && generation == m_generation;
-  };
   QJsonObject parameters{{"packageType", "afterSales"},
                          {"brand", "oneplus"},
                          {"series", model->series},
                          {"device", model->api}};
-  QJsonObject versions;
+  const QString modelName = model->display;
   log("加载售后包版本列表...");
-  if (!fetch("/versions", parameters, &versions)) {
-    endTask(false, "加载版本失败或已取消");
-    return;
-  }
-  QStringList items = OugaRomService::items(versions);
-  if (items.isEmpty()) {
-    endTask(false, "ROM服务暂未收录该机型的售后包版本");
-    return;
-  }
-  QString version =
-      selectItem(this, "选择售后包版本",
-                 "请选择 " + model->display + " 的售后包版本：", items, 720);
-  if (generation != m_generation)
-    return;
-  if (version.isEmpty() || m_stopRequested) {
-    endTask(false, "用户取消版本选择");
-    return;
-  }
-  parameters["version"] = version;
-  QJsonObject links;
-  log("获取售后包下载链接...");
-  if (!fetch("/download-link", parameters, &links)) {
-    endTask(false, "获取下载链接失败或已取消");
-    return;
-  }
+  m_rom->requestAsync("/versions", parameters, this,
+      [this, guard, generation, parameters, modelName](bool success, const QJsonObject &versions,
+                                               const QString &message) mutable {
+    if (!guard || generation != m_generation || m_task != Task::RescueSelection) return;
+    if (!success || m_stopRequested) {
+      endTask(false, m_stopRequested ? "加载版本已取消" : message);
+      return;
+    }
+    const QStringList items = OugaRomService::items(versions);
+    if (items.isEmpty()) {
+      endTask(false, "ROM服务暂未收录该机型的售后包版本");
+      return;
+    }
+    const QString version = selectItem(this, "选择售后包版本",
+        "请选择 " + modelName + " 的售后包版本：", items, 720);
+    if (!guard || generation != m_generation) return;
+    if (version.isEmpty() || m_stopRequested) {
+      endTask(false, "用户取消版本选择");
+      return;
+    }
+    parameters["version"] = version;
+    log("获取售后包下载链接...");
+    m_rom->requestAsync("/download-link", parameters, this,
+        [this, generation](bool ok, const QJsonObject &links, const QString &error) {
+      if (generation != m_generation || m_task != Task::RescueSelection) return;
+      if (!ok || m_stopRequested) {
+        endTask(false, m_stopRequested ? "获取下载链接已取消" : error);
+        return;
+      }
+      beginRescueDownload(links, generation);
+    });
+  });
+}
+
+void OugaFlashWindow::beginRescueDownload(const QJsonObject &links, quint64 generation) {
   QList<QUrl> urls;
   for (const auto &value : OugaRomService::field(links, "links").toArray()) {
     QUrl url(value.toString().trimmed());
@@ -518,9 +507,10 @@ void OugaFlashWindow::rescueDialog() {
   QString defaultName = QFileInfo(url.path()).fileName();
   if (defaultName.isEmpty())
     defaultName = "after-sales.zip";
+  const QPointer<OugaFlashWindow> guard(this);
   QString destination = QFileDialog::getSaveFileName(
       this, "选择刷机包下载保存路径（保留原包）", defaultName);
-  if (generation != m_generation)
+  if (!guard || generation != m_generation)
     return;
   if (destination.isEmpty() || m_stopRequested) {
     endTask(false, "用户取消下载保存路径选择");

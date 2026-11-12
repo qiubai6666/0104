@@ -1,3 +1,4 @@
+#include "fixtures/process-test-support.h"
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "deviceoperationlease.h"
@@ -323,7 +324,7 @@ void ProcessManagerTests::applicationShutdownGateRejectsNewCommands()
             QVERIFY(!failure.isEmpty());
         });
     QCOMPARE(callbacks, 1);
-    QVERIFY(!ProcessManager::startProcess(helperPath("adb.exe"), {"--process-helper"},
+    QVERIFY(!ProcessTestSupport::startProcess(helperPath("adb.exe"), {"--process-helper"},
                                          QCoreApplication::applicationDirPath()));
     bool stopped = false;
     ProcessManager::stopAllProcessesAsync(this, [&] { stopped = true; });
@@ -369,7 +370,7 @@ void ProcessManagerTests::initTestCase()
 
 void ProcessManagerTests::cleanup()
 {
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
 }
 
@@ -390,11 +391,11 @@ void ProcessManagerTests::sameNameUnmanagedProcessSurvives()
     QVERIFY(unrelated.waitForStarted());
     QVERIFY(waitForReady(&unrelated));
 
-    QProcess *owned = ProcessManager::startProcess(helperPath(name), {"--process-helper"},
+    QProcess *owned = ProcessTestSupport::startProcess(helperPath(name), {"--process-helper"},
                                                    QCoreApplication::applicationDirPath());
     QVERIFY(owned);
     QVERIFY(waitForReady(owned));
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QCOMPARE(owned->state(), QProcess::NotRunning);
     QCOMPARE(unrelated.state(), QProcess::Running);
     // 不仅检查 QProcess 缓存，确认外部实例仍真正存活。
@@ -409,8 +410,8 @@ void ProcessManagerTests::cleanupWithoutOwnedProcessesIsHarmless()
     unrelated.start(helperPath("adb.exe"), {"--process-helper"});
     QVERIFY(unrelated.waitForStarted());
     QVERIFY(waitForReady(&unrelated));
-    ProcessManager::stopAllProcesses();
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QVERIFY(!unrelated.waitForFinished(100));
     unrelated.kill();
     QVERIFY(unrelated.waitForFinished());
@@ -427,12 +428,12 @@ void ProcessManagerTests::destroyedOwnerIsIgnored()
         QVERIFY(process->waitForFinished());
     }
     QVERIFY(process.isNull());
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
 }
 
 void ProcessManagerTests::naturallyFinishedProcessIsReleased()
 {
-    QPointer<QProcess> process = ProcessManager::startProcess(helperPath("NDM.exe"),
+    QPointer<QProcess> process = ProcessTestSupport::startProcess(helperPath("NDM.exe"),
                                     {"--exit-helper"}, QCoreApplication::applicationDirPath());
     QVERIFY(process);
     if (process->state() != QProcess::NotRunning) {
@@ -440,7 +441,7 @@ void ProcessManagerTests::naturallyFinishedProcessIsReleased()
     }
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QVERIFY(process.isNull());
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
 }
 
 void ProcessManagerTests::reusableProcessIsStoppedOnEveryRun()
@@ -451,7 +452,7 @@ void ProcessManagerTests::reusableProcessIsStoppedOnEveryRun()
         process->start(helperPath("fastboot.exe"), {"--process-helper"});
         QVERIFY(process->waitForStarted());
         QVERIFY(waitForReady(process));
-        ProcessManager::stopAllProcesses();
+        ProcessTestSupport::stopAllProcesses();
         QCOMPARE(process->state(), QProcess::NotRunning);
         QVERIFY(!process->signalsBlocked());
     }
@@ -462,7 +463,7 @@ void ProcessManagerTests::startingProcessIsStopped()
     QObject owner;
     QProcess *process = ProcessManager::createProcess(&owner);
     process->start(helperPath("adb.exe"), {"--process-helper"});
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QCOMPARE(process->state(), QProcess::NotRunning);
 }
 
@@ -480,16 +481,16 @@ void ProcessManagerTests::shutdownDoesNotRunCompletionHandlers()
     first->start(helperPath("adb.exe"), {"--process-helper"});
     QVERIFY(first->waitForStarted());
     QVERIFY(waitForReady(first));
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QVERIFY(!continued);
     QCOMPARE(next->state(), QProcess::NotRunning);
 }
 
 void ProcessManagerTests::failedStartReturnsNull()
 {
-    QVERIFY(!ProcessManager::startProcess(helperPath("does-not-exist.exe"), {},
+    QVERIFY(!ProcessTestSupport::startProcess(helperPath("does-not-exist.exe"), {},
                                           QCoreApplication::applicationDirPath()));
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
 }
 
 void ProcessManagerTests::newConsoleUsesItsOwnStandardHandles()
@@ -529,7 +530,7 @@ void ProcessManagerTests::interactiveConsoleDoesNotBlockDeviceOperations()
     QVERIFY(ProcessManager::hasActiveDeviceProcesses());
     ProcessManager::setRole(process, ProcessManager::Role::ExternalTool);
     QVERIFY(!ProcessManager::hasActiveDeviceProcesses());
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
 }
 
 void ProcessManagerTests::applicationQuitStopsOwnedProcesses()
@@ -562,7 +563,7 @@ void ProcessManagerTests::applicationQuitStopsOwnedProcesses()
 void ProcessManagerTests::sharedDescendantIsNotStopped()
 {
 #ifdef Q_OS_WIN
-    QProcess *owned = ProcessManager::startProcess(helperPath("NDM.exe"), {"--spawn-helper"},
+    QProcess *owned = ProcessTestSupport::startProcess(helperPath("NDM.exe"), {"--spawn-helper"},
                                                    QCoreApplication::applicationDirPath());
     QVERIFY(owned);
     QVERIFY(waitForReady(owned));
@@ -576,7 +577,7 @@ void ProcessManagerTests::sharedDescendantIsNotStopped()
     QVERIFY2(ok, output.constData());
     HelperHandle service(pid);
     QVERIFY(service.handle);
-    ProcessManager::stopAllProcesses();
+    ProcessTestSupport::stopAllProcesses();
     QCOMPARE(owned->state(), QProcess::NotRunning);
     // 模拟 ADB Server 的派生服务不会因客户端所属应用退出而被强杀。
     QCOMPARE(WaitForSingleObject(service.handle, 100), DWORD(WAIT_TIMEOUT));
@@ -604,7 +605,7 @@ int main(int argc, char **argv)
         QProcess *child = nullptr;
         const QString helper = QDir(application.applicationDirPath()).filePath("adb.exe");
         if (quitHost) {
-            child = ProcessManager::startProcess(helper, {"--process-helper"},
+            child = ProcessTestSupport::startProcess(helper, {"--process-helper"},
                                                  application.applicationDirPath());
         } else {
             service.start(helper, {"--process-helper"});
@@ -621,7 +622,7 @@ int main(int argc, char **argv)
         std::fflush(stdout);
         if (quitHost) {
             QObject::connect(&application, &QCoreApplication::aboutToQuit,
-                             &application, &ProcessManager::stopAllProcesses);
+                             &application, &ProcessTestSupport::stopAllProcesses);
             // 测试端取得子进程句柄后才关闭输入，消除 PID 记录/退出时序的竞争。
             std::getchar();
             QTimer::singleShot(0, &application, &QCoreApplication::quit);

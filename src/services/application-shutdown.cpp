@@ -1,3 +1,4 @@
+#include "app-logging.h"
 #include "application-shutdown.h"
 #include "config-io-service.h"
 #include "devicemanager.h"
@@ -148,9 +149,9 @@ void ApplicationShutdown::cleanDirectories()
         worker->deleteLater();
         m_result = *result;
         for (const QString &path : m_result.failed)
-            qWarning() << "退出清理失败，文件已保留:" << path;
+            qCWarning(AppLogging::processes()) << "退出清理失败，文件已保留:" << path;
         for (const QString &path : m_result.skipped)
-            qWarning() << "退出清理跳过链接或非普通目录:" << path;
+            qCWarning(AppLogging::processes()) << "退出清理跳过链接或非普通目录:" << path;
         m_ready = true;
         QCoreApplication::quit();
     });

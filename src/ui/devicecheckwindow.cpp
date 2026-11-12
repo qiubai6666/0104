@@ -1,3 +1,4 @@
+#include "../app/app-logging.h"
 #include "deviceinfoformat.h"
 #include "deviceoperationlease.h"
 #include "devicecheckwindow.h"
@@ -552,13 +553,6 @@ void DeviceCheckWindow::finishFileTransfer(const QString &interruption)
     UIHelper::showCenteredMessageBox(QMessageBox::Warning,
                                     "文件传输未全部完成", message, source.data());
 }
-
-
-
-
-
-
-
 
 void DeviceCheckWindow::setPosition(int mainMenuX, int mainMenuY, int mainMenuHeight)
 {
@@ -1267,7 +1261,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
     });
     updateUIForMode(manager->currentMode());
     ProcessManager::connectBusiness(process, &QProcess::started, this, [process, serial] {
-        qDebug() << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
+        qCDebug(AppLogging::devices) << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
     });
     process->start("cmd.exe", QStringList() << "/d" << "/c" << "CMD.bat");
 }

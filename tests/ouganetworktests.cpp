@@ -5,6 +5,7 @@
 #include <QFile>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QPointer>
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QUuid>
@@ -157,6 +158,149 @@ void OugaNetworkTests::defaultOffline() {
   QVERIFY(!service.busy());
   QVERIFY(!OugaRomService::safeUrl(QUrl("http://example.invalid/")));
   QVERIFY(!OugaRomService::safeUrl(QUrl("https://user:pass@example.invalid/")));
+}
+void OugaNetworkTests::asynchronousRequestChainsWithoutNestedLoop() {
+  Server server;
+  server.handler = [](QTcpSocket *socket, const Request &request) {
+    Server::reply(socket, request.target.startsWith("/versions")
+        ? QByteArrayLiteral("{\"items\":[\"v1\"]}")
+        : QByteArrayLiteral("{\"links\":[\"https://example.invalid/package.zip\"]}"));
+  };
+  OugaRomService service;
+  service.setBaseUrl(server.url("/"));
+  bool returned = false, done = false;
+  service.requestAsync("/versions", {}, this,
+      [&](bool success, const QJsonObject &data, const QString &) {
+    QVERIFY(returned);
+    QVERIFY(success);
+    QCOMPARE(OugaRomService::items(data), QStringList{"v1"});
+    service.requestAsync("/download-link", {{"version", "v1"}}, this,
+        [&](bool ok, const QJsonObject &links, const QString &) {
+      QVERIFY(ok);
+      QCOMPARE(OugaRomService::field(links, "links").toArray().size(), 1);
+      done = true;
+    });
+  });
+  returned = true;
+  QTRY_VERIFY(done);
+  QCOMPARE(server.requests.size(), 2);
+}
+void OugaNetworkTests::asynchronousRequestHonorsContext() {
+  Server server;
+  OugaRomService service;
+  service.setBaseUrl(server.url("/"));
+  bool called = false;
+  auto *context = new QObject;
+  service.requestAsync("/versions", {}, context,
+      [&](bool, const QJsonObject &, const QString &) { called = true; });
+  delete context;
+  QTRY_VERIFY(!service.busy());
+  QTest::qWait(20);
+  QVERIFY(!called);
+  OugaRomService offline;
+  auto *queuedContext = new QObject;
+  offline.requestAsync("/versions", {}, queuedContext,
+      [&](bool, const QJsonObject &, const QString &) { called = true; });
+  delete queuedContext;
+  QTest::qWait(20);
+  QVERIFY(!called);
+}
+void OugaNetworkTests::asynchronousRequestReportsFailureAndCancel() {
+  OugaRomService offline;
+  int failures = 0;
+  bool returned = false;
+  offline.requestAsync("/versions", {}, this,
+      [&](bool success, const QJsonObject &, const QString &message) {
+    QVERIFY(returned);
+    QVERIFY(!success);
+    QVERIFY(!message.isEmpty());
+    ++failures;
+  });
+  returned = true;
+  QTRY_COMPARE(failures, 1);
+  Server server;
+  server.handler = [](QTcpSocket *, const Request &) {};
+  OugaRomService service;
+  service.setBaseUrl(server.url("/"));
+  service.requestAsync("/versions", {}, this,
+      [&](bool success, const QJsonObject &, const QString &) {
+    QVERIFY(!success);
+    ++failures;
+  });
+  QTRY_COMPARE(server.requests.size(), 1);
+  service.cancel();
+  QTRY_COMPARE(failures, 2);
+  QTest::qWait(20);
+  QCOMPARE(failures, 2);
+}
+void OugaNetworkTests::asynchronousRequestStopsWhenServiceDies_data() {
+  QTest::addColumn<QString>("stage");
+  QTest::newRow("pending-response") << QStringLiteral("pending");
+  QTest::newRow("queued-completion") << QStringLiteral("queued");
+  QTest::newRow("queued-busy-rejection") << QStringLiteral("busy");
+}
+void OugaNetworkTests::asynchronousRequestStopsWhenServiceDies() {
+  QFETCH(QString, stage);
+  Server server;
+  server.handler = [](QTcpSocket *, const Request &) {};
+  QPointer<OugaRomService> service = new OugaRomService;
+  if (stage != "queued") service->setBaseUrl(server.url("/"));
+  int callbacks = 0;
+  service->requestAsync("/versions", {}, this,
+      [&](bool, const QJsonObject &, const QString &) { ++callbacks; });
+  if (stage == "busy") {
+    service->requestAsync("/download-link", {}, this,
+        [&](bool, const QJsonObject &, const QString &) { ++callbacks; });
+  }
+  if (stage == "pending") QTRY_COMPARE(server.requests.size(), 1);
+  delete service;
+  QVERIFY(!service);
+  QTest::qWait(30);
+  QCOMPARE(callbacks, 0);
+}
+void OugaNetworkTests::asynchronousRequestResponseCanDeleteService() {
+  Server server;
+  QPointer<OugaRomService> service = new OugaRomService;
+  service->setBaseUrl(server.url("/"));
+  connect(service, &OugaRomService::response, this,
+      [&](const QString &, const QJsonObject &) { delete service; });
+  bool called = false;
+  service->requestAsync("/versions", {}, this,
+      [&](bool, const QJsonObject &, const QString &) { called = true; });
+  QTRY_VERIFY(!service);
+  QTest::qWait(30);
+  QVERIFY(!called);
+}
+void OugaNetworkTests::asynchronousRequestCancelAllowsReplacement() {
+  Server server;
+  server.handler = [](QTcpSocket *socket, const Request &request) {
+    if (request.target.startsWith("/download-link"))
+      Server::reply(socket, QByteArrayLiteral("{\"links\":[\"https://example.invalid/new.zip\"]}"));
+  };
+  OugaRomService service;
+  service.setBaseUrl(server.url("/"));
+  int cancelled = 0, replacement = 0;
+  service.requestAsync("/versions", {}, this,
+      [&](bool success, const QJsonObject &, const QString &) {
+    QVERIFY(!success);
+    ++cancelled;
+  });
+  QTRY_COMPARE(server.requests.size(), 1);
+  service.cancel();
+  QVERIFY(!service.busy());
+  service.requestAsync("/download-link", {}, this,
+      [&](bool success, const QJsonObject &links, const QString &) {
+    QVERIFY(success);
+    QCOMPARE(OugaRomService::field(links, "links").toArray().first().toString(),
+             QStringLiteral("https://example.invalid/new.zip"));
+    ++replacement;
+  });
+  QTRY_COMPARE(replacement, 1);
+  QCOMPARE(cancelled, 1);
+  QCOMPARE(server.requests.size(), 2);
+  QTest::qWait(30);
+  QCOMPARE(cancelled, 1);
+  QCOMPARE(replacement, 1);
 }
 void OugaNetworkTests::downloadIntegrity_data() {
   QTest::addColumn<int>("kind");

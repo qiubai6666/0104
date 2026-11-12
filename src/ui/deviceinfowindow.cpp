@@ -1,3 +1,4 @@
+#include "../app/app-logging.h"
 #include "deviceinfoformat.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
@@ -573,7 +574,7 @@ void DeviceInfoWindow::transferNextFile()
             QMessageBox::warning(this, "传输失败", message);
         }
         
-        qDebug() << "传输完成 - 成功:" << transferSuccessCount << "失败:" << transferFailCount;
+        qCDebug(AppLogging::devices) << "传输完成 - 成功:" << transferSuccessCount << "失败:" << transferFailCount;
         return;
     }
     
@@ -581,7 +582,7 @@ void DeviceInfoWindow::transferNextFile()
     QFileInfo fileInfo(filePath);
     QString fileName = fileInfo.fileName();
     
-    qDebug() << "正在传输文件:" << fileName << "路径:" << filePath;
+    qCDebug(AppLogging::devices) << "正在传输文件:" << fileName << "路径:" << filePath;
     
     QString adbPath = ResourceExtractor::getAdbPath();
     QByteArray localFilePath = QFile::encodeName(filePath);
@@ -592,7 +593,7 @@ void DeviceInfoWindow::transferNextFile()
     args << QString::fromLocal8Bit(localFilePath);
     args << targetPath;
     
-    qDebug() << "执行命令: adb" << args.join(" ");
+    qCDebug(AppLogging::devices) << "执行命令: adb" << args.join(" ");
     
     transferProcess->start(adbPath, args);
 }
@@ -606,10 +607,10 @@ void DeviceInfoWindow::onTransferFinished(int exitCode, QProcess::ExitStatus)
     QFileInfo fileInfo(filePath);
     QString fileName = fileInfo.fileName();
     
-    qDebug() << "传输输出:" << output;
-    qDebug() << "退出代码:" << exitCode;
+    qCDebug(AppLogging::devices) << "传输输出:" << output;
+    qCDebug(AppLogging::devices) << "退出代码:" << exitCode;
     if (!error.isEmpty()) {
-        qDebug() << "传输错误:" << error;
+        qCDebug(AppLogging::devices) << "传输错误:" << error;
     }
     
     bool hasError = error.contains("error", Qt::CaseInsensitive) || 
@@ -618,10 +619,10 @@ void DeviceInfoWindow::onTransferFinished(int exitCode, QProcess::ExitStatus)
                    output.contains("failed", Qt::CaseInsensitive);
     
     if (exitCode == 0 && !hasError) {
-        qDebug() << "✓ 文件传输成功:" << fileName;
+        qCDebug(AppLogging::devices) << "✓ 文件传输成功:" << fileName;
         transferSuccessCount++;
     } else {
-        qDebug() << "✗ 文件传输失败:" << fileName;
+        qCDebug(AppLogging::devices) << "✗ 文件传输失败:" << fileName;
         transferFailedFiles.append(fileName);
         transferFailCount++;
     }

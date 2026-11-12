@@ -8,6 +8,7 @@
 #include <QMap>
 #include <functional>
 class QLineEdit;
+class QJsonObject;
 class QComboBox;
 class QCheckBox;
 class QGroupBox;
@@ -170,5 +171,6 @@ private:
   void requestStop();
   void arbDialog();
   void rescueDialog();
+  void beginRescueDownload(const QJsonObject &links, quint64 generation);
 };
 #endif

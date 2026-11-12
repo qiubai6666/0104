@@ -63,15 +63,6 @@ QString localPathKey(const QString &path) {
     return clean;
 #endif
 }
-// 日志分级：WARN 命中失败/取消类关键词，OK 命中成功/完成，其余 INFO。
-int classifyLog(const QString &text) {
-    if (text.contains(QStringLiteral("失败")) || text.contains(QStringLiteral("错误")) || text.contains(QStringLiteral("取消"))
-        || text.contains(QStringLiteral("跳过")) || text.contains(QStringLiteral("无法")) || text.contains(QStringLiteral("不支持"))
-        || text.contains(QStringLiteral("未选择")) || text.contains(QStringLiteral("未开始")) || text.contains(QStringLiteral("未检测")))
-        return 2;
-    if (text.contains(QStringLiteral("成功")) || text.contains(QStringLiteral("完成"))) return 1;
-    return 0;
-}
 void stylePill(QLabel *pill, const QString &text, const QString &fg, const QString &bg, const QString &border) {
     pill->setText(text);
     pill->setStyleSheet(QStringLiteral("color:%1;background:%2;border:1px solid %3;border-radius:11px;padding:0 9px;")
@@ -140,6 +131,16 @@ protected:
         QTableView::keyPressEvent(event);
     }
 };
+}
+
+// 日志分级：WARN 命中失败/取消类关键词，OK 命中成功/完成，其余 INFO。
+OpenListWindow::LogLevel OpenListWindow::classifyLog(const QString &text) {
+    if (text.contains(QStringLiteral("失败")) || text.contains(QStringLiteral("错误")) || text.contains(QStringLiteral("取消"))
+        || text.contains(QStringLiteral("跳过")) || text.contains(QStringLiteral("无法")) || text.contains(QStringLiteral("不支持"))
+        || text.contains(QStringLiteral("未选择")) || text.contains(QStringLiteral("未开始")) || text.contains(QStringLiteral("未检测")))
+        return LogLevel::Warning;
+    if (text.contains(QStringLiteral("成功")) || text.contains(QStringLiteral("完成"))) return LogLevel::Ok;
+    return LogLevel::Info;
 }
 
 OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenListInstaller *installer,
@@ -793,7 +794,7 @@ void OpenListWindow::setupUi() {
         filterButton->setObjectName(QString("openListLogFilter%1").arg(i));
         filterButton->setCheckable(true); filterButton->setChecked(i == 0);
         filterButton->setCursor(Qt::PointingHandCursor);
-        connect(filterButton,&QPushButton::clicked,this,[this,i] { setLogFilter(i); });
+        connect(filterButton,&QPushButton::clicked,this,[this,i] { setLogFilter(static_cast<LogFilter>(i)); });
         m_logFilters.append(filterButton);
         logHeadLayout->addWidget(filterButton);
     }
@@ -817,7 +818,7 @@ void OpenListWindow::setupUi() {
     connect(m_logButton,&QPushButton::clicked,this,[this] { toggleLogSheet(!m_logOpen); });
     connect(m_openLogInline,&QPushButton::clicked,this,[this] { toggleLogSheet(true); });
     connect(m_clearSelection,&QPushButton::clicked,this,&OpenListWindow::clearSelectionState);
-    connect(m_backToSelection,&QPushButton::clicked,this,[this] { showTaskView(0); });
+    connect(m_backToSelection,&QPushButton::clicked,this,[this] { showTaskView(TaskView::Selection); });
     auto *escapeShortcut = new QShortcut(QKeySequence(Qt::Key_Escape), this);
     connect(escapeShortcut,&QShortcut::activated,this,[this] { if (m_logOpen) toggleLogSheet(false); });
     auto *slashShortcut = new QShortcut(QKeySequence(QStringLiteral("/")), this);
@@ -1324,14 +1325,14 @@ void OpenListWindow::setBusy(bool busy) {
     if (busy) {
         stylePill(m_statusPill, QStringLiteral("● 执行中"), "#B27317", "#FFF8EC", "#F8E9CE");
         m_footerDot->setStyleSheet("background:#EDA838;border-radius:3px;");
-        showTaskView(1);
+        showTaskView(TaskView::Running);
         m_runPercent->setText(QStringLiteral("…"));
         m_runStatsLeft->setText(QString()); m_runStatsRight->setText(QString());
         rebuildQueue();
     } else {
         stylePill(m_statusPill, QStringLiteral("● 就绪"), "#3D9666", "#EFFAF4", "#DCF3E6");
         m_footerDot->setStyleSheet("background:#28B770;border-radius:3px;");
-        showTaskView(0);
+        showTaskView(TaskView::Selection);
     }
 }
 void OpenListWindow::finish(const QString &message,bool ok) {
@@ -1351,14 +1352,14 @@ void OpenListWindow::finish(const QString &message,bool ok) {
     stylePill(m_statusPill, ok ? QStringLiteral("● 已完成") : QStringLiteral("● 已停止"),
               ok ? "#2B7FCF" : "#C05555", ok ? "#F0F7FF" : "#FFF1F1", ok ? "#DCECFF" : "#F6D5D5");
     m_footerDot->setStyleSheet(QStringLiteral("background:%1;border-radius:3px;").arg(ok ? "#3D93EF" : "#DA4B4B"));
-    showTaskView(2);
+    showTaskView(TaskView::Result);
     updateDevice();
 }
 void OpenListWindow::log(const QString &text) {
     const LogEntry entry{ QDateTime::currentDateTime().toString("HH:mm:ss"), OpenList::redact(text), classifyLog(text) };
     m_logEntries.append(entry);
     while (m_logEntries.size() > 500) m_logEntries.removeFirst();
-    if (m_logFilter == 0 || entry.level + 1 == m_logFilter) appendLogHtml(entry);
+    if (acceptsLog(entry)) appendLogHtml(entry);
     m_logCount->setText(m_logEntries.size() > 99 ? QStringLiteral("99+") : QString::number(m_logEntries.size()));
     m_logTotal->setText(QStringLiteral("共 %1 条").arg(m_logEntries.size()));
     updateRecent();
@@ -1537,12 +1538,12 @@ void OpenListWindow::updateSelectionRows() {
     for (int i = needed; i < m_selectionRows.size(); ++i) m_selectionRows[i].widget->hide();
 }
 
-void OpenListWindow::showTaskView(int view) {
-    m_idleView->setVisible(view == 0);
-    m_runView->setVisible(view == 1);
-    m_successView->setVisible(view == 2);
+void OpenListWindow::showTaskView(TaskView view) {
+    m_idleView->setVisible(view == TaskView::Selection);
+    m_runView->setVisible(view == TaskView::Running);
+    m_successView->setVisible(view == TaskView::Result);
     // 执行中把底部最近动态让给任务队列；日志仍可从底部状态条打开。
-    if (m_recentPanel) m_recentPanel->setVisible(view != 1);
+    if (m_recentPanel) m_recentPanel->setVisible(view != TaskView::Running);
 }
 
 void OpenListWindow::updateRunProgress(qint64 received, qint64 total, double speed, const QString &footer) {
@@ -1619,7 +1620,7 @@ void OpenListWindow::rebuildQueue() {
             size->setStyleSheet("font-size:9px;color:#B0BECB;");
             rowLayout->addWidget(state); rowLayout->addWidget(name,1); rowLayout->addWidget(size);
             layout->addWidget(row);
-            m_queueRows.append({row, state, name, size, m_queue[i].remotePath, QString(), -2, -1});
+            m_queueRows.append({row, state, name, size, m_queue[i].remotePath, QString(), -2, QueueStatus::Unset});
         }
         auto &queueRow = m_queueRows[i];
         if (queueRow.title != m_queue[i].name) {
@@ -1631,7 +1632,7 @@ void OpenListWindow::rebuildQueue() {
             queueRow.size->setText(queueRow.bytes >= 0 ? QLocale().formattedDataSize(queueRow.bytes) : QStringLiteral("—"));
         }
         if (active) activeRow = queueRow.widget;
-        const int status = done ? 2 : active ? 1 : 0;
+        const QueueStatus status = done ? QueueStatus::Done : active ? QueueStatus::Active : QueueStatus::Pending;
         if (queueRow.status == status) continue;
         queueRow.status = status;
         auto *state = queueRow.state;
@@ -1661,6 +1662,16 @@ void OpenListWindow::rebuildQueue() {
     }
 }
 
+bool OpenListWindow::acceptsLog(const LogEntry &entry) const {
+    if (m_logFilter == LogFilter::All) return true;
+    switch (entry.level) {
+    case LogLevel::Info: return m_logFilter == LogFilter::Info;
+    case LogLevel::Ok: return m_logFilter == LogFilter::Ok;
+    case LogLevel::Warning: return m_logFilter == LogFilter::Warning;
+    }
+    return false;
+}
+
 void OpenListWindow::appendLogHtml(const LogEntry &entry) {
     static const char *tags[] = {"INFO", "OK", "WARN"};
     static const char *tagColors[] = {"#80B8F6", "#6FD8A6", "#E8BD6C"};
@@ -1669,19 +1680,19 @@ void OpenListWindow::appendLogHtml(const LogEntry &entry) {
         "<span style=\"color:#637B92;\">%1</span>&nbsp;&nbsp;"
         "<span style=\"color:%2;font-weight:700;\">%3</span>&nbsp;&nbsp;"
         "<span style=\"color:%4;\">%5</span>")
-        .arg(entry.time, tagColors[entry.level], tags[entry.level], textColors[entry.level], entry.text.toHtmlEscaped()));
+        .arg(entry.time, tagColors[static_cast<int>(entry.level)], tags[static_cast<int>(entry.level)], textColors[static_cast<int>(entry.level)], entry.text.toHtmlEscaped()));
 }
 
 void OpenListWindow::renderLog() {
     m_log->setUpdatesEnabled(false);
     m_log->clear();
     for (const auto &entry : m_logEntries)
-        if (m_logFilter == 0 || entry.level + 1 == m_logFilter) appendLogHtml(entry);
+        if (acceptsLog(entry)) appendLogHtml(entry);
     m_log->setUpdatesEnabled(true);
     m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
 }
 
-void OpenListWindow::setLogFilter(int filter) {
+void OpenListWindow::setLogFilter(LogFilter filter) {
     m_logFilter = filter;
     for (int i = 0; i < m_logFilters.size(); ++i)
         if (m_logFilters[i]) m_logFilters[i]->setChecked(i == static_cast<int>(filter));

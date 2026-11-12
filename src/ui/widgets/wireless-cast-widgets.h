@@ -203,7 +203,6 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     return button;
 }
 
-
 class Spinner final : public QWidget
 {
 public:
