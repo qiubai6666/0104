@@ -8,3 +8,5 @@ HEADERS += $$PWD/ouganetworktests.h $$PWD/../src/services/ougaromservice.h $$PWD
 include($$PWD/../ougacodecs.pri)
 
 include($$PWD/../protected-release.pri)
+
+include($$PWD/../src/app/build-options.pri)

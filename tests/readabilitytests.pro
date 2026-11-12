@@ -1,7 +1,7 @@
 QT += core gui widgets testlib
 QT += concurrent
 HEADERS += $$PWD/../src/app/startuppreparation.h
-CONFIG += c++11 testcase console
+CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = ReadabilityTests
 
@@ -26,3 +26,5 @@ SOURCES += $$PWD/../src/services/resourceextractor.cpp $$PWD/../src/services/int
 INCLUDEPATH += $$PWD/../src/services
 
 include($$PWD/../src/ui/floatingmenu.pri)
+
+include($$PWD/../src/app/build-options.pri)

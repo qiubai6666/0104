@@ -9,3 +9,5 @@ HEADERS += $$PWD/../src/services/deviceoperationlease.h
 RESOURCES += $$PWD/../src/ui/ouga.qrc
 
 include($$PWD/../protected-release.pri)
+
+include($$PWD/../src/app/build-options.pri)

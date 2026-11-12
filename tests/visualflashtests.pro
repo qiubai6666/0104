@@ -15,3 +15,5 @@ HEADERS += $$PWD/../src/app/apptheme.h \
     $$PWD/../src/services/visualflashtable.h \
     $$PWD/../src/services/ougaflashtypes.h \
     $$PWD/../src/ui/partitiontablemodel.h
+
+include($$PWD/../src/app/build-options.pri)

@@ -30,3 +30,5 @@ contains(CONFIG, bundled_dependency_resources) {
 include($$PWD/../ougacodecs.pri)
 
 include($$PWD/../protected-release.pri)
+
+include($$PWD/../src/app/build-options.pri)

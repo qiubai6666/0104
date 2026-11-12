@@ -22,7 +22,7 @@ HEADERS += \
     $$PWD/src/services/ougapayloadprocess.h \
     $$PWD/src/services/ougaromservice.h \
     $$PWD/src/ui/ougaflashwindow.h
-HEADERS += $$PWD/src/ui/log-update-buffer.h
+HEADERS *= $$PWD/src/ui/log-update-buffer.h
 
 RESOURCES += $$PWD/src/ui/ouga.qrc
 

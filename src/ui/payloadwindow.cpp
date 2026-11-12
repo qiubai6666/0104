@@ -30,11 +30,9 @@
 #include "ougapayloadreader.h"
 
 namespace {
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
 QString s_outputRootOverride;
 bool s_openOutput = true;
 std::function<void()> s_localProbeHook;
-#endif
 
 constexpr qint64 copyChunkSize = 1024 * 1024;
 constexpr int maxErrorBytes = 64 * 1024;
@@ -367,7 +365,6 @@ PayloadWindow::~PayloadWindow()
     m_staging.clear();
 }
 
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
 void PayloadWindow::setOutputRootForTest(const QString &path)
 {
     s_outputRootOverride = path;
@@ -378,7 +375,6 @@ void PayloadWindow::setLocalProbeHookForTest(std::function<void()> hook)
 {
     s_localProbeHook = std::move(hook);
 }
-#endif
 
 void PayloadWindow::setupUI()
 {
@@ -707,12 +703,10 @@ void PayloadWindow::setupUI()
 
 QString PayloadWindow::getOutputPath()
 {
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
     if (!s_outputRootOverride.isEmpty()) {
         QDir().mkpath(s_outputRootOverride);
         return s_outputRootOverride;
     }
-#endif
     // 获取桌面路径
     QString desktopPath = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
     QString outputPath = desktopPath + "/IMG";
@@ -797,17 +791,9 @@ void PayloadWindow::startLocalPreparation(const QString &path,
     progressBar->setRange(0, 0);
     const auto state = m_state;
     const quint64 generation = m_taskGeneration;
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
     const auto hook = s_localProbeHook;
-#endif
-    m_watcher->setFuture(QtConcurrent::run([path, targets, state, generation
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
-                                           , hook
-#endif
-    ] {
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
+    m_watcher->setFuture(QtConcurrent::run([path, targets, state, generation, hook] {
         if (hook) hook();
-#endif
         return prepareLocalSource(path, targets, state, generation);
     }));
 }
@@ -1043,9 +1029,7 @@ void PayloadWindow::completeTask(const PayloadExtractionResult &result)
     progressBar->setValue(100);
     if (!result.warning.isEmpty())
         QMessageBox::warning(this, "提示", result.warning);
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
     if (s_openOutput)
-#endif
         QDesktopServices::openUrl(QUrl::fromLocalFile(m_outputPath));
     accept();
 }

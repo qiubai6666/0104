@@ -6,3 +6,5 @@ INCLUDEPATH += $$PWD/../src/ui
 SOURCES += $$PWD/menuicontests.cpp $$PWD/../src/ui/uihelper.cpp
 HEADERS += $$PWD/../src/ui/uihelper.h
 include($$PWD/../src/ui/floatingmenu.pri)
+
+include($$PWD/../src/app/build-options.pri)

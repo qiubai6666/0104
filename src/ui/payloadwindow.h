@@ -72,10 +72,8 @@ class PayloadWindow : public QDialog
 public:
     explicit PayloadWindow(QWidget *parent = nullptr);
     ~PayloadWindow();
-#ifdef ORANGE_PAYLOAD_TEST_HOOKS
     static void setOutputRootForTest(const QString &path);
     static void setLocalProbeHookForTest(std::function<void()> hook);
-#endif
 
 protected:
     void reject() override;

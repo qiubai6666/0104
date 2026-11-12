@@ -2,6 +2,8 @@ QT += core gui widgets testlib
 CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = DeviceInformationTests
+SOURCES += $$PWD/../src/ui/device-check-window-ui.cpp
+HEADERS += $$PWD/../src/ui/widgets/device-check-widgets.h
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services
 # Only task-private fake tools are linked; never extract or execute real device tools.
 SOURCES += $$PWD/deviceinformationtests.cpp \
@@ -26,11 +28,8 @@ include($$PWD/../src/ui/floatingmenu.pri)
 SOURCES += $$PWD/../src/services/device-flash-controller.cpp
 HEADERS += $$PWD/../src/services/device-flash-controller.h $$PWD/../src/services/device-reboot-support.h
 
-# Typed process records and independent fastboot trace observers.
 SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
 HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
-HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h
+INCLUDEPATH += $$PWD/../src/app
 
-# Window construction and self-painted widget extraction.
-SOURCES += $$PWD/../src/ui/device-check-window-ui.cpp
-HEADERS *= $$PWD/../src/ui/widgets/device-check-widgets.h
+include($$PWD/../src/app/build-options.pri)

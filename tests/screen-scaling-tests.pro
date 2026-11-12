@@ -8,3 +8,5 @@ SOURCES += $$PWD/screen-scaling-tests.cpp \
     $$PWD/../src/ui/passworddialog.cpp \
     $$PWD/../src/app/apptheme.cpp
 HEADERS += $$PWD/../src/ui/passworddialog.h $$PWD/../src/app/apptheme.h
+
+include($$PWD/../src/app/build-options.pri)

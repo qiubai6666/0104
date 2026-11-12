@@ -1230,9 +1230,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
 
     // 直接持有运行批处理的 CMD，不使用 start 创建无法持有的中间进程。
     bool newConsole = true;
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     newConsole = cmdUseNewConsoleForTest;
-#endif
     // CMD 是用户交互终端，不计入设备通道占用；检测与刷写操作可同时进行。
     QProcess *process = ProcessManager::createProcess(this, newConsole, true);
     process->setWorkingDirectory(qiubaiPath);
@@ -1436,10 +1434,8 @@ bool DeviceCheckWindow::promptFlashRetry(const QString &title, const QString &te
                                          const QString &acceptText,
                                          const QString &rejectText)
 {
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     lastFlashPromptTextForTest = text;
     if (flashRetryPromptForTest) return flashRetryPromptForTest();
-#endif
     return UIHelper::showCenteredChoice(title, text, acceptText, rejectText, this);
 }
 

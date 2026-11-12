@@ -1,6 +1,6 @@
 QT += core testlib
 QT -= gui
-CONFIG += c++11 testcase console
+CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = ResourceExtractorTests
 
@@ -17,3 +17,5 @@ HEADERS += \
     $$PWD/../src/app/version.h
 
 include($$PWD/../protected-release.pri)
+
+include($$PWD/../src/app/build-options.pri)

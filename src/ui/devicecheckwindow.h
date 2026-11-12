@@ -187,9 +187,7 @@ private:
     
     QProcess *currentProcess = nullptr;
     QPointer<QProcess> cmdProcess;
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     bool cmdUseNewConsoleForTest = true;
-#endif
     QTimer *waitTimer = nullptr;
     QString pendingFlashPartition;
     QString pendingFlashImage;
@@ -198,10 +196,8 @@ private:
 
     DeviceFlashController *flashController = nullptr;
     quint64 operationGeneration = 0;
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     std::function<bool()> flashRetryPromptForTest;
     QString lastFlashPromptTextForTest;
-#endif
 
     struct FileTransfer {
         QStringList files;

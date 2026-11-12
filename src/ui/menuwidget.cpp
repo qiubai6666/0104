@@ -950,9 +950,7 @@ void MenuWidget::extractImg()
     buttons[ExtractImg]->setEnabled(false);
     buttons[ExtractImg]->setToolTip("检索中...");
     QString desktop = QStandardPaths::writableLocation(QStandardPaths::DesktopLocation);
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     if (!imgDesktopForTest.isEmpty()) desktop = imgDesktopForTest;
-#endif
     imgExtractionService->start(serial, desktop, imgTimeoutMs);
 }
 void MenuWidget::closeEvent(QCloseEvent *event)

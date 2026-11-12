@@ -142,9 +142,7 @@ private:
 
     ImgExtractionService *imgExtractionService = nullptr;
     int imgTimeoutMs = 120000;
-#ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     QString imgDesktopForTest;
-#endif
 };
 
 #endif // MENUWIDGET_H
