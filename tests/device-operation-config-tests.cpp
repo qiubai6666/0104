@@ -374,7 +374,7 @@ void DeviceOperationTests::apkCommandsQuoteInstallAndCleanup()
     QCOMPARE(repair.successCount, 1);
     QCOMPARE(repair.failCount, 0);
     const QString remote = "/data/local/tmp/My App's;test.apk";
-    for (const QString &cmd : {"pm install -r ", "rm -f "}) {
+    for (const QString cmd : {"pm install -r ", "rm -f "}) {
         const QString quoted = ShellCommand::asRoot(cmd + ShellCommand::quote(remote));
         const QByteArray json = QJsonDocument(QJsonArray{"adb", "-s", "mock-serial", "shell", quoted}).toJson(QJsonDocument::Compact);
         QVERIFY(audit().contains(QString::fromUtf8(json)));
