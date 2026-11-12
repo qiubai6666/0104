@@ -1,4 +1,5 @@
 #include "mirrorcomparedialog.h"
+#include "../app/apptheme.h"
 
 #include "visualflashtypes.h"
 
@@ -83,11 +84,11 @@ QString ghostButtonStyle()
 
 QString primaryButtonStyle()
 {
-    return QStringLiteral(
-        "QPushButton { background:#2F80ED; border:1px solid #2F80ED; border-radius:8px;"
+    return AppTheme::style(QStringLiteral(
+        "QPushButton { background:${accent}; border:1px solid ${accent}; border-radius:8px;"
         " font-size:12.5px; font-weight:600; color:#FFFFFF; }"
         "QPushButton:hover { background:#2673D9; }"
-        "QPushButton:disabled { background:#D6E3F2; border-color:#D6E3F2; color:#8FA6BD; }");
+        "QPushButton:disabled { background:#D6E3F2; border-color:#D6E3F2; color:#8FA6BD; }"));
 }
 
 QString plainButtonStyle()
@@ -101,9 +102,9 @@ QString plainButtonStyle()
 
 QString progressStyle()
 {
-    return QStringLiteral(
+    return AppTheme::style(QStringLiteral(
         "QProgressBar { background:#E9EFF5; border:none; border-radius:3px; }"
-        "QProgressBar::chunk { background:#2F80ED; border-radius:3px; }");
+        "QProgressBar::chunk { background:${accent}; border-radius:3px; }"));
 }
 
 QString sizeText(qint64 bytes)

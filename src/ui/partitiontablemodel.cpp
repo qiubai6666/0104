@@ -1,4 +1,5 @@
 #include "partitiontablemodel.h"
+#include "../app/apptheme.h"
 
 #include <QBrush>
 #include <QColor>
@@ -20,7 +21,7 @@ QColor statusColor(VisualFlash::RowStatus status)
     switch (status) {
     case VisualFlash::RowStatus::Ok:      return QColor(QStringLiteral("#1C9D5B"));
     case VisualFlash::RowStatus::Failed:  return QColor(QStringLiteral("#D64545"));
-    case VisualFlash::RowStatus::Running: return QColor(QStringLiteral("#2F80ED"));
+    case VisualFlash::RowStatus::Running: return AppTheme::Accent;
     case VisualFlash::RowStatus::Queued:  return QColor(QStringLiteral("#8A6A32"));
     case VisualFlash::RowStatus::Skipped: return QColor(QStringLiteral("#94A3B8"));
     case VisualFlash::RowStatus::Idle:    break;

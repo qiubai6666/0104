@@ -3,6 +3,7 @@
 
 #include "../uihelper.h"
 #include "status-pill.h"
+#include "../../app/apptheme.h"
 #include <QFrame>
 #include <QHideEvent>
 #include <QHBoxLayout>
@@ -19,30 +20,8 @@
 #include <functional>
 
 namespace WirelessCastUi {
-inline const QColor kInk("#22364a");
-inline const QColor kSub("#647585");
-inline const QColor kFaint("#8b9ba8");
-inline const QColor kAccent("#2f80ed");
-inline const QColor kAccentStrong("#1f63c7");
-inline const QColor kGreen("#1c9d5b");
-inline const QColor kGreenInk("#127645");
-inline const QColor kGreenBg("#eaf7f0");
-inline const QColor kAmber("#d28b22");
-inline const QColor kAmberInk("#8b5a0b");
-inline const QColor kAmberBg("#fbf3e3");
-inline const QColor kBlueBg("#eaf2fe");
-inline const QColor kField("#f7fafd");
-inline const QColor kFieldBorder("#d7e3ec");
-inline const QColor kOutlineInk("#2c4356");
-inline const char *kDefaultHelper = "IP 已自动带入；端口以手机「无线调试」主页为准";
-inline const char *kErrorHelper = "确认无线调试仍开启，且手机与电脑在同一网络";
-
-inline QColor withAlpha(const QColor &color, int alpha)
-{
-    QColor result(color);
-    result.setAlpha(alpha);
-    return result;
-}
+inline constexpr const char *kDefaultHelper = "IP 已自动带入；端口以手机「无线调试」主页为准";
+inline constexpr const char *kErrorHelper = "确认无线调试仍开启，且手机与电脑在同一网络";
 
 // 无线投屏页只允许这五档字号，避免再次出现 7/8/10 混排。
 enum : int {
@@ -66,44 +45,12 @@ inline QIcon toneIcon(const QString &name, const QColor &color, QWidget *referen
     return UIHelper::menuIcon(name, color, reference ? reference->devicePixelRatioF() : 1.0);
 }
 
-inline QString primaryButtonStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:0; border-radius:10px; color:#ffffff;"
-        " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8bf2,stop:1 #2f80ed); }"
-        "QPushButton:hover:enabled { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2f80ed,stop:1 #2872d6); }"
-        "QPushButton:pressed:enabled { background:#2465b8; }"
-        "QPushButton:focus { border:2px solid #a8c8f5; }"
-        "QPushButton:disabled { background:#dde8f4; color:#7e93a6; }");
-}
-
-inline QString outlineButtonStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:1px solid #d7e3ec; border-radius:10px;"
-        " background:rgba(255,255,255,148); color:#2c4356;"
-        " padding:0 6px; }"
-        "QPushButton:hover:enabled { background:rgba(47,128,237,26); border-color:rgba(47,128,237,97); color:#1f63c7; }"
-        "QPushButton:pressed:enabled { background:rgba(47,128,237,44); }"
-        "QPushButton:focus { border-color:rgba(47,128,237,133); }"
-        "QPushButton:disabled { background:#f3f6f9; border-color:#e4ebf1; color:#8fa0ae; }");
-}
-
 inline QString ghostButtonStyle()
 {
-    return QStringLiteral(
-        "QPushButton { border:0; background:transparent; color:#647585; }"
+    return AppTheme::style(QStringLiteral(
+        "QPushButton { border:0; background:transparent; color:${subtle}; }"
         "QPushButton:hover { color:#1f63c7; }"
-        "QPushButton:disabled { color:#8fa0ae; }");
-}
-
-inline QString sheetCloseStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:0; border-radius:9px; background:rgba(146,166,181,36); color:#647585; padding:0; }"
-        "QPushButton:hover { background:rgba(47,128,237,31); color:#1f63c7; }"
-        "QPushButton:pressed { background:rgba(47,128,237,51); }"
-        "QPushButton:focus { background:rgba(47,128,237,26); color:#1f63c7; }");
+        "QPushButton:disabled { color:#8fa0ae; }"));
 }
 
 inline QString portEditStyle()
@@ -151,8 +98,8 @@ inline QWidget *makeSectionHead(QWidget *parent, const QString &titleText, const
     auto *layout = new QHBoxLayout(head);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(8);
-    auto *title = makeLabel(head, titleText, kFontEmphasis, QFont::DemiBold, kInk);
-    auto *note = makeLabel(head, noteText, kFontCaption, QFont::Normal, kFaint);
+    auto *title = makeLabel(head, titleText, kFontEmphasis, QFont::DemiBold, AppTheme::Ink);
+    auto *note = makeLabel(head, noteText, kFontCaption, QFont::Normal, AppTheme::Faint);
     layout->addWidget(title);
     layout->addStretch(1);
     layout->addWidget(note, 0, Qt::AlignRight | Qt::AlignVCenter);
@@ -166,7 +113,7 @@ inline QPushButton *makePrimaryButton(QWidget *parent, const QString &text, cons
     button->setFixedHeight(38);
     button->setCursor(Qt::PointingHandCursor);
     button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
-    button->setStyleSheet(primaryButtonStyle());
+    button->setStyleSheet(AppTheme::primaryButtonStyle());
     return button;
 }
 
@@ -177,7 +124,7 @@ inline QPushButton *makeOutlineButton(QWidget *parent, const QString &text, cons
     button->setFixedHeight(36);
     button->setCursor(Qt::PointingHandCursor);
     button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
-    button->setStyleSheet(outlineButtonStyle());
+    button->setStyleSheet(AppTheme::outlineButtonStyle());
     return button;
 }
 
@@ -224,7 +171,7 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     layout->setContentsMargins(9, 0, 9, 0);
     layout->setSpacing(9);
     auto *well = makeIconLabel(button, iconName,
-                               helpCard ? kAccent : kSub,
+                               helpCard ? AppTheme::Accent : AppTheme::Subtle,
                                13, 26,
                                helpCard ? QStringLiteral("rgba(255,255,255,214)")
                                         : QStringLiteral("rgba(146,166,181,31)"),
@@ -238,8 +185,8 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     auto *copyLayout = new QVBoxLayout(copy);
     copyLayout->setContentsMargins(0, 0, 0, 0);
     copyLayout->setSpacing(1);
-    auto *title = makeLabel(copy, titleText, kFontEmphasis, QFont::DemiBold, kInk);
-    auto *sub = makeLabel(copy, subText, kFontCaption, QFont::Normal, kSub);
+    auto *title = makeLabel(copy, titleText, kFontEmphasis, QFont::DemiBold, AppTheme::Ink);
+    auto *sub = makeLabel(copy, subText, kFontCaption, QFont::Normal, AppTheme::Subtle);
     title->setFixedHeight(16);
     sub->setFixedHeight(13);
     makeTransparent(title);
@@ -250,7 +197,7 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
 
     auto *chevron = new QLabel(button);
     chevron->setFixedSize(11, 11);
-    chevron->setPixmap(toneIcon(QStringLiteral("chevron-right"), kFaint, chevron).pixmap(11, 11));
+    chevron->setPixmap(toneIcon(QStringLiteral("chevron-right"), AppTheme::Faint, chevron).pixmap(11, 11));
     makeTransparent(chevron);
     layout->addWidget(chevron, 0, Qt::AlignVCenter);
     return button;
@@ -291,10 +238,10 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF circle = QRectF(rect()).adjusted(2, 2, -2, -2);
-        painter.setPen(QPen(withAlpha(kAccent, 38), 2));
+        painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 38), 2));
         painter.setBrush(Qt::NoBrush);
         painter.drawEllipse(circle);
-        painter.setPen(QPen(kAccent, 2, Qt::SolidLine, Qt::RoundCap));
+        painter.setPen(QPen(AppTheme::Accent, 2, Qt::SolidLine, Qt::RoundCap));
         painter.drawArc(circle, (90 - m_angle) * 16, -100 * 16);
     }
 
@@ -319,7 +266,7 @@ public:
         if (!iconName.isEmpty()) {
             auto *icon = new QLabel(this);
             icon->setFixedSize(13, 13);
-            icon->setPixmap(toneIcon(iconName, kFaint, icon).pixmap(13, 13));
+            icon->setPixmap(toneIcon(iconName, AppTheme::Faint, icon).pixmap(13, 13));
             icon->setAttribute(Qt::WA_TransparentForMouseEvents);
             layout->addWidget(icon, 0, Qt::AlignVCenter);
         }
@@ -329,7 +276,7 @@ public:
         m_edit->setFont(UIHelper::uiFont(kFontBody));
         m_edit->setAttribute(Qt::WA_MacShowFocusRect, false);
         QPalette palette = m_edit->palette();
-        palette.setColor(QPalette::PlaceholderText, kFaint);
+        palette.setColor(QPalette::PlaceholderText, AppTheme::Faint);
         m_edit->setPalette(palette);
         m_edit->setStyleSheet(QStringLiteral(
             "QLineEdit { background:transparent; border:0; padding:0; color:#22364a; }"
@@ -342,10 +289,10 @@ public:
             m_action->setFixedSize(34, 24);
             m_action->setCursor(Qt::PointingHandCursor);
             m_action->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
-            m_action->setStyleSheet(QStringLiteral(
-                "QPushButton { border:0; border-radius:6px; background:transparent; color:#647585; }"
+            m_action->setStyleSheet(AppTheme::style(QStringLiteral(
+                "QPushButton { border:0; border-radius:6px; background:transparent; color:${subtle}; }"
                 "QPushButton:hover { background:rgba(47,128,237,26); color:#1f63c7; }"
-                "QPushButton:pressed { background:rgba(47,128,237,44); }"));
+                "QPushButton:pressed { background:rgba(47,128,237,44); }")));
             layout->addWidget(m_action, 0, Qt::AlignVCenter);
         }
         updateStyle();
@@ -374,11 +321,11 @@ protected:
 private:
     void updateStyle()
     {
-        QColor background = m_invalid ? QColor(251, 243, 227, 97) : kField;
-        QColor border = m_invalid ? QColor(210, 139, 34, 153) : kFieldBorder;
+        QColor background = m_invalid ? QColor(251, 243, 227, 97) : AppTheme::Field;
+        QColor border = m_invalid ? QColor(210, 139, 34, 153) : AppTheme::FieldBorder;
         if (m_edit && m_edit->hasFocus() && !m_invalid) {
             background = Qt::white;
-            border = QColor(47, 128, 237, 133);
+            border = AppTheme::withAlpha(AppTheme::Accent, 133);
         }
         setAttribute(Qt::WA_StyledBackground, true);
         setStyleSheet(QStringLiteral(

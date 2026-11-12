@@ -1,4 +1,5 @@
 #include "uihelper.h"
+#include "../app/apptheme.h"
 #include <QAbstractButton>
 #include <QPushButton>
 #include <QVBoxLayout>
@@ -208,7 +209,7 @@ QString UIHelper::textButtonStyle()
         "QPushButton:pressed { background:%3; }"
         "QPushButton:focus { border:1px solid #83AECA; }"
         "QPushButton:disabled { color:%4; }").arg(
-        dark ? "#e9edf3" : "#2c3e50", dark ? "#344950" : "rgba(212,230,237,150)",
+        dark ? QStringLiteral("#e9edf3") : AppTheme::Text.name(), dark ? "#344950" : "rgba(212,230,237,150)",
         dark ? "#42616e" : "#d4e6ed", dark ? "#71808d" : "#98a5ad");
 }
 
@@ -227,9 +228,9 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
                               embedded ? 10 : DrawerVerticalMargin);
     layout->setSpacing(embedded ? 0 : 4);
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-    const QColor inkDim(dark ? "#93a7b6" : "#647585");
+    const QColor inkDim = dark ? QColor("#93a7b6") : AppTheme::Subtle;
     parent->setStyleSheet(QString("QLabel {background:transparent; color:%1; font-family:'Segoe UI','Microsoft YaHei';}")
-                         .arg(dark ? "#e9edf3" : "#2c3e50"));
+                         .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Text.name()));
     if (!subtitle.isEmpty() && !embedded) {
         auto *label = new QLabel(subtitle, parent);
         label->setStyleSheet("font-size:11px; color:#71808d;");
@@ -246,7 +247,7 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
         " color:%1; font-size:13px; padding:0 10px; text-align:left; }"
         "QPushButton:hover { background:rgba(47,128,237,26); color:%2; }"
         "QPushButton:pressed { background:rgba(47,128,237,44); }")
-        .arg(dark ? "#e9edf3" : "#22364a", dark ? "#3f8cf2" : "#2F80ED");
+        .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name(), dark ? QStringLiteral("#3f8cf2") : AppTheme::Accent.name());
     QVector<QPushButton *> result;
     for (int group = 0; group < 2; ++group) {
         const int begin = group == 0 ? 0 : splitIndex;
@@ -350,10 +351,10 @@ QString UIHelper::getButtonStyle(int index, int total)
         border = "border-top: 1px solid rgba(255, 255, 255, 130);";
     }
 
-    return QString(
+    return AppTheme::style(QString(
         "QPushButton {"
         "   background-color: %1;"
-        "   color: #2c3e50;"
+        "   color: ${text};"
         "   border: none;"
         "   %2"
         "   font-size: 13px;"
@@ -366,7 +367,7 @@ QString UIHelper::getButtonStyle(int index, int total)
         "QPushButton:pressed {"
         "   background-color: %4;"
         "}"
-    ).arg(bgColor, border, hoverColor, pressColor);
+    )).arg(bgColor, border, hoverColor, pressColor);
 }
 
 QString UIHelper::getStandardButtonStyle()

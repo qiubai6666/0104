@@ -1,4 +1,5 @@
 #include "passworddialog.h"
+#include "../app/apptheme.h"
 #include "version.h"
 
 #include <QHBoxLayout>
@@ -56,14 +57,14 @@ void PasswordDialog::setupUI()
 
     // 标题标签
     QLabel *titleLabel = new QLabel("🔒 密码验证", container);
-    titleLabel->setStyleSheet(R"(
+    titleLabel->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QLabel {
             font-size: 15px;
             font-weight: bold;
-            color: #2c3e50;
+            color: ${text};
             background: transparent;
         }
-    )");
+    )")));
     titleLabel->setAlignment(Qt::AlignCenter);
     mainLayout->addWidget(titleLabel);
 
@@ -73,20 +74,20 @@ void PasswordDialog::setupUI()
     passwordEdit = new QLineEdit(container);
     passwordEdit->setEchoMode(QLineEdit::Password);
     passwordEdit->setPlaceholderText("请输入密码");
-    passwordEdit->setStyleSheet(R"(
+    passwordEdit->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QLineEdit {
             padding: 6px 12px;
             border: 1px solid rgba(100, 160, 180, 90);
             border-radius: 6px;
             font-size: 12px;
             background-color: rgba(255, 255, 255, 150);
-            color: #2c3e50;
+            color: ${text};
         }
         QLineEdit:focus {
             border: 1px solid rgba(100, 160, 180, 210);
             background-color: rgba(255, 255, 255, 200);
         }
-    )");
+    )")));
     mainLayout->addWidget(passwordEdit);
 
     // 按钮布局
@@ -97,11 +98,11 @@ void PasswordDialog::setupUI()
     cancelButton->setAutoDefault(false);
     cancelButton->setFixedHeight(32);
     cancelButton->setCursor(Qt::PointingHandCursor);
-    cancelButton->setStyleSheet(R"(
+    cancelButton->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QPushButton {
             padding: 6px 18px;
             background-color: rgba(160, 190, 200, 200);
-            color: #2c3e50;
+            color: ${text};
             border: 1px solid rgba(100, 160, 180, 90);
             border-radius: 6px;
             font-size: 12px;
@@ -113,7 +114,7 @@ void PasswordDialog::setupUI()
         QPushButton:pressed {
             background-color: rgba(120, 150, 160, 240);
         }
-    )");
+    )")));
 
     okButton = new QPushButton("确定", container);
     // 统一由默认确定按钮处理回车，避免校验后继续触发取消或重复校验。

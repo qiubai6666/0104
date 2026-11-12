@@ -36,7 +36,7 @@ void MenuWidget::setupUI()
     backButton->setObjectName("panelBackButton");
     backButton->setFixedSize(28, 28);
     backButton->setIcon(UIHelper::menuIcon(QStringLiteral("chevron-left"),
-                                           QColor(dark ? "#93a7b6" : "#647585"),
+                                           (dark ? QColor("#93a7b6") : AppTheme::Subtle),
                                            devicePixelRatioF()));
     backButton->setIconSize(QSize(15, 15));
     backButton->setCursor(Qt::PointingHandCursor);
@@ -48,7 +48,7 @@ void MenuWidget::setupUI()
     pageTitle = new QLabel(header);
     pageTitle->setFont(UIHelper::uiFont(15, QFont::DemiBold));
     pageTitle->setStyleSheet(QString("background:transparent; color:%1;")
-                             .arg(dark ? "#e9edf3" : "#22364a"));
+                             .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name()));
     headerLayout->addWidget(pageTitle);
     headerLayout->addStretch(1);
     mainLayout->addWidget(header);
@@ -153,7 +153,7 @@ QWidget *MenuWidget::buildHomePage()
     auto *castTitle = new QLabel(QStringLiteral("手机投屏"), castButton);
     castTitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     castTitle->setStyleSheet(QString("font-size:12.5px; font-weight:600; color:%1;")
-                             .arg(dark ? "#e9edf3" : "#22364a"));
+                             .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name()));
     screenCastSubtitle = new ElidedLabel(castButton);
     screenCastSubtitle->setAttribute(Qt::WA_TransparentForMouseEvents);
     screenCastSubtitle->setStyleSheet(QString("font-size:10px; color:%1;")
@@ -170,7 +170,7 @@ QWidget *MenuWidget::buildHomePage()
     wirelessCastEntry->setCursor(Qt::PointingHandCursor);
     wirelessCastEntry->setFixedSize(42, 24);
     wirelessCastEntry->setIcon(UIHelper::menuIcon(QStringLiteral("wifi"),
-        QColor(dark ? "#8fc0f5" : "#1F63C7"), devicePixelRatioF()));
+        (dark ? QColor("#8fc0f5") : AppTheme::AccentStrong), devicePixelRatioF()));
     wirelessCastEntry->setIconSize(QSize(10, 10));
     wirelessCastEntry->setText(QStringLiteral("无线"));
     wirelessCastEntry->setStyleSheet(dark
@@ -207,8 +207,8 @@ QWidget *MenuWidget::buildHomePage()
     connect(castButton, &QPushButton::clicked, this, &MenuWidget::onButtonClicked);
 
     // 设备行：显示投屏与设备检测的共同目标，点击展开选择器。
-    const QColor ink(dark ? "#e9edf3" : "#22364a");
-    const QColor inkDim(dark ? "#93a7b6" : "#647585");
+    const QColor ink = dark ? QColor("#e9edf3") : AppTheme::Ink;
+    const QColor inkDim = dark ? QColor("#93a7b6") : AppTheme::Subtle;
     const QColor inkFaint(dark ? "#7f95a6" : "#95a5b2");
     deviceRowButton = new QPushButton(page);
     deviceRowButton->setObjectName("deviceRowButton");
@@ -256,7 +256,7 @@ QWidget *MenuWidget::buildHomePage()
     deviceSerialLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     deviceSerialLabel->setStyleSheet(QString(
         "font-family:'Consolas'; font-size:8px; letter-spacing:.4px; color:%1;")
-        .arg(dark ? "#7f95a6" : "#8B9BA8"));
+        .arg(dark ? QStringLiteral("#7f95a6") : AppTheme::Faint.name()));
     eyebrowRow->addWidget(eyebrow);
     eyebrowRow->addWidget(eyebrowDot);
     eyebrowRow->addWidget(deviceSerialLabel, 1);
@@ -388,7 +388,7 @@ QWidget *MenuWidget::buildHomePage()
             "QPushButton:pressed { background:%5; }")
             .arg(dark ? "#93a7b6" : "#607687", sideRadius,
                  dark ? "rgba(63,140,242,22)" : "rgba(47,128,237,15)",
-                 dark ? "#8fc0f5" : "#1F63C7",
+                 dark ? QStringLiteral("#8fc0f5") : AppTheme::AccentStrong.name(),
                  dark ? "rgba(63,140,242,38)" : "rgba(47,128,237,26)"));
         footerRow->addWidget(button);
         connect(button, &QPushButton::clicked, this, &MenuWidget::onButtonClicked);

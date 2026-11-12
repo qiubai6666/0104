@@ -2,15 +2,10 @@
 #define STATUS_PILL_H
 
 #include "../uihelper.h"
+#include "../../app/apptheme.h"
 #include <QLabel>
 #include <QPainter>
 
-inline QColor statusPillWithAlpha(const QColor &color, int alpha)
-{
-    QColor result(color);
-    result.setAlpha(alpha);
-    return result;
-}
 // A shared painter with the original menu and wireless-page geometry preserved.
 class StatusPill final : public QLabel
 {
@@ -66,24 +61,24 @@ protected:
         const bool dark = menu && palette().color(QPalette::Window).lightness() < 128;
         QColor fill, foreground, dot, border;
         if (state == QStringLiteral("ok")) {
-            fill = dark ? QColor(34, 163, 90, 36) : QColor("#eaf7f0");
-            foreground = dark ? QColor("#7ee2a8") : QColor("#127645");
-            dot = dark ? QColor("#42c983") : QColor("#1c9d5b");
-            border = statusPillWithAlpha(QColor("#1c9d5b"), 36);
+            fill = dark ? QColor(34, 163, 90, 36) : AppTheme::GreenBackground;
+            foreground = dark ? QColor("#7ee2a8") : AppTheme::GreenInk;
+            dot = dark ? QColor("#42c983") : AppTheme::Green;
+            border = AppTheme::withAlpha(AppTheme::Green, 36);
         } else if (state == QStringLiteral("warn") || (menu && state == QStringLiteral("loading"))) {
-            fill = dark ? QColor(226, 154, 45, 34) : QColor("#fbf3e3");
-            foreground = dark ? QColor("#f4c66a") : QColor("#8b5a0b");
-            dot = dark ? QColor("#e2a33e") : QColor("#d28b22");
-            border = statusPillWithAlpha(QColor("#d28b22"), 46);
+            fill = dark ? QColor(226, 154, 45, 34) : AppTheme::AmberBackground;
+            foreground = dark ? QColor("#f4c66a") : AppTheme::AmberInk;
+            dot = dark ? QColor("#e2a33e") : AppTheme::Amber;
+            border = AppTheme::withAlpha(AppTheme::Amber, 46);
         } else if (menu) {
             fill = dark ? QColor(154, 168, 181, 28) : QColor("#EDF2F6");
             foreground = dark ? QColor("#93a7b6") : QColor("#6E8290");
             dot = dark ? QColor("#8fa3b2") : QColor("#8A99A5");
         } else {
-            fill = QColor("#eaf2fe");
-            foreground = QColor("#1f63c7");
-            dot = QColor("#2f80ed");
-            border = statusPillWithAlpha(QColor("#2f80ed"), 36);
+            fill = AppTheme::BlueBackground;
+            foreground = AppTheme::AccentStrong;
+            dot = AppTheme::Accent;
+            border = AppTheme::withAlpha(AppTheme::Accent, 36);
         }
 
         QPainter painter(this);

@@ -3,6 +3,7 @@
 
 #include "../uihelper.h"
 #include "status-pill.h"
+#include "../../app/apptheme.h"
 #include "../../app/version.h"
 #include <QApplication>
 #include <QEnterEvent>
@@ -36,10 +37,10 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool dark = palette().color(QPalette::Window).lightness() < 128;
-        const QColor accent = dark ? QColor(63, 140, 242) : QColor(47, 128, 237);
+        const QColor accent = dark ? QColor(63, 140, 242) : AppTheme::Accent;
         QColor background = Qt::transparent;
         if (property("menuSelected").toBool() && isEnabled())
-            background = dark ? QColor(63, 140, 242, 34) : QColor(47, 128, 237, 26);
+            background = dark ? QColor(63, 140, 242, 34) : AppTheme::withAlpha(AppTheme::Accent, 26);
         else if (isDown()) background = dark ? QColor(66, 97, 110, 200) : QColor(206, 228, 238, 230);
         else if (underMouse()) background = dark ? QColor(74, 98, 114, 128) : QColor(212, 230, 237, 128);
         if (background.alpha()) {
@@ -97,7 +98,7 @@ private:
                          QPointF(card.right() - 12, card.top() + 1.2));
         if (isDown()) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(QColor(47, 128, 237, dark ? 26 : 12));
+            painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, dark ? 26 : 12));
             painter.drawRect(card);
         }
         painter.restore();
@@ -214,7 +215,7 @@ inline void applyPanelLabelStyle(QWidget *page, bool dark)
     if (!page) return;
     page->setStyleSheet(QStringLiteral(
         "QLabel {background:transparent; color:%1; font-family:'Segoe UI','Microsoft YaHei';}")
-        .arg(dark ? QStringLiteral("#e9edf3") : QStringLiteral("#2c3e50")));
+        .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Text.name()));
 }
 
 inline bool panelIsDark()
@@ -286,7 +287,7 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
-        const QColor accent = dark ? QColor("#3f8cf2") : QColor("#2F80ED");
+        const QColor accent = dark ? QColor("#3f8cf2") : AppTheme::Accent;
         // 预览稿：球面与面板同为半透明 surface 底 + 白色内描边。
         QColor fill = dark ? QColor(18, 27, 37, 153) : QColor(252, 253, 255, 168);
         painter.setPen(QPen(dark ? QColor(255, 255, 255, 23) : QColor(255, 255, 255, 128), 1.0));

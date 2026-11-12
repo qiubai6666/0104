@@ -1,4 +1,5 @@
 #include "processmanager.h"
+#include "../app/apptheme.h"
 #include "asyncprocess.h"
 #include "payloadwindow.h"
 #include "payload-zip-model.h"
@@ -389,33 +390,33 @@ void PayloadWindow::setupUI()
     if (isWindow()) {
         // 独立窗口保留页内标题；嵌入控制中心时面板头部已显示页标题。
         QLabel *titleLabel = new QLabel("Payload 分区提取", container);
-        titleLabel->setStyleSheet(QStringLiteral("color:#2c3e50; background:transparent; font-size:17px; font-weight:normal;"));
+        titleLabel->setStyleSheet(AppTheme::style(QStringLiteral("color:${text}; background:transparent; font-size:17px; font-weight:normal;")));
         mainLayout->addWidget(titleLabel);
         mainLayout->addSpacing(3);
     }
     // URL 输入
     QLabel *urlLabel = new QLabel("Payload 文件：", container);
-    urlLabel->setStyleSheet(QStringLiteral("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }"));
+    urlLabel->setStyleSheet(AppTheme::style(QStringLiteral("QLabel { color: ${text}; background: transparent; font-size: 13px; }")));
     mainLayout->addWidget(urlLabel);
 
     urlEdit = new QLineEdit(container);
     urlEdit->setObjectName("PayloadUrlEdit");
     urlEdit->setPlaceholderText("粘贴 payload.bin 或 OTA ZIP 文件路径");
     urlEdit->setMinimumHeight(34);
-    urlEdit->setStyleSheet(QStringLiteral(R"(
+    urlEdit->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QLineEdit {
             padding: 6px 10px;
             border: 1px solid #D0DEEB;
             border-radius: 6px;
             font-size: 12px;
             background-color: #F7FAFD;
-            color: #2c3e50;
+            color: ${text};
         }
         QLineEdit:focus {
             border: 1px solid #83AECA;
             background-color: #FFFFFF;
         }
-    )"));
+    )")));
     mainLayout->addWidget(urlEdit);
 
     // 提取镜像：boot / init_boot 可任意勾选（支持双选），并可自定义分区名。
@@ -425,14 +426,15 @@ void PayloadWindow::setupUI()
     payloadLayout->setContentsMargins(0, 0, 0, 0);
     payloadLayout->setSpacing(6);
     QLabel *imageLabel = new QLabel("提取镜像：", payloadSection);
-    imageLabel->setStyleSheet(QStringLiteral("QLabel { color: #2c3e50; background: transparent; font-size: 13px; }"));
+    imageLabel->setStyleSheet(AppTheme::style(QStringLiteral("QLabel { color: ${text}; background: transparent; font-size: 13px; }")));
     payloadLayout->addWidget(imageLabel);
 
-    const QString checkStyle = QStringLiteral("QCheckBox { color:#2c3e50; background:transparent; font-size:12.5px; spacing:6px; }"
+    const QString checkStyle = AppTheme::style(QStringLiteral(
+        "QCheckBox { color:${text}; background:transparent; font-size:12.5px; spacing:6px; }"
         "QCheckBox::indicator { width:16px; height:16px; border:1.5px solid #B9C6D2;"
         "border-radius:4px; background:#FFFFFF; }"
-        "QCheckBox::indicator:hover { border-color:#2f80ed; }"
-        "QCheckBox::indicator:checked { background:#2f80ed; border-color:#2f80ed; }");
+        "QCheckBox::indicator:hover { border-color:${accent}; }"
+        "QCheckBox::indicator:checked { background:${accent}; border-color:${accent}; }"));
     QHBoxLayout *checkRow = new QHBoxLayout();
     checkRow->setSpacing(16);
     bootCheck = new QCheckBox("boot", container);
@@ -455,20 +457,20 @@ void PayloadWindow::setupUI()
     customEdit->setObjectName("PayloadCustomPartitionsEdit");
     customEdit->setPlaceholderText("自定义分区名，多个用英文逗号分隔（如 vbmeta,dtbo）");
     customEdit->setMinimumHeight(34);
-    customEdit->setStyleSheet(QStringLiteral(R"(
+    customEdit->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QLineEdit {
             padding: 6px 10px;
             border: 1px solid #D0DEEB;
             border-radius: 6px;
             font-size: 12px;
             background-color: #F7FAFD;
-            color: #2c3e50;
+            color: ${text};
         }
         QLineEdit:focus {
             border: 1px solid #83AECA;
             background-color: #FFFFFF;
         }
-    )"));
+    )")));
     payloadLayout->addWidget(customEdit);
     mainLayout->addWidget(payloadSection);
 
@@ -483,11 +485,11 @@ void PayloadWindow::setupUI()
     zipNoticeRow->setSpacing(6);
     QLabel *zipTag = new QLabel("通用 ZIP", zipPanel);
     zipTag->setStyleSheet(
-        QStringLiteral("QLabel { color:#2f80ed; background:#E8F1FD; border-radius:4px;"
-        " padding:2px 5px; font-size:10px; font-weight:600; }"));
+        AppTheme::style(QStringLiteral("QLabel { color:${accent}; background:#E8F1FD; border-radius:4px;"
+        " padding:2px 5px; font-size:10px; font-weight:600; }")));
     zipNoticeLabel = new QLabel(zipPanel);
     zipNoticeLabel->setStyleSheet(
-        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
+        AppTheme::style(QStringLiteral("QLabel { color:${subtle}; background:transparent; font-size:11px; }")));
     zipNoticeRow->addWidget(zipTag);
     zipNoticeRow->addWidget(zipNoticeLabel, 1);
     zipLayout->addLayout(zipNoticeRow);
@@ -508,12 +510,13 @@ void PayloadWindow::setupUI()
     zipHeadLayout->setSpacing(10);
     QLabel *zipListTitle = new QLabel("ZIP 目录", zipHead);
     zipListTitle->setStyleSheet(
-        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
-    const QString zipLinkStyle = QStringLiteral("QPushButton { background:transparent; border:none; color:#2f80ed;"
+        AppTheme::style(QStringLiteral("QLabel { color:${subtle}; background:transparent; font-size:11px; }")));
+    const QString zipLinkStyle = AppTheme::style(QStringLiteral(
+        "QPushButton { background:transparent; border:none; color:${accent};"
         " font-size:11px; padding:0; }"
         "QPushButton:hover { color:#2A73D1; }"
         "QPushButton:pressed { color:#2465B8; }"
-        "QPushButton:disabled { color:#A9C7F1; }");
+        "QPushButton:disabled { color:#A9C7F1; }"));
     zipSelectAllButton = new QPushButton("全选", zipHead);
     zipSelectAllButton->setObjectName("PayloadZipSelectAll");
     zipSelectAllButton->setEnabled(false);
@@ -569,12 +572,12 @@ void PayloadWindow::setupUI()
     zipCountLabel->setObjectName("PayloadZipCount");
     zipCountLabel->setTextFormat(Qt::RichText);
     zipCountLabel->setStyleSheet(
-        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
+        AppTheme::style(QStringLiteral("QLabel { color:${subtle}; background:transparent; font-size:11px; }")));
     zipTotalLabel = new QLabel(zipPanel);
     zipTotalLabel->setObjectName("PayloadZipTotal");
     zipTotalLabel->setTextFormat(Qt::RichText);
     zipTotalLabel->setStyleSheet(
-        QStringLiteral("QLabel { color:#647585; background:transparent; font-size:11px; }"));
+        AppTheme::style(QStringLiteral("QLabel { color:${subtle}; background:transparent; font-size:11px; }")));
     zipSummaryRow->addWidget(zipCountLabel);
     zipSummaryRow->addStretch(1);
     zipSummaryRow->addWidget(zipTotalLabel);
@@ -602,26 +605,26 @@ void PayloadWindow::setupUI()
     progressBar->setValue(0);
     progressBar->setTextVisible(true);
     progressBar->setFixedHeight(20);
-    progressBar->setStyleSheet(QStringLiteral(R"(
+    progressBar->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QProgressBar {
             background-color: #FFFFFF;
             border: 1px solid #D0DEEB;
             border-radius: 6px;
             font-size: 11px;
-            color: #2c3e50;
+            color: ${text};
             text-align: center;
         }
         QProgressBar::chunk {
-            background-color: #2f80ed;
+            background-color: ${accent};
             border-radius: 5px;
         }
-    )"));
+    )")));
     progressBar->hide();
     mainLayout->addWidget(progressBar);
 
     // 提示信息
     infoLabel = new QLabel("输出路径：桌面/IMG 文件夹", container);
-    infoLabel->setStyleSheet(QStringLiteral("QLabel { color: #647585; background: transparent; font-size: 11px; }"));
+    infoLabel->setStyleSheet(AppTheme::style(QStringLiteral("QLabel { color: ${subtle}; background: transparent; font-size: 11px; }")));
     mainLayout->addWidget(infoLabel);
 
     m_stretchIndex = mainLayout->count();
@@ -635,11 +638,11 @@ void PayloadWindow::setupUI()
     cancelButton->setObjectName("PayloadCancelButton");
     cancelButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     cancelButton->setCursor(Qt::PointingHandCursor);
-    cancelButton->setStyleSheet(QStringLiteral(R"(
+    cancelButton->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QPushButton {
             padding: 6px 12px;
             background-color: #F3F7FB;
-            color: #2c3e50;
+            color: ${text};
             border: 1px solid #D0DEEB;
             border-radius: 6px;
             font-size: 13px;
@@ -654,16 +657,16 @@ void PayloadWindow::setupUI()
         QPushButton:focus {
             border-color: #83AECA;
         }
-    )"));
+    )")));
 
     extractButton = new QPushButton("开始提取", container);
     extractButton->setObjectName("PayloadExtractButton");
     extractButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     extractButton->setCursor(Qt::PointingHandCursor);
-    extractButton->setStyleSheet(QStringLiteral(R"(
+    extractButton->setStyleSheet(AppTheme::style(QStringLiteral(R"(
         QPushButton {
             padding: 6px 12px;
-            background-color: #2f80ed;
+            background-color: ${accent};
             color: white;
             border: none;
             border-radius: 6px;
@@ -683,7 +686,7 @@ void PayloadWindow::setupUI()
             background-color: #A9C7F1;
             color: white;
         }
-    )"));
+    )")));
 
     buttonLayout->addWidget(cancelButton, 1);
     buttonLayout->addWidget(extractButton, 1);

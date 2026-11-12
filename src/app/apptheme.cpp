@@ -31,9 +31,9 @@ void applyLightAppearance(QApplication &application)
     palette.setColor(QPalette::ToolTipBase, surface);
     palette.setColor(QPalette::ToolTipText, ink);
     palette.setColor(QPalette::PlaceholderText, QColor(QStringLiteral("#94A3B8")));
-    palette.setColor(QPalette::Highlight, QColor(QStringLiteral("#2F80ED")));
+    palette.setColor(QPalette::Highlight, AppTheme::Accent);
     palette.setColor(QPalette::HighlightedText, surface);
-    palette.setColor(QPalette::Link, QColor(QStringLiteral("#2F80ED")));
+    palette.setColor(QPalette::Link, AppTheme::Accent);
 
     palette.setColor(QPalette::Disabled, QPalette::WindowText, muted);
     palette.setColor(QPalette::Disabled, QPalette::Text, muted);

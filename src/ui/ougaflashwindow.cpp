@@ -1,4 +1,5 @@
 #include "ougaflashwindow.h"
+#include "../app/apptheme.h"
 #include "log-update-buffer.h"
 #include "ougaflashservice.h"
 #include "ougapreparation.h"
@@ -334,7 +335,7 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
   QFont font("Microsoft YaHei UI");
   font.setPixelSize(12);
   setFont(font);
-  setStyleSheet(R"(
+  setStyleSheet(AppTheme::style(QStringLiteral(R"(
     QWidget { font-family:"Microsoft YaHei UI"; }
     OugaFlashWindow { background:#F3F6FA; }
     QGroupBox { background:#FFFFFF; border:1px solid #D9E2EC; border-radius:12px;
@@ -346,19 +347,19 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
     QPushButton:hover { border-color:#9DBDEF; background:#F4F8FC; }
     QPushButton:pressed { background:#E9F1FA; }
     QPushButton[tone="sky"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
-    QPushButton[tone="sky"]:hover { border-color:#2F80ED; color:#2F80ED; background:rgba(47,128,237,.06); }
+    QPushButton[tone="sky"]:hover { border-color:${accent}; color:${accent}; background:rgba(47,128,237,.06); }
     QPushButton[tone="unpack"] { background:#FFFFFF; color:#526579; border-color:#CBD7E2; }
-    QPushButton[tone="unpack"]:hover { border-color:#2F80ED; color:#2F80ED; background:rgba(47,128,237,.06); }
-    QPushButton[tone="start"] { background:#2F80ED; color:#FFFFFF; border-color:#2F80ED; font-weight:600; }
+    QPushButton[tone="unpack"]:hover { border-color:${accent}; color:${accent}; background:rgba(47,128,237,.06); }
+    QPushButton[tone="start"] { background:${accent}; color:#FFFFFF; border-color:${accent}; font-weight:600; }
     QPushButton[tone="start"]:hover { background:#2A73D6; border-color:#2A73D6; }
-    QPushButton[tone="repair"] { background:#FFFFFF; color:#2F80ED; border-color:#9DBDEF; }
-    QPushButton[tone="repair"]:hover { background:rgba(47,128,237,.08); border-color:#2F80ED; }
+    QPushButton[tone="repair"] { background:#FFFFFF; color:${accent}; border-color:#9DBDEF; }
+    QPushButton[tone="repair"]:hover { background:rgba(47,128,237,.08); border-color:${accent}; }
     QPushButton[tone="stop"] { background:#FFFFFF; color:#DC2626; border-color:#F3C9C9; }
     QPushButton[tone="stop"]:hover { background:#FEF2F2; border-color:#DC2626; }
     QPushButton:disabled { color:#A9B5C1; border-color:#D9E2EC; }
     QLineEdit, QComboBox { background:#FFFFFF; color:#526579; border:1px solid #D2DDE7;
       border-radius:6px; padding:0 9px; font-size:12px; font-weight:400; }
-    QLineEdit:focus, QComboBox:focus { border-color:#2F80ED; }
+    QLineEdit:focus, QComboBox:focus { border-color:${accent}; }
     QComboBox { color:#526579; padding-right:23px; }
     QComboBox::drop-down { border:0; width:22px; }
     QComboBox QAbstractItemView { background:#FFFFFF; color:#526579;
@@ -379,7 +380,7 @@ OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
     QScrollBar:vertical { width:8px; background:#F8FAFC; margin:0; }
     QScrollBar::handle:vertical { background:#C9D5DF; border-radius:5px; min-height:24px; }
     QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height:0; }
-  )");
+  )")));
   auto rootLayout = new QVBoxLayout(this);
   rootLayout->setContentsMargins(10, 10, 10, 10);
   m_canvas = new QWidget(this);

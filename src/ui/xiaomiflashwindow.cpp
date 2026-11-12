@@ -1,4 +1,5 @@
 #include "xiaomiflashwindow.h"
+#include "../app/apptheme.h"
 #include "log-update-buffer.h"
 #include "resourceextractor.h"
 #include "deviceoperationlease.h"
@@ -95,7 +96,7 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
     m_log->setMinimumHeight(240); root->addWidget(m_log, 1);
     auto notice = new QLabel("刷写中不提供强制停止：请勿拔线、关闭程序或结束进程。", this);
     notice->setStyleSheet("color:#B45309;font-size:12px;"); root->addWidget(notice);
-    setStyleSheet(R"(
+    setStyleSheet(AppTheme::style(QStringLiteral(R"(
         XiaomiFlashWindow { background:#F7F8FC; }
         QGroupBox { background:white; border:1px solid #E2E6ED; border-radius:12px; }
         QLabel, QRadioButton { color:#334155; }
@@ -103,14 +104,14 @@ XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
         QLineEdit, QPlainTextEdit { background:white; color:#475569; border:1px solid #DDE2EA; border-radius:6px; padding:6px; }
         QPushButton { border:1px solid #CBD7E2; border-radius:8px; padding:5px 12px; }
         QPushButton[tone="sky"] { background:#FFFFFF; color:#526579; }
-        QPushButton[tone="sky"]:hover { border-color:#2F80ED; color:#2F80ED; }
-        QPushButton[tone="purple"] { background:#2F80ED; color:white; border-color:#2F80ED; font-weight:600; }
+        QPushButton[tone="sky"]:hover { border-color:${accent}; color:${accent}; }
+        QPushButton[tone="purple"] { background:${accent}; color:white; border-color:${accent}; font-weight:600; }
         QPushButton[tone="purple"]:hover { background:#2A73D6; border-color:#2A73D6; }
         QPushButton:hover { border-color:#9DBDEF; }
         QPushButton:disabled { background:#E2E6ED; color:#94A3B8; border-color:#E2E6ED; }
         QProgressBar { background:white; border:1px solid #DDE2EA; border-radius:6px; text-align:center; color:#475569; min-height:22px; }
-        QProgressBar::chunk { background:#2F80ED; border-radius:5px; }
-    )");
+        QProgressBar::chunk { background:${accent}; border-radius:5px; }
+    )")));
     connect(m_choose, &QPushButton::clicked, this, [this] {
         const QString path = QFileDialog::getExistingDirectory(this, "选择小米刷机包文件夹", m_path->text());
         if (!path.isEmpty()) m_path->setText(QDir::toNativeSeparators(path));

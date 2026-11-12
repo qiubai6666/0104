@@ -1,4 +1,5 @@
 #include "openlist-files-model.h"
+#include "../app/apptheme.h"
 #include <QColor>
 #include <QDateTime>
 
@@ -44,7 +45,7 @@ QVariant OpenListFilesModel::data(const QModelIndex &index, int role) const {
     if (role == Qt::TextAlignmentRole && column >= 2) return int(Qt::AlignRight | Qt::AlignVCenter);
     if (role == Qt::ForegroundRole) {
         static const QColor faint(0x9B, 0xAB, 0xBB);
-        if (column == 1 || column == 2) return QColor("#5E7287");
+        if (column == 1 || column == 2) return AppTheme::SecondaryText;
         if (column == 3) return faint;
     }
     if (role == Qt::DecorationRole && column == 0 && iconForEntry)

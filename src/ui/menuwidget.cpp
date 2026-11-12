@@ -15,6 +15,7 @@
 #include "resourceextractor.h"
 #include "devicemanager.h"
 #include "uihelper.h"
+#include "../app/apptheme.h"
 #include "scaled-window-content.h"
 #include "wirelesscastwindow.h"
 #include "version.h"
@@ -718,7 +719,7 @@ void MenuWidget::refreshDeviceRowChrome()
     deviceChromeLocked = locked;
     deviceChromePalette = paletteKey;
     deviceChromeRatio = ratio;
-    const QColor accent = dark ? QColor("#63a7e6") : QColor("#1F63C7");
+    const QColor accent = dark ? QColor("#63a7e6") : AppTheme::AccentStrong;
 
     QString rowStyle;
     if (open) {

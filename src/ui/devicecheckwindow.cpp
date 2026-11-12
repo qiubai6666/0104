@@ -714,40 +714,40 @@ void DeviceCheckWindow::updateDeviceCard()
     QColor pillBorder;
     if (!connected) {
         stateText = QStringLiteral("未连接");
-        pillText = kSub;
-        pillDot = kFaint;
-        pillFill = withAlpha(QColor(120, 150, 170), 26);
-        pillBorder = withAlpha(QColor(120, 150, 170), 31);
+        pillText = AppTheme::Subtle;
+        pillDot = AppTheme::Faint;
+        pillFill = AppTheme::withAlpha(QColor(120, 150, 170), 26);
+        pillBorder = AppTheme::withAlpha(QColor(120, 150, 170), 31);
     } else if (transferring) {
         stateText = QStringLiteral("传输中");
-        pillText = kAccentStrong;
-        pillDot = kAccent;
-        pillFill = kBlueBg;
-        pillBorder = withAlpha(kAccent, 41);
+        pillText = AppTheme::AccentStrong;
+        pillDot = AppTheme::Accent;
+        pillFill = AppTheme::BlueBackground;
+        pillBorder = AppTheme::withAlpha(AppTheme::Accent, 41);
     } else if (operating) {
         stateText = QStringLiteral("执行中");
-        pillText = kAmberInk;
-        pillDot = kAmber;
-        pillFill = kAmberBg;
-        pillBorder = withAlpha(kAmber, 46);
+        pillText = AppTheme::AmberInk;
+        pillDot = AppTheme::Amber;
+        pillFill = AppTheme::AmberBackground;
+        pillBorder = AppTheme::withAlpha(AppTheme::Amber, 46);
     } else if (manualPaused) {
         stateText = QStringLiteral("检测已暂停");
-        pillText = kSub;
-        pillDot = kFaint;
-        pillFill = withAlpha(QColor(120, 150, 170), 26);
-        pillBorder = withAlpha(QColor(120, 150, 170), 31);
+        pillText = AppTheme::Subtle;
+        pillDot = AppTheme::Faint;
+        pillFill = AppTheme::withAlpha(QColor(120, 150, 170), 26);
+        pillBorder = AppTheme::withAlpha(QColor(120, 150, 170), 31);
     } else if (mode == DeviceManager::Fastboot) {
         stateText = QStringLiteral("Fastboot 模式");
-        pillText = kAmberInk;
-        pillDot = kAmber;
-        pillFill = kAmberBg;
-        pillBorder = withAlpha(kAmber, 46);
+        pillText = AppTheme::AmberInk;
+        pillDot = AppTheme::Amber;
+        pillFill = AppTheme::AmberBackground;
+        pillBorder = AppTheme::withAlpha(AppTheme::Amber, 46);
     } else {
         stateText = QStringLiteral("ADB 模式");
-        pillText = kGreenInk;
-        pillDot = kGreen;
-        pillFill = kGreenBg;
-        pillBorder = withAlpha(kGreen, 36);
+        pillText = AppTheme::GreenInk;
+        pillDot = AppTheme::Green;
+        pillFill = AppTheme::GreenBackground;
+        pillBorder = AppTheme::withAlpha(AppTheme::Green, 36);
     }
     auto *pill = static_cast<ModePill *>(modePillLabel);
     pill->setText(stateText);
@@ -795,8 +795,8 @@ void DeviceCheckWindow::updateDeviceCard()
     slotValueLabel->setToolTip(slot);
     unlockValueLabel->setText(unlock);
     unlockValueLabel->setToolTip(unlock);
-    setTextColor(unlockValueLabel, snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? kGreenInk
-                               : snapshot.unlockState == DeviceManager::UnlockState::Locked ? kAmberInk : kInk);
+    setTextColor(unlockValueLabel, snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? AppTheme::GreenInk
+                               : snapshot.unlockState == DeviceManager::UnlockState::Locked ? AppTheme::AmberInk : AppTheme::Ink);
 
     deviceCard->setToolTip(QStringLiteral("双击查看完整设备信息"));
     deviceCard->setAccessibleName(QStringLiteral("设备信息，双击查看详情"));
@@ -884,35 +884,35 @@ void DeviceCheckWindow::updateFooter()
     auto *dot = static_cast<StatusDot *>(footDot);
     if (transferring) {
         footLabel->setText(QStringLiteral("传输期间请保持设备连接"));
-        dot->setColor(kAccent);
+        dot->setColor(AppTheme::Accent);
         dot->setPulse(false);
     } else if (operating) {
         footLabel->setText(QStringLiteral("完成后将自动恢复设备检测"));
-        dot->setColor(kAmber);
+        dot->setColor(AppTheme::Amber);
         dot->setPulse(true);
     } else if (manualPaused) {
         footLabel->setText(QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
-        dot->setColor(kAmber);
+        dot->setColor(AppTheme::Amber);
         dot->setPulse(false);
     } else if (!warning.isEmpty()) {
         footLabel->setText(warning);
-        dot->setColor(kAmber);
+        dot->setColor(AppTheme::Amber);
         dot->setPulse(false);
     } else if (consoleActive) {
         footLabel->setText(QStringLiteral("CMD 已打开 · 检测继续运行"));
-        dot->setColor(kAmber);
+        dot->setColor(AppTheme::Amber);
         dot->setPulse(false);
     } else if (!connected) {
         footLabel->setText(QStringLiteral("持续检测中 · 设备接入后自动刷新"));
-        dot->setColor(kFaint);
+        dot->setColor(AppTheme::Faint);
         dot->setPulse(true);
     } else if (mode == DeviceManager::Fastboot) {
         footLabel->setText(QStringLiteral("可刷写 Boot / Init_Boot，或重启到系统"));
-        dot->setColor(kAmber);
+        dot->setColor(AppTheme::Amber);
         dot->setPulse(false);
     } else {
         footLabel->setText(QStringLiteral("双击设备卡片可查看完整设备信息"));
-        dot->setColor(kGreen);
+        dot->setColor(AppTheme::Green);
         dot->setPulse(false);
     }
 }
@@ -941,7 +941,7 @@ void DeviceCheckWindow::updateDropZoneStyle()
     dropTitleLabel->setToolTip(QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/"));
     auto *well = static_cast<WellWidget *>(dropWell);
     well->setMuted(!active);
-    well->setIcon(toneIcon(QStringLiteral("file-down"), active ? kAccent : kFaint, well));
+    well->setIcon(toneIcon(QStringLiteral("file-down"), active ? AppTheme::Accent : AppTheme::Faint, well));
     dropZonePage->setAccessibleName(connected ? QStringLiteral("ADB 文件传输投放区")
                                               : QStringLiteral("文件传输投放区，等待设备接入"));
 }
@@ -990,8 +990,8 @@ void DeviceCheckWindow::updateDetailsContent()
     setValue(QStringLiteral("SELinux"), DeviceInfoFormat::selinux(snapshot.selinux));
     setValue(QStringLiteral("解锁状态"), DeviceInfoFormat::unlock(snapshot));
     setTextColor(detailsValueLabels.value(QStringLiteral("解锁状态")),
-                 snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? kGreenInk
-                 : snapshot.unlockState == DeviceManager::UnlockState::Locked ? kAmberInk : kInk);
+                 snapshot.unlockState == DeviceManager::UnlockState::Unlocked ? AppTheme::GreenInk
+                 : snapshot.unlockState == DeviceManager::UnlockState::Locked ? AppTheme::AmberInk : AppTheme::Ink);
     setValue(QStringLiteral("A/B 分区"), DeviceInfoFormat::slot(snapshot.slot));
     setValue(QStringLiteral("CPU 代号"), snapshot.cpu);
     setValue(QStringLiteral("操作系统"), QStringLiteral("Android ") + DeviceInfoFormat::value(snapshot.androidVersion));

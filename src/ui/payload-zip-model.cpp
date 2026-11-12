@@ -1,4 +1,5 @@
 #include "payload-zip-model.h"
+#include "../app/apptheme.h"
 
 #include <QKeyEvent>
 #include <QMouseEvent>
@@ -139,11 +140,11 @@ void PayloadZipDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     painter->translate(option.rect.topLeft());
     const QRect rect(QPoint(), option.rect.size());
     painter->setRenderHint(QPainter::Antialiasing, true);
-    if (checked) painter->fillRect(rect, QColor(47, 128, 237, 26));
-    else if (option.state.testFlag(QStyle::State_MouseOver)) painter->fillRect(rect, QColor(47, 128, 237, 13));
+    if (checked) painter->fillRect(rect, AppTheme::withAlpha(AppTheme::Accent, 26));
+    else if (option.state.testFlag(QStyle::State_MouseOver)) painter->fillRect(rect, AppTheme::withAlpha(AppTheme::Accent, 13));
     const QRect box(9, (rect.height() - 16) / 2, 16, 16);
-    painter->setPen(QPen(checked ? QColor("#2F80ED") : outline, 1.5));
-    painter->setBrush(checked ? QColor("#2F80ED") : Qt::white);
+    painter->setPen(QPen(checked ? AppTheme::Accent : outline, 1.5));
+    painter->setBrush(checked ? AppTheme::Accent : Qt::white);
     painter->drawRoundedRect(QRectF(box).adjusted(0.75, 0.75, -0.75, -0.75), 4, 4);
     if (checked) {
         QPainterPath check;
@@ -163,17 +164,17 @@ void PayloadZipDelegate::paint(QPainter *painter, const QStyleOptionViewItem &op
     const QRect textRect(textLeft, 0, available, rect.height());
     const int fileWidth = m_nameMetrics.horizontalAdvance(file);
     if (directory.isEmpty() || fileWidth >= available) {
-        painter->setPen(QColor("#2c3e50"));
+        painter->setPen(AppTheme::Text);
         painter->drawText(textRect, Qt::AlignLeft | Qt::AlignVCenter, m_nameMetrics.elidedText(file, Qt::ElideRight, available));
     } else {
         const int dirWidth = available - fileWidth;
         painter->setPen(muted);
         painter->drawText(QRect(textLeft, 0, dirWidth, rect.height()), Qt::AlignLeft | Qt::AlignVCenter,
                           elideLeft(m_nameMetrics, directory, dirWidth));
-        painter->setPen(QColor("#2c3e50"));
+        painter->setPen(AppTheme::Text);
         painter->drawText(QRect(textLeft + dirWidth, 0, fileWidth, rect.height()), Qt::AlignLeft | Qt::AlignVCenter, file);
     }
-    painter->setFont(m_sizeFont); painter->setPen(QColor("#647585"));
+    painter->setFont(m_sizeFont); painter->setPen(AppTheme::Subtle);
     painter->drawText(QRect(rect.width() - 9 - sizeWidth, 0, sizeWidth, rect.height()),
                       Qt::AlignRight | Qt::AlignVCenter, sizeText);
     painter->restore();

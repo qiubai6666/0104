@@ -103,7 +103,7 @@ void WirelessCastWindow::setView(View view)
         const bool restoring = m_reconnecting;
         const QString sub = restoring ? QStringLiteral("正在恢复投屏，请稍候") :
             (m_sessionSerial.isEmpty() ? QStringLiteral("正在建立无线调试连接") : m_sessionSerial);
-        updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), kAccent,
+        updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), AppTheme::Accent,
                        restoring ? QStringLiteral("正在恢复投屏") : QStringLiteral("正在连接手机"),
                        sub, QStringLiteral("连接中"), QStringLiteral("info"));
         if (m_connectingTitle)
@@ -117,19 +117,19 @@ void WirelessCastWindow::setView(View view)
                               : QStringLiteral("通常需要 3–10 秒，请保持手机亮屏"),
                     QStringLiteral("blue"));
     } else if (view == View::Streaming) {
-        updateHeroTone(QStringLiteral("green"), QStringLiteral("monitor-smartphone"), kGreenInk,
+        updateHeroTone(QStringLiteral("green"), QStringLiteral("monitor-smartphone"), AppTheme::GreenInk,
                        QStringLiteral("无线投屏中"), m_sessionSerial,
                        QStringLiteral("投屏中"), QStringLiteral("ok"));
         updateStreamAddress();
         setFootText(QStringLiteral("关闭画面窗口后会尝试恢复投屏"), QStringLiteral("green"));
     } else if (view == View::Error) {
-        updateHeroTone(QStringLiteral("amber"), QStringLiteral("alert-triangle"), kAmber,
+        updateHeroTone(QStringLiteral("amber"), QStringLiteral("alert-triangle"), AppTheme::Amber,
                        QStringLiteral("连接没有完成"), QStringLiteral("请检查 IP 和端口"),
                        QStringLiteral("连接失败"), QStringLiteral("warn"));
         setFootText(QStringLiteral("无线调试关闭或重启后会分配新端口"), QStringLiteral("amber"));
     } else {
         const bool hasAddress = validIp(m_ipEdit ? m_ipEdit->text().trimmed() : QString());
-        updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), kAccent,
+        updateHeroTone(QStringLiteral("blue"), QStringLiteral("wifi"), AppTheme::Accent,
                        QStringLiteral("无线调试投屏"),
                        hasAddress ? QStringLiteral("IP 已带入 · 确认端口")
                                   : QStringLiteral("填写手机无线调试地址"),
@@ -173,7 +173,7 @@ void WirelessCastWindow::updateHeroTone(const QString &tone, const QString &icon
     m_heroTitle->setText(title);
     m_heroSub->setText(subtitle);
     m_heroSub->setFont(UIHelper::uiFont(kFontBody));
-    setTextColor(m_heroSub, kSub);
+    setTextColor(m_heroSub, AppTheme::Subtle);
     auto *statusPill = static_cast<StatusPill *>(m_heroPill);
     if (statusPill) statusPill->setState(pillTone, pill);
 }
@@ -182,9 +182,9 @@ void WirelessCastWindow::setFootText(const QString &text, const QString &tone)
 {
     if (m_footText) m_footText->setText(text);
     if (!m_footDot) return;
-    QColor color = kAccent;
-    if (tone == QStringLiteral("green")) color = kGreen;
-    else if (tone == QStringLiteral("amber")) color = kAmber;
+    QColor color = AppTheme::Accent;
+    if (tone == QStringLiteral("green")) color = AppTheme::Green;
+    else if (tone == QStringLiteral("amber")) color = AppTheme::Amber;
     m_footDot->setStyleSheet(QStringLiteral(
         "background:rgb(%1,%2,%3); border-radius:2px;")
         .arg(color.red()).arg(color.green()).arg(color.blue()));
@@ -206,8 +206,8 @@ void WirelessCastWindow::setDirectHelper(const QString &text, const QString &ton
     m_directHelper->setText(text);
     m_directHelper->setFont(UIHelper::uiFont(kFontCaption));
     m_directHelper->setStyleSheet(QString());
-    setTextColor(m_directHelper, tone == QStringLiteral("is-error") ? kAmberInk :
-                                 tone == QStringLiteral("ok") ? kGreenInk : kFaint);
+    setTextColor(m_directHelper, tone == QStringLiteral("is-error") ? AppTheme::AmberInk :
+                                 tone == QStringLiteral("ok") ? AppTheme::GreenInk : AppTheme::Faint);
 }
 
 void WirelessCastWindow::setErrorHelper(const QString &text, const QString &tone)
@@ -216,8 +216,8 @@ void WirelessCastWindow::setErrorHelper(const QString &text, const QString &tone
     m_errorHelper->setText(text);
     m_errorHelper->setFont(UIHelper::uiFont(kFontCaption));
     m_errorHelper->setStyleSheet(QString());
-    setTextColor(m_errorHelper, tone == QStringLiteral("is-error") ? kAmberInk :
-                                 tone == QStringLiteral("ok") ? kGreenInk : kFaint);
+    setTextColor(m_errorHelper, tone == QStringLiteral("is-error") ? AppTheme::AmberInk :
+                                 tone == QStringLiteral("ok") ? AppTheme::GreenInk : AppTheme::Faint);
 }
 
 void WirelessCastWindow::setPairError(const QString &text)

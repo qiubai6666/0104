@@ -2,6 +2,7 @@
 #define DEVICE_CHECK_WIDGETS_H
 
 #include "../uihelper.h"
+#include "../../app/apptheme.h"
 #include <QEnterEvent>
 #include <QFontMetrics>
 #include <QHideEvent>
@@ -21,31 +22,6 @@
 
 namespace DeviceCheckUi {
 inline constexpr qreal kTwoPi = 6.28318530717958647692;
-inline const QColor kInk("#22364a");
-inline const QColor kSub("#647585");
-inline const QColor kFaint("#8b9ba8");
-inline const QColor kAccent("#2f80ed");
-inline const QColor kAccentStrong("#1f63c7");
-inline const QColor kGreen("#1c9d5b");
-inline const QColor kGreenInk("#127645");
-inline const QColor kAmber("#d28b22");
-inline const QColor kAmberInk("#8b5a0b");
-inline const QColor kGreenBg("#eaf7f0");
-inline const QColor kAmberBg("#fbf3e3");
-inline const QColor kBlueBg("#eaf2fe");
-inline const QColor kField("#f7fafd");
-inline const QColor kFieldBorder("#d7e3ec");
-inline const QColor kDisabledField("#f3f6f9");
-inline const QColor kDisabledBorder("#e4ebf1");
-inline const QColor kDisabledText("#8fa0ae");
-inline const QColor kOutlineInk("#2c4356");
-
-inline QColor withAlpha(const QColor &color, int alpha)
-{
-    QColor result(color);
-    result.setAlpha(alpha);
-    return result;
-}
 
 inline QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal)
 {
@@ -84,48 +60,14 @@ inline QIcon toneIcon(const QString &name, const QColor &color, QWidget *referen
     return UIHelper::menuIcon(name, color, reference ? reference->devicePixelRatioF() : 1.0);
 }
 
-inline QString primaryButtonStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:0; border-radius:10px; color:#ffffff;"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
-        " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #3b8bf2,stop:1 #2f80ed); }"
-        "QPushButton:hover:enabled { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2f80ed,stop:1 #2872d6); }"
-        "QPushButton:pressed:enabled { background:#2465b8; }"
-        "QPushButton:focus { border:2px solid #a8c8f5; }"
-        "QPushButton:disabled { background:#dde8f4; color:#7e93a6; }");
-}
-
-inline QString outlineButtonStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:1px solid #d7e3ec; border-radius:10px;"
-        " background:rgba(255,255,255,148); color:#2c4356;"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;"
-        " padding:0 6px; }"
-        "QPushButton:hover:enabled { background:rgba(47,128,237,26); border-color:rgba(47,128,237,97); color:#1f63c7; }"
-        "QPushButton:pressed:enabled { background:rgba(47,128,237,44); }"
-        "QPushButton:focus { border-color:rgba(47,128,237,133); }"
-        "QPushButton:disabled { background:#f3f6f9; border-color:#e4ebf1; color:#8fa0ae; }");
-}
-
 inline QString ghostButtonStyle()
 {
-    return QStringLiteral(
-        "QPushButton { border:0; background:transparent; padding:0; color:#647585;"
+    return AppTheme::style(QStringLiteral(
+        "QPushButton { border:0; background:transparent; padding:0; color:${subtle};"
         " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:11px; font-weight:600;"
         " text-align:left; }"
         "QPushButton:hover:enabled { color:#1f63c7; }"
-        "QPushButton:disabled { color:#8fa0ae; }");
-}
-
-inline QString sheetCloseStyle()
-{
-    return QStringLiteral(
-        "QPushButton { border:0; border-radius:9px; background:rgba(146,166,181,36); color:#647585; padding:0; }"
-        "QPushButton:hover { background:rgba(47,128,237,31); color:#1f63c7; }"
-        "QPushButton:pressed { background:rgba(47,128,237,51); }"
-        "QPushButton:focus { background:rgba(47,128,237,26); color:#1f63c7; }");
+        "QPushButton:disabled { color:#8fa0ae; }"));
 }
 
 enum UiState {
@@ -179,10 +121,10 @@ protected:
     }
 
 private:
-    QColor m_textColor = kGreenInk;
-    QColor m_dotColor = kGreen;
-    QColor m_fillColor = kGreenBg;
-    QColor m_borderColor = withAlpha(kGreen, 36);
+    QColor m_textColor = AppTheme::GreenInk;
+    QColor m_dotColor = AppTheme::Green;
+    QColor m_fillColor = AppTheme::GreenBackground;
+    QColor m_borderColor = AppTheme::withAlpha(AppTheme::Green, 36);
 };
 
 class DeviceCard final : public QWidget
@@ -218,12 +160,12 @@ protected:
         painter.fillPath(path, base);
 
         QRadialGradient glow(QPointF(width() - 4, 0), width() * 0.58);
-        glow.setColorAt(0, withAlpha(kAccent, m_hover ? 36 : 26));
-        glow.setColorAt(1, withAlpha(kAccent, 0));
+        glow.setColorAt(0, AppTheme::withAlpha(AppTheme::Accent, m_hover ? 36 : 26));
+        glow.setColorAt(1, AppTheme::withAlpha(AppTheme::Accent, 0));
         painter.fillPath(path, glow);
 
         painter.setClipping(false);
-        painter.setPen(QPen(m_hover && m_interactive ? withAlpha(kAccent, 77) : withAlpha(QColor(108, 147, 173), 56),
+        painter.setPen(QPen(m_hover && m_interactive ? AppTheme::withAlpha(AppTheme::Accent, 77) : AppTheme::withAlpha(QColor(108, 147, 173), 56),
                             1));
         painter.setBrush(Qt::NoBrush);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 14, 14);
@@ -284,20 +226,20 @@ protected:
         const bool active = underMouse() || hasFocus();
         if (active) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(withAlpha(kAccent, isDown() ? 36 : 26));
+            painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, isDown() ? 36 : 26));
             painter.drawRoundedRect(QRectF(rect()), 6, 6);
         }
-        painter.setPen(active ? kAccentStrong : kSub);
+        painter.setPen(active ? AppTheme::AccentStrong : AppTheme::Subtle);
         painter.setFont(font());
         painter.drawText(QRectF(4, 0, width() - 18, height()),
                          Qt::AlignLeft | Qt::AlignVCenter, text());
         const qreal x = width() - 12;
         const qreal y = height() / 2.0;
-        painter.setPen(QPen(active ? kAccentStrong : kSub, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(active ? AppTheme::AccentStrong : AppTheme::Subtle, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const QPointF chevron[] = {QPointF(x - 2.5, y - 4.5), QPointF(x + 2.5, y), QPointF(x - 2.5, y + 4.5)};
         painter.drawPolyline(chevron, 3);
         if (hasFocus()) {
-            painter.setPen(QPen(withAlpha(kAccent, 56), 1));
+            painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 56), 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
         }
@@ -353,35 +295,35 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        QColor fill = kField;
-        QColor border = kFieldBorder;
+        QColor fill = AppTheme::Field;
+        QColor border = AppTheme::FieldBorder;
         if (!isEnabled()) {
-            fill = kDisabledField;
-            border = kDisabledBorder;
+            fill = AppTheme::DisabledField;
+            border = AppTheme::DisabledBorder;
         } else if (m_expanded) {
             fill = Qt::white;
-            border = withAlpha(kAccent, 115);
+            border = AppTheme::withAlpha(AppTheme::Accent, 115);
         } else if (underMouse()) {
             fill = Qt::white;
-            border = withAlpha(kAccent, 102);
+            border = AppTheme::withAlpha(AppTheme::Accent, 102);
         }
         painter.setPen(QPen(border, 1));
         painter.setBrush(fill);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
         if (hasFocus()) {
-            painter.setPen(QPen(withAlpha(kAccent, 133), 1));
+            painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 133), 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5), 9, 9);
         }
 
-        const QColor content = isEnabled() ? kSub : kDisabledText;
+        const QColor content = isEnabled() ? AppTheme::Subtle : AppTheme::DisabledText;
         if (!m_powerIcon.isNull()) {
             m_powerIcon.paint(&painter, QRect(10, (height() - 13) / 2, 13, 13),
                               Qt::AlignCenter, isEnabled() ? QIcon::Normal : QIcon::Disabled);
         }
         const int textLeft = 30;
         const int textRight = width() - 26;
-        painter.setPen(isEnabled() ? kInk : kDisabledText);
+        painter.setPen(isEnabled() ? AppTheme::Ink : AppTheme::DisabledText);
         painter.setFont(font());
         const QString shown = QFontMetrics(font()).elidedText(text(), Qt::ElideRight,
                                                               qMax(0, textRight - textLeft));
@@ -456,11 +398,11 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         if (m_selected || underMouse()) {
             painter.setPen(Qt::NoPen);
-            painter.setBrush(withAlpha(kAccent, m_selected ? 14 : 26));
+            painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, m_selected ? 14 : 26));
             painter.drawRoundedRect(QRectF(rect()), 7, 7);
         }
         if (hasFocus()) {
-            painter.setPen(QPen(withAlpha(kAccent, 102), 1.5));
+            painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 102), 1.5));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);
         }
@@ -468,7 +410,7 @@ protected:
             m_icon.paint(&painter, QRect(9, (height() - 13) / 2, 13, 13),
                          Qt::AlignCenter, QIcon::Normal);
         }
-        painter.setPen(m_selected ? kAccentStrong : kInk);
+        painter.setPen(m_selected ? AppTheme::AccentStrong : AppTheme::Ink);
         painter.setFont(font());
         const QString shown = QFontMetrics(font()).elidedText(text(), Qt::ElideRight, qMax(0, width() - 53));
         painter.drawText(QRect(30, 0, qMax(0, width() - 53), height()),
@@ -507,7 +449,7 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        painter.setPen(QPen(withAlpha(QColor(111, 144, 166), 77), 1));
+        painter.setPen(QPen(AppTheme::withAlpha(QColor(111, 144, 166), 77), 1));
         painter.setBrush(Qt::white);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
     }
@@ -554,7 +496,7 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF rect(0, 0, width(), height());
         painter.setPen(Qt::NoPen);
-        painter.setBrush(withAlpha(m_tone, 38));
+        painter.setBrush(AppTheme::withAlpha(m_tone, 38));
         painter.drawRoundedRect(rect, height() / 2.0, height() / 2.0);
         painter.setBrush(m_tone);
         if (m_indeterminate) {
@@ -588,7 +530,7 @@ private:
     }
 
     QTimer *m_timer = nullptr;
-    QColor m_tone = kAccent;
+    QColor m_tone = AppTheme::Accent;
     qreal m_value = 0;
     int m_phase = 0;
     bool m_indeterminate = false;
@@ -641,11 +583,11 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const QRectF rect = QRectF(this->rect()).adjusted(0.5, 0.5, -0.5, -0.5);
-        QColor fill = withAlpha(Qt::white, m_tone == kAmber ? 170 : 210);
-        QColor border = withAlpha(m_tone, 51);
+        QColor fill = AppTheme::withAlpha(Qt::white, m_tone == AppTheme::Amber ? 170 : 210);
+        QColor border = AppTheme::withAlpha(m_tone, 51);
         if (m_muted) {
             fill = Qt::transparent;
-            border = withAlpha(QColor(120, 150, 170), 41);
+            border = AppTheme::withAlpha(QColor(120, 150, 170), 41);
         }
         painter.setPen(QPen(border, 1));
         painter.setBrush(fill);
@@ -656,7 +598,7 @@ protected:
             painter.translate(width() / 2.0, height() / 2.0);
             painter.rotate(m_angle);
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(withAlpha(m_tone, 56), 2, Qt::SolidLine, Qt::RoundCap));
+            painter.setPen(QPen(AppTheme::withAlpha(m_tone, 56), 2, Qt::SolidLine, Qt::RoundCap));
             painter.drawEllipse(QRectF(-7, -7, 14, 14));
             painter.setPen(QPen(m_tone, 2, Qt::SolidLine, Qt::RoundCap));
             painter.drawArc(QRectF(-7, -7, 14, 14), 60 * 16, 250 * 16);
@@ -688,7 +630,7 @@ private:
 
     QTimer *m_timer = nullptr;
     QIcon m_icon;
-    QColor m_tone = kAccent;
+    QColor m_tone = AppTheme::Accent;
     int m_angle = 0;
     bool m_spinner = false;
     bool m_muted = false;
@@ -756,7 +698,7 @@ private:
     }
 
     QTimer *m_timer = nullptr;
-    QColor m_color = kGreen;
+    QColor m_color = AppTheme::Green;
     int m_phase = 0;
     bool m_pulse = false;
 };
@@ -768,7 +710,7 @@ public:
     {
         setFixedSize(48, 48);
         setAttribute(Qt::WA_TransparentForMouseEvents);
-        m_icon = toneIcon(QStringLiteral("smartphone"), kAccent, this);
+        m_icon = toneIcon(QStringLiteral("smartphone"), AppTheme::Accent, this);
         m_timer = new QTimer(this);
         m_timer->setInterval(33);
         connect(m_timer, &QTimer::timeout, this, [this]() {
@@ -786,12 +728,12 @@ protected:
         const qreal pulse = qMin<qreal>(1.0, progress / 0.7);
         if (pulse < 1.0) {
             const qreal radius = 19 + 5 * pulse;
-            painter.setPen(QPen(withAlpha(kAccent, int(41 * (1.0 - pulse))), 1));
+            painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, int(41 * (1.0 - pulse))), 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawEllipse(QPointF(24, 24), radius, radius);
         }
-        painter.setPen(QPen(withAlpha(kAccent, 71), 1, Qt::DashLine, Qt::RoundCap));
-        painter.setBrush(withAlpha(kAccent, 26));
+        painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 71), 1, Qt::DashLine, Qt::RoundCap));
+        painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, 26));
         painter.drawEllipse(QRectF(5, 5, 38, 38));
         if (!m_icon.isNull())
             m_icon.paint(&painter, QRect(16, 16, 16, 16), Qt::AlignCenter, QIcon::Normal);
@@ -827,7 +769,7 @@ protected:
     void paintEvent(QPaintEvent *) override
     {
         QPainter painter(this);
-        painter.fillRect(rect(), withAlpha(QColor(120, 150, 170), 41));
+        painter.fillRect(rect(), AppTheme::withAlpha(QColor(120, 150, 170), 41));
     }
 
 };
@@ -848,7 +790,7 @@ protected:
         QLinearGradient gradient(0, 0, 0, height());
         const QColor base(253, 254, 255, 255);
         gradient.setColorAt(m_top ? 0.0 : 1.0, base);
-        gradient.setColorAt(m_top ? 1.0 : 0.0, withAlpha(base, 0));
+        gradient.setColorAt(m_top ? 1.0 : 0.0, AppTheme::withAlpha(base, 0));
         painter.fillRect(rect(), gradient);
     }
 
@@ -930,10 +872,10 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool lit = m_active && (m_highlighted || m_hover);
-        const QColor border = m_active ? withAlpha(kAccent, lit ? 148 : 77)
-                                       : withAlpha(QColor(120, 150, 170), 41);
-        const QColor fill = m_active ? withAlpha(kAccent, lit ? 26 : 11)
-                                     : withAlpha(QColor(120, 150, 170), 11);
+        const QColor border = m_active ? AppTheme::withAlpha(AppTheme::Accent, lit ? 148 : 77)
+                                       : AppTheme::withAlpha(QColor(120, 150, 170), 41);
+        const QColor fill = m_active ? AppTheme::withAlpha(AppTheme::Accent, lit ? 26 : 11)
+                                     : AppTheme::withAlpha(QColor(120, 150, 170), 11);
         painter.setPen(QPen(border, 1, lit ? Qt::SolidLine : Qt::DashLine));
         painter.setBrush(fill);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
@@ -971,9 +913,9 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const bool amber = m_tone == kAmber;
-        painter.setPen(QPen(withAlpha(m_tone, amber ? 56 : 46), 1));
-        painter.setBrush(amber ? kAmberBg : withAlpha(kAccent, 26));
+        const bool amber = m_tone == AppTheme::Amber;
+        painter.setPen(QPen(AppTheme::withAlpha(m_tone, amber ? 56 : 46), 1));
+        painter.setBrush(amber ? AppTheme::AmberBackground : AppTheme::withAlpha(AppTheme::Accent, 26));
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 12, 12);
     }
 

@@ -1,4 +1,5 @@
 #include "visualflashwindow.h"
+#include "../app/apptheme.h"
 #include "log-update-buffer.h"
 
 #include "devicemanager.h"
@@ -50,7 +51,7 @@ QString modeText(DeviceManager::DeviceMode mode)
 
 QString modeBadgeStyle(DeviceManager::DeviceMode mode)
 {
-    const QString color = mode == DeviceManager::ADB       ? QStringLiteral("#2F80ED")
+    const QString color = mode == DeviceManager::ADB       ? AppTheme::Accent.name()
                           : mode == DeviceManager::Fastboot ? QStringLiteral("#8B5CF6")
                                                             : QStringLiteral("#94A3B8");
     return QStringLiteral("QLabel { color:%1; border:1px solid %1; border-radius:9px;"
@@ -220,7 +221,7 @@ void VisualFlashWindow::setupUi()
     m_search->setMinimumWidth(150);
     m_summary = new ElidedLabel(this);
     m_summary->setObjectName(QStringLiteral("VisualFlashSummaryLabel"));
-    m_summary->setStyleSheet(QStringLiteral("color:#647585;"));
+    m_summary->setStyleSheet(AppTheme::style(QStringLiteral("color:${subtle};")));
     m_protect = new QCheckBox(QStringLiteral("保护分区"), this);
     m_protect->setObjectName(QStringLiteral("VisualFlashProtectCheckBox"));
     m_protect->setChecked(true);
@@ -304,7 +305,7 @@ void VisualFlashWindow::setupUi()
     logLayout->setContentsMargins(0, 0, 0, 0);
     logLayout->setSpacing(4);
     auto *logTitle = new QLabel(QStringLiteral("执行日志"), logPanel);
-    logTitle->setStyleSheet(QStringLiteral("color:#647585; font-size:11px;"));
+    logTitle->setStyleSheet(AppTheme::style(QStringLiteral("color:${subtle}; font-size:11px;")));
     m_log = new QPlainTextEdit(logPanel);
     m_log->setObjectName(QStringLiteral("VisualFlashLogTextBox"));
     m_log->setReadOnly(true);
@@ -341,7 +342,7 @@ void VisualFlashWindow::setupUi()
     m_progress->setFormat(QStringLiteral("准备就绪"));
     m_progressInfo = new QLabel(QStringLiteral("Time:0s"), this);
     m_progressInfo->setMinimumWidth(120);
-    m_progressInfo->setStyleSheet(QStringLiteral("color:#647585;"));
+    m_progressInfo->setStyleSheet(AppTheme::style(QStringLiteral("color:${subtle};")));
     progressRow->addWidget(m_progress, 1);
     progressRow->addWidget(m_progressInfo);
     root->addLayout(progressRow);
@@ -372,7 +373,7 @@ void VisualFlashWindow::setupUi()
     actionRow->addWidget(m_status, 1);
     root->addLayout(actionRow);
 
-    setStyleSheet(QStringLiteral(R"(
+    setStyleSheet(AppTheme::style(QStringLiteral(R"(
         VisualFlashWindow { background:#F7F8FC; color:#334155; }
         QFrame#DeviceCard { background:white; border:1px solid #E2E6ED; border-radius:12px; }
         QLineEdit, QPlainTextEdit {
@@ -380,14 +381,14 @@ void VisualFlashWindow::setupUi()
         QFrame#TableCard { background:white; border:1px solid #E2E6ED; border-radius:10px; }
         QHeaderView::section {
             background:#F5F7FA; border:none; border-bottom:1px solid #E2E6ED;
-            padding:2px 6px; color:#647585; font-size:11px; }
+            padding:2px 6px; color:${subtle}; font-size:11px; }
         QPushButton {
             border:1px solid #CBD7E2; border-radius:8px; padding:6px 14px;
             background:white; color:#526579; }
-        QPushButton:hover { border-color:#2F80ED; color:#2F80ED; }
+        QPushButton:hover { border-color:${accent}; color:${accent}; }
         QPushButton:disabled { background:#E7EBF1; color:#9AA9B8; border-color:#E2E6ED; }
         QPushButton[tone="primary"] {
-            background:#2F80ED; color:white; border-color:#2F80ED; font-weight:600; }
+            background:${accent}; color:white; border-color:${accent}; font-weight:600; }
         QPushButton[tone="primary"]:hover { background:#2A73D6; border-color:#2A73D6; }
         QPushButton[tone="primary"]:disabled { background:#B9D4F6; border-color:#B9D4F6; color:white; }
         QPushButton[tone="danger"] { color:#B42318; border-color:#F0C2BC; }
@@ -397,9 +398,9 @@ void VisualFlashWindow::setupUi()
         QProgressBar {
             background:white; border:1px solid #DDE2EA; border-radius:6px;
             text-align:center; color:#475569; min-height:20px; }
-        QProgressBar::chunk { background:#2F80ED; border-radius:5px; }
+        QProgressBar::chunk { background:${accent}; border-radius:5px; }
         QSplitter::handle { background:transparent; width:6px; }
-    )"));
+    )")));
 
     connect(m_refresh, &QPushButton::clicked, this, [this] {
         DeviceManager::instance()->refreshDevices();
@@ -506,7 +507,7 @@ void VisualFlashWindow::updateDeviceCard()
     m_unlockLabel->setStyleSheet(
         m_snapshot.unlockKnown && !m_snapshot.unlocked
             ? QStringLiteral("color:#B45309;")
-            : QStringLiteral("color:#647585;"));
+            : AppTheme::style(QStringLiteral("color:${subtle};")));
 }
 
 void VisualFlashWindow::updateSummary()

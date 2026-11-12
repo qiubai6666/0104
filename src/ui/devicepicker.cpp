@@ -1,4 +1,5 @@
 #include "devicepicker.h"
+#include "../app/apptheme.h"
 #include "elidedlabel.h"
 #include "uihelper.h"
 
@@ -15,7 +16,7 @@
 #include <QVBoxLayout>
 
 namespace {
-const QColor kAccentLight("#2F80ED");
+const QColor &kAccentLight = AppTheme::Accent;
 const QColor kAccentDark("#3F8CF2");
 const QColor kOk("#22A35A");
 const QColor kWarn("#E29A2D");
@@ -252,7 +253,7 @@ void DevicePicker::rebuildList()
 
     const bool dark = isDark();
     const QColor ink = dark ? QColor("#e9edf3") : QColor("#22364a");
-    const QColor dim = dark ? QColor("#93a7b6") : QColor("#647585");
+    const QColor dim = dark ? QColor("#93a7b6") : AppTheme::Subtle;
     const QColor faint = dark ? QColor("#7f95a6") : QColor("#95a5b2");
     const QColor accent = dark ? kAccentDark : kAccentLight;
     const QString hoverBg = dark ? QStringLiteral("rgba(255,255,255,12)")
@@ -468,7 +469,7 @@ void DevicePicker::updateRefreshIcon()
     const bool dark = isDark();
     const QColor color = m_scanning
         ? (dark ? kAccentDark : kAccentLight)
-        : (dark ? QColor("#93a7b6") : QColor("#647585"));
+        : (dark ? QColor("#93a7b6") : AppTheme::Subtle);
     const qreal ratio = m_refreshButton->devicePixelRatioF();
     const QIcon base = UIHelper::menuIcon(QStringLiteral("refresh"), color, ratio);
     QPixmap rotated(qRound(13 * ratio), qRound(13 * ratio));
@@ -500,7 +501,7 @@ void DevicePicker::resetHint()
 void DevicePicker::updateHintStyle()
 {
     const bool dark = isDark();
-    const QColor dim = dark ? QColor("#93a7b6") : QColor("#647585");
+    const QColor dim = dark ? QColor("#93a7b6") : AppTheme::Subtle;
     const QColor warnInk = dark ? QColor("#f4c66a") : QColor("#a56a0b");
     const QColor color = m_hintWarning ? warnInk : dim;
     m_hintLabel->setText(m_hintText);
