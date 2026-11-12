@@ -30,3 +30,7 @@ HEADERS += $$PWD/../src/services/device-flash-controller.h $$PWD/../src/services
 SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
 HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
 HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h
+
+# Window construction and self-painted widget extraction.
+SOURCES += $$PWD/../src/ui/device-check-window-ui.cpp
+HEADERS *= $$PWD/../src/ui/widgets/device-check-widgets.h

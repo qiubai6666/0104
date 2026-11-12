@@ -70,3 +70,9 @@ HEADERS += $$PWD/../src/services/application-shutdown.h
 SOURCES += $$PWD/../src/services/fastboot-process-trace.cpp
 HEADERS *= $$PWD/../src/services/fastboot-process-trace.h $$PWD/../src/services/processmanager.h
 HEADERS *= $$PWD/../src/services/fastbootdiagnostics.h
+
+# Window construction and self-painted widget extraction.
+SOURCES += $$PWD/../src/ui/device-check-window-ui.cpp
+HEADERS *= $$PWD/../src/ui/widgets/device-check-widgets.h
+SOURCES += $$PWD/../src/ui/menu-widget-ui.cpp $$PWD/../src/ui/wireless-cast-window-ui.cpp $$PWD/../src/services/img-extraction-service.cpp
+HEADERS *= $$PWD/../src/ui/widgets/menu-widgets.h $$PWD/../src/ui/widgets/wireless-cast-widgets.h $$PWD/../src/ui/widgets/status-pill.h $$PWD/../src/services/img-extraction-service.h

@@ -26,6 +26,7 @@ class ScreenCastNavBar;
 class OpenListService;
 class WirelessCastWindow;
 class ScaledWindowContent;
+class ImgExtractionService;
 
 // 控制中心面板：平时隐藏，由悬浮球（FloatingBall）唤起。
 // 主页提供投屏开关行、设备行与六个功能 tile；四个子窗口以嵌入页方式翻页展示。
@@ -48,8 +49,6 @@ protected:
 
 private slots:
     void onButtonClicked();
-    void onLsProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
-    void onPullProcessFinished(int exitCode, QProcess::ExitStatus exitStatus);
 
 private:
     friend class DeviceOperationTests;
@@ -76,9 +75,6 @@ private:
     void updatePosition();
     void positionPanel();
     void extractImg();
-    void startImgCommand(const QStringList &arguments, bool listing);
-    void finishImgExtraction(const QString &error = QString());
-    void onImgTimeout();
     void cleanupAndExit();
     void openAuthorImage();
     void updateDeviceRow();
@@ -145,15 +141,11 @@ private:
     WirelessCastWindow *wirelessCastWindow = nullptr;
     OpenListService *openListService;
 
-    QProcess *imgProcess;
-    QString imgSerial;
-    QTimer imgWatchdog;
+    ImgExtractionService *imgExtractionService = nullptr;
     int imgTimeoutMs = 120000;
 #ifdef ORANGE_DEVICE_OPERATION_TEST_HOOKS
     QString imgDesktopForTest;
 #endif
-    QString latestImgFile;
-    QString imgOutputPath;
 };
 
 #endif // MENUWIDGET_H
