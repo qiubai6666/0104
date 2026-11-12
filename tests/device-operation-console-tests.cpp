@@ -27,8 +27,8 @@ void DeviceOperationTests::cmdWindowKeepsDetectionAndAllowsOperations()
     // 本用例验证轮询仍在运行，不能使用会停掉 checkTimer 的 awaitFastboot。
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(),
                               DeviceManager::Fastboot, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_probe->active(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
     window.updateUIForMode(DeviceManager::Fastboot);
     QVERIFY(writeFakeCmdBat());
     window.cmdUseNewConsoleForTest = false;
@@ -38,7 +38,7 @@ void DeviceOperationTests::cmdWindowKeepsDetectionAndAllowsOperations()
 
     auto *manager = DeviceManager::instance();
     QVERIFY(manager->consoleSessionActive());
-    QVERIFY(!manager->m_isPaused);
+    QVERIFY(!manager->paused());
     QCOMPARE(window.modePillLabel->text(), QStringLiteral("Fastboot 模式"));
     QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("Fastboot · USB"));
     QCOMPARE(window.footLabel->text(), QStringLiteral("CMD 已打开 · 检测继续运行"));
@@ -56,17 +56,17 @@ void DeviceOperationTests::cmdWindowKeepsDetectionAndAllowsOperations()
     QVERIFY(deviceCommandCount() > commandsDuring);
 
     QVERIFY(window.beginOperation());
-    QVERIFY(manager->m_isPaused);
+    QVERIFY(manager->paused());
     window.finishOperation();
     QVERIFY(!window.isOperationInProgress());
-    QTRY_VERIFY(!manager->m_isPaused);
+    QTRY_VERIFY(!manager->paused());
 
     QPointer<QProcess> process = window.cmdProcess;
     QVERIFY(process);
     process->kill();
     QTRY_VERIFY(!window.cmdProcess);
     QTRY_VERIFY(!manager->consoleSessionActive());
-    QVERIFY(!manager->m_isPaused);
+    QVERIFY(!manager->paused());
     QVERIFY(window.cmdButton->isEnabled());
     QVERIFY(window.executeButton->isEnabled());
 }
@@ -139,7 +139,7 @@ void DeviceOperationTests::cmdSessionSurvivesHideAndDestruction()
     QCoreApplication::sendPostedEvents(nullptr, QEvent::DeferredDelete);
     QTRY_VERIFY(!process);
     QTRY_VERIFY(!DeviceManager::instance()->consoleSessionActive());
-    QTRY_VERIFY(!DeviceManager::instance()->m_isPaused);
+    QTRY_VERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::cmdWindowLeaseReleaseResumesDetection()
@@ -148,25 +148,25 @@ void DeviceOperationTests::cmdWindowLeaseReleaseResumesDetection()
     awaitFastboot(window);
     QObject operation;
     QVERIFY(DeviceOperationLease::acquire(&operation));
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
     QVERIFY(writeFakeCmdBat());
     window.cmdUseNewConsoleForTest = false;
     window.cmdButton->click();
     QTRY_VERIFY_WITH_TIMEOUT(window.cmdProcess
                              && window.cmdProcess->state() == QProcess::Running, 5000);
     QVERIFY(DeviceManager::instance()->consoleSessionActive());
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
 
     DeviceOperationLease::release(&operation);
     DeviceManager::instance()->resumeMonitoring(); // 模拟 main.cpp 的 changed(false)
     QVERIFY(DeviceManager::instance()->consoleSessionActive());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 
     QPointer<QProcess> process = window.cmdProcess;
     process->kill();
     QTRY_VERIFY(!window.cmdProcess);
     QTRY_VERIFY(!DeviceManager::instance()->consoleSessionActive());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::secondWindowCannotOpenCmd()

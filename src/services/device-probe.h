@@ -1,0 +1,48 @@
+#ifndef DEVICE_PROBE_H
+#define DEVICE_PROBE_H
+
+#include "devicemanager.h"
+
+// Owns enumeration and recovery; the coordinator applies target-selection policy.
+class DeviceProbe final : public QObject {
+public:
+    using DeviceEntry = DeviceManager::DeviceEntry;
+    static constexpr auto None = DeviceManager::None;
+    static constexpr auto ADB = DeviceManager::ADB;
+    static constexpr auto Fastboot = DeviceManager::Fastboot;
+    enum class Phase { Idle, Adb, Fastboot, Recovering };
+    enum class Scope { AdbOnly, AdbAndFastboot };
+    explicit DeviceProbe(DeviceManager *manager);
+    ~DeviceProbe() override;
+    bool active() const { return phase == Phase::Adb || phase == Phase::Fastboot; }
+    bool adbOnly() const { return scope == Scope::AdbOnly; }
+    bool released() const;
+    QVector<QPointer<QProcess>> processes() const;
+    void suspend();
+    void stop();
+    void checkDeviceStatus();
+    void startProbe(QProcess *process, const QString &tool,
+                    void (DeviceProbe::*onFinished)(int, QProcess::ExitStatus),
+                    void (DeviceProbe::*onError)(QProcess::ProcessError), bool longListing = false);
+    void onProbeWatchdog();
+    void onProbeStuck();
+    bool holdMissingAdbTarget(const QVector<DeviceEntry> &entries);
+    void onAdbCheckFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void completeAdbProbe(bool success, const QString &output, const QString &diagnostics);
+    void onAdbCheckError(QProcess::ProcessError error);
+    void onFastbootCheckFinished(int exitCode, QProcess::ExitStatus exitStatus);
+    void onFastbootCheckError(QProcess::ProcessError error);
+    bool isCurrentProbe(QProcess *process) const;
+    bool stopProbeProcesses(const QString &reason, bool markTransportFault = false);
+    QTimer *pollTimer, *watchdog, *recoveryTimer;
+    QProcess *adbProcess, *fastbootProcess;
+    Phase phase = Phase::Idle;
+    Scope scope = Scope::AdbAndFastboot;
+    int recoveryAttempts = 0, fastbootMissStreak = 0, adbMissStreak = 0;
+    quint64 generation = 0;
+    QVector<DeviceEntry> pendingAdbEntries;
+    bool pendingAdbValid = false;
+private:
+    DeviceManager *manager;
+};
+#endif

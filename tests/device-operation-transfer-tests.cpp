@@ -42,8 +42,8 @@ void DeviceOperationTests::onlyDeviceDetectionTransfersFiles()
     QVERIFY(target);
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
-    DeviceManager::instance()->m_checkTimer->stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
+    DeviceManager::instance()->m_probe->pollTimer->stop();
     QVERIFY(putFile(fixturePath + "/push-behavior.txt", "success"));
     const QString path = fixturePath + QStringLiteral("/中文 文件's;&.txt");
     QVERIFY(putFile(path, "original contents"));
@@ -89,8 +89,8 @@ void DeviceOperationTests::deviceDropOverChildCopiesFile()
     editor->setText("keep editor text");
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
-    DeviceManager::instance()->m_checkTimer->stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
+    DeviceManager::instance()->m_probe->pollTimer->stop();
     QVERIFY(putFile(fixturePath + "/push-behavior.txt", "success"));
     const QString path = fixturePath + "/editor-drop.txt";
     QVERIFY(putFile(path, "contents"));
@@ -184,8 +184,8 @@ void DeviceOperationTests::unrelatedWindowsAndFoldersDoNotTransfer()
     menu.repairWindow->buttons[RepairWindow::OugaFlash]->click();
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
-    DeviceManager::instance()->m_checkTimer->stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
+    DeviceManager::instance()->m_probe->pollTimer->stop();
     QWidget unrelated;
     unrelated.setAcceptDrops(true);
     QVERIFY(!menu.fileDropSurface(&unrelated));
@@ -237,7 +237,7 @@ void DeviceOperationTests::droppedFilesReachSharedStorage()
     }
     QVERIFY(window.currentProcess == nullptr);
     QVERIFY(DeviceOperationLease::owner() == nullptr);
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     QVERIFY(window.executeButton->isEnabled());
 }
 
@@ -372,7 +372,7 @@ void DeviceOperationTests::failedTransferStartReleasesOperation()
     QVERIFY(window.fileTransfer.files.isEmpty());
     QVERIFY(window.currentProcess == nullptr);
     QVERIFY(DeviceOperationLease::owner() == nullptr);
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     adbOverride.clear();
 }
 
@@ -413,7 +413,7 @@ void DeviceOperationTests::transferDestructionDoesNotStartNextFile()
     QCOMPARE(pushes().size(), 1);
     QCOMPARE(messages, 0);
     QVERIFY(DeviceOperationLease::owner() == nullptr);
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::transferDeviceChangeStopsBatch_data()

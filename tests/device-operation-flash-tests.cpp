@@ -16,7 +16,7 @@ void DeviceOperationTests::waitTimeoutReleasesOperation()
     QVERIFY(!window.isOperationInProgress());
     QVERIFY(!window.waitTimer);
     QVERIFY(window.pendingFlashImage.isEmpty());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::fastbootDelayRemainsExclusive()
@@ -36,7 +36,7 @@ void DeviceOperationTests::fastbootDelayRemainsExclusive()
     QVERIFY(!window.isVisible());
     QVERIFY(!window.flashController->currentProcess);
     QTRY_VERIFY_WITH_TIMEOUT(window.flashController->currentProcess && window.flashController->currentProcess->state() == QProcess::Running, 4000);
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
@@ -47,20 +47,20 @@ void DeviceOperationTests::legacyWaitWorksWithApplicationLease()
     window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QVERIFY(window.beginOperation());
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
     window.pendingFlashPartition = "boot";
     window.pendingFlashImage = "boot.img";
     // A completed fake ADB reboot makes the original fixture visible in Fastboot.
     QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
     window.waitForFastbootMode();
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     QVERIFY(DeviceOperationLease::owner() == &window);
     QVERIFY(awaitFlashStarted(window));
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
     QTRY_VERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
     window.flashController->currentProcess->kill(); // This is the isolated test executable, never a device command.
     QTRY_VERIFY(!window.isOperationInProgress());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::manualPauseAllowsFastbootWait()
@@ -70,15 +70,15 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
     DeviceCheckWindow window;
     window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_probe->active(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
     auto *manager = DeviceManager::instance();
     // Stop polling before pausing; manual pause must not prevent the mode-wait
     // from restarting read-only polling with its own lease owner.
-    manager->m_checkTimer->stop();
+    manager->m_probe->pollTimer->stop();
     manager->setManualPause(true);
     QVERIFY(manager->manuallyPaused());
-    QVERIFY(manager->m_isPaused);
+    QVERIFY(manager->paused());
     QVERIFY(window.canAcceptFileTransfer());
     QVERIFY(window.beginOperation());
     QVERIFY(!window.detectionPauseButton->isEnabled());
@@ -86,21 +86,21 @@ void DeviceOperationTests::manualPauseAllowsFastbootWait()
     window.pendingFlashImage = "boot.img";
     QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
     window.waitForFastbootMode();
-    QVERIFY(!manager->m_isPaused);
+    QVERIFY(!manager->paused());
     QVERIFY(awaitFlashStarted(window));
-    QVERIFY(manager->m_isPaused);
+    QVERIFY(manager->paused());
     QVERIFY(manager->manuallyPaused());
 
     const int commandsBefore = deviceCommandCount();
     window.finishOperation();
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(manager->manuallyPaused());
-    QVERIFY2(manager->m_isPaused, "finishOperation must not clear manual pause");
+    QVERIFY2(manager->paused(), "finishOperation must not clear manual pause");
     QTest::qWait(1200);
     QCOMPARE(deviceCommandCount(), commandsBefore);
 
     manager->setManualPause(false);
-    QVERIFY(!manager->m_isPaused);
+    QVERIFY(!manager->paused());
     QTRY_VERIFY_WITH_TIMEOUT(deviceCommandCount() > commandsBefore, 4000);
 }
 
@@ -148,10 +148,10 @@ void DeviceOperationTests::interruptedMonitorPreventsFlash()
     DeviceCheckWindow window;
     awaitFastboot(window);
     auto *manager = DeviceManager::instance();
-    manager->m_checkTimer->stop();
+    manager->m_probe->pollTimer->stop();
     QVERIFY(putFile(fixturePath + "/getvar-behavior.txt", "hang"));
     manager->updateDeviceInfo();
-    QTRY_COMPARE(manager->m_infoProcess->state(), QProcess::Running);
+    QTRY_COMPARE(manager->m_information->process->state(), QProcess::Running);
     QVERIFY(window.beginOperation());
     window.performFlash("boot", "boot.img");
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 5000);
@@ -215,7 +215,7 @@ void DeviceOperationTests::flashTransportFailureRecoversAndRetries()
         "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QCOMPARE(messages, 0);
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashSystemRecoveryAfterQuickRetryFails()
@@ -237,7 +237,7 @@ void DeviceOperationTests::flashSystemRecoveryAfterQuickRetryFails()
     QCOMPARE(rebootCount, 2);
     QCOMPARE(messages, 0);
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashSystemRecoveryTolerates121Delivery()
@@ -257,7 +257,7 @@ void DeviceOperationTests::flashSystemRecoveryTolerates121Delivery()
         "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QCOMPARE(messages, 0);
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashSystemRecoveryNoAdbShowsManualSteps()
@@ -278,7 +278,7 @@ void DeviceOperationTests::flashSystemRecoveryNoAdbShowsManualSteps()
     QVERIFY(!audit().contains(QStringLiteral(
         "[\"adb\",\"-s\",\"mock-serial\",\"reboot\",\"bootloader\"]")));
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashBlockedWhileExternalFastbootRuns()
@@ -299,7 +299,7 @@ void DeviceOperationTests::flashBlockedWhileExternalFastbootRuns()
     QVERIFY(lastMessage.contains(QStringLiteral("其他终端")));
     QVERIFY(external.waitForFinished(5000));
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashPreflightHangSkipsWrite()
@@ -334,7 +334,7 @@ void DeviceOperationTests::flashWatchdogTimesOut()
     QVERIFY(lastMessage.contains(QStringLiteral("不是设备返回的 121")));
     QVERIFY(!lastMessage.contains(QStringLiteral("USB 写入超时（Windows 错误 121）")));
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::flashWithoutFinishedFails()

@@ -124,10 +124,10 @@ void DeviceOperationTests::windowCloseCannotInterruptFlash()
     window.show();
     QCOMPARE(window.flashController->currentProcess, running.data());
     QCOMPARE(window.flashController->currentProcess->state(), QProcess::Running);
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
     window.flashController->currentProcess->kill(); // 仅结束本测试的模拟进程，覆盖失败收尾。
     QTRY_VERIFY(!window.isOperationInProgress());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     QVERIFY(window.close());
     // Hiding emitted no warning; only the fake-process failure did.
     QVERIFY(messages >= 1);
@@ -244,20 +244,20 @@ void DeviceOperationTests::hiddenDeviceCheckDoesNotKeepFastbootMonitoring()
     auto *manager = DeviceManager::instance();
     DeviceCheckWindow window;
     QCOMPARE(manager->m_fullModeRefCount, 0);
-    QVERIFY(!manager->m_checkTimer->isActive());
+    QVERIFY(!manager->m_probe->pollTimer->isActive());
     awaitFastboot(window);
     QCOMPARE(manager->m_fullModeRefCount, 1);
     window.show();
     QCOMPARE(manager->m_fullModeRefCount, 1);
     window.hide();
     QCOMPARE(manager->m_fullModeRefCount, 0);
-    QVERIFY(!manager->m_checkTimer->isActive());
+    QVERIFY(!manager->m_probe->pollTimer->isActive());
     const QString before = audit();
     QTest::qWait(1100);
     QCOMPARE(audit(), before);
     window.show();
     QCOMPARE(manager->m_fullModeRefCount, 1);
-    QVERIFY(manager->m_checkTimer->isActive());
+    QVERIFY(manager->m_probe->pollTimer->isActive());
     window.hide();
     QCOMPARE(manager->m_fullModeRefCount, 0);
 }
@@ -273,7 +273,7 @@ void DeviceOperationTests::hiddenDeviceCheckRetainsMonitoringUntilOperationEnds(
     QVERIFY(window.isOperationInProgress());
     window.finishOperation();
     QCOMPARE(manager->m_fullModeRefCount, 0);
-    QVERIFY(!manager->m_checkTimer->isActive());
+    QVERIFY(!manager->m_probe->pollTimer->isActive());
     QVERIFY(!DeviceOperationLease::owner());
 }
 
@@ -306,9 +306,9 @@ void DeviceOperationTests::destructionRestoresMonitoring()
     QVERIFY(window->beginOperation());
     window->performFlash("boot", "boot.img");
     QVERIFY(awaitFlashStarted(*window));
-    QVERIFY(DeviceManager::instance()->m_isPaused);
+    QVERIFY(DeviceManager::instance()->paused());
     delete window; // 模拟强制销毁/退出，不能遗留暂停或运行结束回调。
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     DeviceManager::instance()->m_currentMode = DeviceManager::None;
     DeviceCheckWindow reopened;
     reopened.show();
@@ -328,7 +328,7 @@ void DeviceOperationTests::successfulFlashAndRebootRestoreMonitoring()
     QVERIFY(!window.isVisible());
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 5000);
     QVERIFY(!window.flashController->currentProcess);
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"flash\",\"boot\",\"boot.img\"]"));
     QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]"));
     QVERIFY(!window.isVisible());
@@ -346,7 +346,7 @@ void DeviceOperationTests::failedStartRestoresMonitoring()
     window.performFlash("boot", "boot.img");
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(!window.flashController->currentProcess);
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
     QTRY_VERIFY(messages > 0);
 }
 
@@ -356,7 +356,7 @@ void DeviceOperationTests::menuStartsMonitoringWithoutOtherWindows()
     MenuWidget menu;
     QVERIFY(!menu.deviceCheckWindow);
     QVERIFY(menu.screenCastController);
-    QVERIFY(DeviceManager::instance()->m_checkTimer->isActive());
+    QVERIFY(DeviceManager::instance()->m_probe->pollTimer->isActive());
     QCOMPARE(DeviceManager::instance()->m_connectionRefCount, 1);
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
     QVERIFY(!audit().contains("\"fastboot\""));
@@ -366,7 +366,7 @@ void DeviceOperationTests::repairStartsMonitoringWithoutOtherWindows()
 {
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     RepairWindow repair;
-    QVERIFY(DeviceManager::instance()->m_checkTimer->isActive());
+    QVERIFY(DeviceManager::instance()->m_probe->pollTimer->isActive());
     QCOMPARE(DeviceManager::instance()->m_adbOnlyRefCount, 1);
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
 }

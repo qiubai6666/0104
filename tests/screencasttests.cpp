@@ -1,3 +1,5 @@
+#include "device-probe.h"
+#include "device-information-query.h"
 #include "fixtures/process-test-support.h"
 #include <QtTest>
 #include <QApplication>
@@ -463,7 +465,7 @@ private slots:
         window.setAttribute(Qt::WA_DontShowOnScreen);
         window.show();
         QTRY_VERIFY_WITH_TIMEOUT(!toolCommands("fastboot", "getvar").isEmpty()
-                                && !manager->m_infoQueryActive, 5000);
+                                && !manager->m_information->active(), 5000);
         window.close();
         QVERIFY(manager->monitoringEnabled());
         const auto queries = toolCommands("fastboot", "getvar").size();
@@ -1639,7 +1641,7 @@ private slots:
         QVERIFY(writeFile(fixturePath + "/devices.txt", "PHONE_A\tdevice\n"));
         MenuWidget menu;
         auto *manager = DeviceManager::instance();
-        manager->m_checkTimer->setInterval(80);
+        manager->m_probe->pollTimer->setInterval(80);
         auto *controller = menu.screenCastController;
         controller->m_retryTimer.setInterval(120);
         menu.buttons[MenuWidget::ScreenCast]->click();
@@ -1647,12 +1649,12 @@ private slots:
         DeviceCheckWindow deviceWindow;
         // Drain the current query without accelerated polling immediately restarting it.
         // Resume real polling after reboot releases its device-operation lease.
-        manager->m_checkTimer->stop();
-        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_isChecking && !manager->m_infoQueryActive, 10000);
+        manager->m_probe->pollTimer->stop();
+        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_probe->active() && !manager->m_information->active(), 10000);
         QVERIFY(QMetaObject::invokeMethod(&deviceWindow, "onRebootButtonClicked", Qt::DirectConnection));
         QTRY_VERIFY(QFile::exists(fixturePath + "/reboot.txt"));
         QTRY_VERIFY(!deviceWindow.isOperationInProgress());
-        manager->m_checkTimer->start(80);
+        manager->m_probe->pollTimer->start(80);
         QTRY_COMPARE(manager->currentMode(), DeviceManager::None);
         QTRY_COMPARE(controller->state(), ScreenCastController::WaitingForDevice);
         QVERIFY(controller->m_autoCastEnabled);

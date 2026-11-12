@@ -195,8 +195,8 @@ void DeviceOperationTests::cleanup()
     // Native tool windows are released after their retained launcher is deleted.
     QTRY_COMPARE(manager->m_adbOnlyRefCount, 0);
     QTRY_COMPARE(manager->m_connectionRefCount, 0);
-    manager->m_isPaused = false;
-    manager->m_isChecking = false;
+    manager->m_runState = DeviceManager::RunState::Running;
+    manager->m_probe->phase = DeviceProbe::Phase::Idle;
     manager->setDetectedDevice(DeviceManager::None, {});
     manager->m_snapshot = {};
     PayloadWindow::setOutputRootForTest(QString());
@@ -209,10 +209,10 @@ void DeviceOperationTests::awaitFastboot(DeviceCheckWindow &window)
 {
     window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::Fastboot, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
-    QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->m_infoProcess->state(), QProcess::NotRunning, 5000);
-    DeviceManager::instance()->m_checkTimer->stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_probe->active(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->m_information->process->state(), QProcess::NotRunning, 5000);
+    DeviceManager::instance()->m_probe->pollTimer->stop();
     window.updateUIForMode(DeviceManager::Fastboot);
 }
 
@@ -221,9 +221,9 @@ void DeviceOperationTests::awaitAdb(DeviceCheckWindow &window)
     QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
     window.show();
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(), DeviceManager::ADB, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_isChecking, 5000);
-    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_infoQueryActive, 5000);
-    DeviceManager::instance()->m_checkTimer->stop();
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_probe->active(), 5000);
+    QTRY_VERIFY_WITH_TIMEOUT(!DeviceManager::instance()->m_information->active(), 5000);
+    DeviceManager::instance()->m_probe->pollTimer->stop();
     window.updateUIForMode(DeviceManager::ADB);
 }
 

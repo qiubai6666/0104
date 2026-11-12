@@ -21,7 +21,6 @@ SOURCES += \
     $$PWD/../ui/configwindow.cpp \
     $$PWD/../services/processmanager.cpp \
     $$PWD/../ui/uihelper.cpp \
-    $$PWD/../services/devicemanager.cpp \
     $$PWD/../services/externallauncher.cpp \
     $$PWD/../services/deviceoperationlease.cpp \
     $$PWD/../services/device-flash-controller.cpp \
@@ -51,7 +50,6 @@ HEADERS += \
     $$PWD/../services/asyncprocess.h \
     $$PWD/../services/shellcommand.h \
     $$PWD/../ui/uihelper.h \
-    $$PWD/../services/devicemanager.h \
     $$PWD/../services/externallauncher.h \
     $$PWD/../services/deviceoperationlease.h \
     $$PWD/../services/device-flash-controller.h \
@@ -62,6 +60,7 @@ HEADERS += \
     $$PWD/../services/img-extraction-service.h \
     $$PWD/../services/fastbootdiagnostics.h
 
+include($$PWD/../services/devicemanager.pri)
 include($$PWD/../../ouga.pri)
 include($$PWD/../../xiaomi.pri)
 include($$PWD/../../openlist.pri)

@@ -4,9 +4,10 @@ TARGET = OpenListTests
 INCLUDEPATH += $$PWD/../src/ui $$PWD/../src/services $$PWD/../src/app
 include($$PWD/../openlist.pri)
 SOURCES += $$PWD/openlisttests.cpp $$PWD/../src/services/processmanager.cpp \
-           $$PWD/../src/services/deviceoperationlease.cpp $$PWD/../src/services/devicemanager.cpp \
+           $$PWD/../src/services/deviceoperationlease.cpp \
            $$PWD/../src/ui/uihelper.cpp
-HEADERS += $$PWD/../src/services/deviceoperationlease.h $$PWD/../src/services/devicemanager.h
+HEADERS += $$PWD/../src/services/deviceoperationlease.h
+include($$PWD/../src/services/devicemanager.pri)
 # Command runner base and existing adapter provide their MOC definitions; no flash service is used.
 HEADERS += $$PWD/../src/services/ougacommandrunner.h
 

@@ -34,7 +34,7 @@ void DeviceOperationTests::rebootFailureWhileStillInFastbootReportsDecodedAdvice
     QVERIFY(lastMessage.contains(QStringLiteral("121")));
     QVERIFY(lastMessage.contains(QStringLiteral("仍停留在 Fastboot")));
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::rebootFailureWithDeviceGoneIsSilent_data()
@@ -54,7 +54,7 @@ void DeviceOperationTests::rebootFailureWithDeviceGoneIsSilent()
     QTest::qWait(200);
     QCOMPARE(messages, 0);
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::rebootFailureWithUnverifiedStateExplains()
@@ -68,7 +68,7 @@ void DeviceOperationTests::rebootFailureWithUnverifiedStateExplains()
     QVERIFY(lastMessage.contains(QStringLiteral("未能确认设备状态")));
     QVERIFY(lastMessage.contains(QStringLiteral("信号灯超时时间已到")));
     QVERIFY(!DeviceOperationLease::owner());
-    QVERIFY(!DeviceManager::instance()->m_isPaused);
+    QVERIFY(!DeviceManager::instance()->paused());
 }
 
 void DeviceOperationTests::postFlashRebootFailureWithDeviceGoneIsSilent()

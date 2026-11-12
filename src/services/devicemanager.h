@@ -13,6 +13,10 @@
 #include <functional>
 #include <tuple>
 
+class DeviceProbe;
+class DeviceInformationQuery;
+class DeviceConsoleMonitor;
+
 // 共享设备监控：轮询 ADB/Fastboot，缓存信息，并以信号通知窗口。
 // 窗口持有监控租约；刷写分区时暂停监控以避免命令冲突。
 class DeviceManager : public QObject
@@ -111,7 +115,7 @@ public:
     enum class TargetPresence { Present, Absent, Unknown };
     void probeTargetPresence(DeviceMode mode, const QString &serial, QObject *context,
                              std::function<void(TargetPresence, const QString &reason)> completed);
-    bool monitoringEnabled() const { return m_checkTimer->isActive(); }
+    bool monitoringEnabled() const;
 
     // 确保监控已启动（引用计数）
     // 启动全模式监控（ADB + Fastboot）- 调用时增加引用计数
@@ -145,7 +149,7 @@ public:
     // fastboot 时由活动监控临时让路，命令结束后自动恢复。
     bool beginConsoleSession(QObject *owner);
     void endConsoleSession(QObject *owner = nullptr);
-    bool consoleSessionActive() const { return m_consoleSessionActive; }
+    bool consoleSessionActive() const;
 
     // 读取缓存的连接状态；不会在此发起新的设备检测。
     bool isDeviceConnected() const;
@@ -172,7 +176,7 @@ private slots:
     void onAdbCheckError(QProcess::ProcessError error);
     void onFastbootCheckFinished(int exitCode, QProcess::ExitStatus exitStatus);
     void onFastbootCheckError(QProcess::ProcessError error);
-    // 探测看门狗：adb/fastboot 卡死时强制结束进程并复位 m_isChecking。
+    // 以下转发保留既有元对象入口；运行状态由各组件负责。
     void onProbeWatchdog();
     // 被强杀的探测进程迟迟不退出时，继续回收并恢复轮询。
     void onProbeStuck();
@@ -183,6 +187,9 @@ private slots:
     void updateDeviceInfo();
 
 private:
+    friend class DeviceProbe;
+    friend class DeviceInformationQuery;
+    friend class DeviceConsoleMonitor;
     friend class DeviceOperationTests;
     friend class DeviceInformationTests;
     friend class ScreenCastTests;
@@ -191,11 +198,6 @@ private:
     void waitForChannels(QObject *context, int timeoutMs, std::function<void(bool)> completed);
     bool stopProbeProcesses(const QString &reason, bool markTransportFault = false);
     void syncMonitoring(bool startIfNeeded = false);
-    // 统一的探测启动入口：断开旧连接、重连信号、启动看门狗并执行 `xx devices`。
-    void startProbe(QProcess *process, const QString &tool,
-                    void (DeviceManager::*onFinished)(int, QProcess::ExitStatus),
-                    void (DeviceManager::*onError)(QProcess::ProcessError),
-                    bool longListing = false);
     void setDetectedDevice(DeviceMode mode, const QString &serial);
     void setDetectedDevices(DeviceMode mode, const QStringList &serials);
     void setDetectedEntries(DeviceMode mode, const QVector<DeviceEntry> &entries);
@@ -227,57 +229,34 @@ private:
 
     static DeviceManager* m_instance;
 
-    QTimer *m_checkTimer;
-    QTimer *m_probeWatchdog = nullptr;
-    QTimer *m_probeStuck = nullptr;
-    QTimer *m_infoWatchdog = nullptr;
-    int m_probeStuckAttempts = 0;
-    QProcess *m_adbCheckProcess;
-    QProcess *m_fastbootCheckProcess;
-    QProcess *m_infoProcess;  // 用于异步获取设备信息
-    DeviceMode m_currentMode;
-    bool m_isChecking;
-    bool m_adbOnly;
-    int m_fullModeRefCount;   // 全模式监控的引用计数
-    int m_adbOnlyRefCount;    // ADB-only 模式监控的引用计数
-    int m_connectionRefCount = 0; // 连接状态监控的引用计数，不触发 Fastboot 属性查询
-    bool m_isPaused;          // 监控是否被暂停
-    bool m_pauseInterruptedFastboot = false;
-    // Preserve a failed channel's snapshot without repeatedly sending getvar.
-    QSet<QString> m_faultedFastbootSerials;
-    bool m_drainPending = false;
+    DeviceProbe *m_probe = nullptr;
+    DeviceInformationQuery *m_information = nullptr;
+    DeviceConsoleMonitor *m_console = nullptr;
+    enum class RunState { Running, Paused };
+    enum class ChannelState { Ready, Draining, DrainingRejected, Rejected };
+    RunState m_runState = RunState::Running;
+    ChannelState m_channelState = ChannelState::Ready;
+    bool paused() const { return m_runState == RunState::Paused; }
+    bool draining() const { return m_channelState == ChannelState::Draining || m_channelState == ChannelState::DrainingRejected; }
+    bool handoffRejected() const { return m_channelState == ChannelState::Rejected || m_channelState == ChannelState::DrainingRejected; }
+    void beginDrain() { m_channelState = handoffRejected() ? ChannelState::DrainingRejected : ChannelState::Draining; }
+    void finishDrain() { m_channelState = handoffRejected() ? ChannelState::Rejected : ChannelState::Ready; }
+    void rejectHandoff() { m_channelState = draining() ? ChannelState::DrainingRejected : ChannelState::Rejected; }
+    void clearHandoffRejection() { m_channelState = draining() ? ChannelState::Draining : ChannelState::Ready; }
+    DeviceMode m_currentMode = None;
+    int m_fullModeRefCount = 0;
+    int m_adbOnlyRefCount = 0;
+    int m_connectionRefCount = 0;
     quint64 m_drainGeneration = 0;
     bool m_manualPaused = false;
-    quint64 m_probeGeneration = 0;
-    // 应用内 CMD 会话：owner 匹配才允许结束，避免其他窗口误恢复。
-    bool m_consoleSessionActive = false;
-    QPointer<QObject> m_consoleSessionOwner;
-    QMetaObject::Connection m_consoleDestroyedConnection;
-    // CMD 打开期间的外部 fastboot 活动监控。
-    QTimer *m_consoleToolWatch = nullptr;
-    bool m_externalToolPaused = false;
-    // Fastboot 目标短暂缺席的连续轮次；达到确认次数前保持原状态，避免界面闪烁。
-    int m_fastbootMissStreak = 0;
-    int m_adbMissStreak = 0;
+    QSet<QString> m_faultedFastbootSerials;
     QString m_detectionWarning;
     DeviceSnapshot m_snapshot;
     QString m_deviceSerial;
     QString m_deviceDisplayName;
     QStringList m_deviceSerials;
     QVector<DeviceEntry> m_deviceEntries;
-    // ADB 目标暂时缺席时先查 Fastboot，再决定回退到其余 ADB 设备。
-    QVector<DeviceEntry> m_pendingAdbEntries;
-    bool m_pendingAdbValid = false;
-    QTimer *m_infoTimer;
-    QElapsedTimer m_infoRefreshTimer;
-    quint64 m_infoGeneration = 0;
-    bool m_infoQueryActive = false;
-    DeviceMode m_infoMode = None;
-    QString m_infoSerial;
-    int m_infoStep = 0;
 
-    // 异步设备信息查询中间变量
-    DeviceSnapshot m_pendingSnapshot;
 };
 
 Q_DECLARE_METATYPE(DeviceManager::DeviceSnapshot)

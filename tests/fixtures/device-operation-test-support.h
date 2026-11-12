@@ -51,6 +51,8 @@
 #include <QCheckBox>
 #include <QLabel>
 #include "devicemanager.h"
+#include "device-probe.h"
+#include "device-information-query.h"
 #include "processmanager.h"
 #include "process-test-support.h"
 #include "application-shutdown.h"
