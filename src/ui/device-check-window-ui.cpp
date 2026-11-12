@@ -2,7 +2,6 @@
 #include "../app/apptheme.h"
 #include "elidedlabel.h"
 #include "widgets/device-check-widgets.h"
-#include <QGraphicsDropShadowEffect>
 #include <QScrollBar>
 #include <QStackedWidget>
 
@@ -503,11 +502,6 @@ void DeviceCheckWindow::buildRebootPopup()
         rebootOptionButtons.append(option);
     }
     popup->setFixedHeight(5 * 2 + 31 * rebootTargets.size());
-    auto *shadow = new QGraphicsDropShadowEffect(popup);
-    shadow->setBlurRadius(28);
-    shadow->setOffset(0, 6);
-    shadow->setColor(QColor(31, 58, 84, 51));
-    popup->setGraphicsEffect(shadow);
     rebootPopup = popup;
     setRebootTarget(0, false);
 }

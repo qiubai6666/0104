@@ -1827,6 +1827,69 @@ private slots:
         QCOMPARE(page.m_ipEdit->text(), QStringLiteral("192.168.1.99"));
         QVERIFY(adbCommands(QStringLiteral("mdns")).isEmpty());
     }
+    void rebootMenuCoversUnderlyingControls_data() {
+        QTest::addColumn<int>("selectedIndex");
+        QTest::newRow("system") << 0;
+        QTest::newRow("fastbootd") << 2;
+    }
+    void rebootMenuCoversUnderlyingControls() {
+        QFETCH(int, selectedIndex);
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.layout()->activate();
+        auto *page = menu.ensureDeviceCheckWindow();
+        menu.showSubmenu(MenuWidget::DeviceCheck, page);
+        freeze(menu);
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB,
+                                                     QStringLiteral("PHONE_A"));
+        auto *select = page->findChild<QPushButton *>(QStringLiteral("deviceRebootSelect"));
+        auto *popup = page->findChild<QWidget *>(QStringLiteral("deviceRebootMenu"));
+        auto *flash = page->findChild<QWidget *>(QStringLiteral("deviceFlashSection"));
+        QVERIFY(select && popup && flash);
+        QVERIFY(select->isEnabled());
+        select->click();
+        QVERIFY(popup->isVisible());
+        auto *option = popup->findChild<QPushButton *>(
+            QStringLiteral("deviceRebootOption%1").arg(selectedIndex));
+        QVERIFY(option);
+        option->click();
+        QVERIFY(!popup->isVisible());
+        QCOMPARE(select->text(), option->text());
+        select->click();
+        QVERIFY(popup->isVisible());
+
+        flash->setAttribute(Qt::WA_StyledBackground);
+        flash->setStyleSheet(QStringLiteral("QWidget#deviceFlashSection { background:#00ff00; }"));
+        QCoreApplication::processEvents();
+        QCOMPARE(menu.contentView->contentScale(), qreal(0.95));
+        const QImage rendered = menu.grab().toImage();
+        const qreal ratio = rendered.devicePixelRatio();
+        const QRect overlap = popup->geometry().intersected(flash->geometry())
+            .intersected(popup->geometry().adjusted(14, 14, -14, -14));
+        QVERIFY(!overlap.isEmpty());
+        const QPoint topLeft = menu.contentView->mapFromContent(page, overlap.topLeft());
+        const QPoint bottomRight = menu.contentView->mapFromContent(page, overlap.bottomRight());
+        const QRect sample(qRound(topLeft.x() * ratio), qRound(topLeft.y() * ratio),
+            qRound((bottomRight.x() - topLeft.x()) * ratio),
+            qRound((bottomRight.y() - topLeft.y()) * ratio));
+        QVERIFY(rendered.rect().contains(sample));
+        // Hover updates expose only part of the proxy widget. A full grab masks
+        // the child shadow effect's missing background in these narrow regions.
+        for (int y = 0; y < menu.height(); y += 16) {
+            const QRect region(0, y, menu.width(), qMin(16, menu.height() - y));
+            const QPoint origin(0, qRound(y * ratio));
+            const QRect strip(0, origin.y(), rendered.width(), qRound(region.height() * ratio));
+            const QRect covered = sample.intersected(strip);
+            if (covered.isEmpty()) continue;
+            popup->update();
+            const QImage partial = menu.grab(region).toImage();
+            QVERIFY2(partial.copy(covered.translated(-origin)) == rendered.copy(covered),
+                     "Partial repaint reveals the flash controls beneath the reboot menu");
+        }
+        QVERIFY(toolCommands("adb", "reboot").isEmpty());
+    }
     void wirelessSheetsRenderWithinBounds_data() {
         QTest::addColumn<bool>("help");
         QTest::addColumn<bool>("pairError");
