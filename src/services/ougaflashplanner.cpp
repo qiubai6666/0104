@@ -102,12 +102,11 @@ struct Builder {
       const QString name = baseName(image.name);
       if (logicalName(name) && !names.contains(name)) names << name;
     }
-    // The reference removes both existing sides for selected logical bases,
-    // then recreates only the requested/target slot.
+    // The reference deletes both slots even when getvar omitted a partition.
+    // Missing partitions are accepted when the delete command runs.
     const bool ab = p.options.mode == FlashMode::BothSlots;
     if (ab) {
-      // AB sends both delete commands for each selected base, accepting missing
-      // partitions at the command boundary rather than omitting the attempt.
+      // AB groups deletions by partition; the other modes group them by slot.
       for (const QString &name : names)
         for (const QString &suffix : {QString("a"), QString("b")}) {
           const QString destination = name + "_" + suffix;
@@ -117,9 +116,8 @@ struct Builder {
     } else for (const QString &suffix : {QString("a"), QString("b")}) {
       for (const QString &name : names) {
         const QString destination = name + "_" + suffix;
-        if (p.device.partitions.contains(destination))
-          command("删除逻辑分区 " + destination,
-                  {"delete-logical-partition", destination}, destination, true);
+        command("删除逻辑分区 " + destination,
+                {"delete-logical-partition", destination}, destination, true);
       }
     }
     for (const QString &name : names) {

@@ -44,6 +44,10 @@ private slots:
   void referenceCowCleanup();
   void referenceRebuildCowOrder_data();
   void referenceRebuildCowOrder();
+  void referenceRebuildIncompleteTable_data();
+  void referenceRebuildIncompleteTable();
+  void referenceRebuildDeleteResults_data();
+  void referenceRebuildDeleteResults();
   void referenceSaleWidgetSources_data();
   void referenceSaleWidgetSources();
   void referenceUncheckedSuper_data();

@@ -207,9 +207,8 @@ bool partitionMissing(const QString &out) {
           .hasMatch())
     return false;
   return QRegularExpression(
-             "(?:remote[^\\n]*(?:partition[^\\n]*(?:not found|does not "
-             "exist|doesn't "
-             "exist)|no such partition)|partition does not exist)",
+             "(?:remote[^\\r\\n]*(?:not found|does not exist|doesn't "
+             "exist|no such partition|unknown partition)|partition does not exist)",
              QRegularExpression::CaseInsensitiveOption)
       .match(out)
       .hasMatch();

@@ -619,6 +619,131 @@ void OugaTests::referenceRebuildCowOrder() {
     QVERIFY(!DeviceOperationLease::owner());
   }
 
+void OugaTests::referenceRebuildIncompleteTable_data() {
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<QString>("slot");
+    QTest::addColumn<bool>("logicalOnly");
+    for (auto mode : {FlashMode::Force, FlashMode::OnlyFastbootd})
+      for (const QString slot : {"a", "b"})
+        for (bool logicalOnly : {false, true})
+          QTest::newRow(qPrintable(QString("m%1-%2-logical%3").arg(int(mode)).arg(slot).arg(logicalOnly)))
+              << int(mode) << slot << logicalOnly;
+  }
+
+void OugaTests::referenceRebuildIncompleteTable() {
+    QFETCH(int, mode); QFETCH(QString, slot); QFETCH(bool, logicalOnly);
+    const auto fm = FlashMode(mode);
+    const QString target = fm == FlashMode::Force ? "a" : slot == "a" ? "b" : "a";
+    FakeRunner runner; runner.device = fixtureDevice(Platform::Qualcomm, slot);
+    Device reported = runner.device;
+    for (const QString suffix : {"a", "b"}) {
+      const QString name = "my_bigball_" + suffix;
+      runner.device.partitions.insert(name);
+      runner.device.sizes[name] = 4096;
+      runner.device.logical.insert(name);
+      if (logicalOnly) reported.logical.insert(name);
+    }
+    reported = parseDevice(reported.serial, dump(reported));
+    for (const QString suffix : {"a", "b"}) {
+      const QString name = "my_bigball_" + suffix;
+      QVERIFY(!reported.partitions.contains(name));
+      QCOMPARE(reported.logical.contains(name), logicalOnly);
+    }
+    auto ps = QVector<Partition>{image("my_bigball"), image("my_company"),
+                                image("my_preload"), image("vendor")};
+    ps.last().selected = false;
+    Plan plan; QString error;
+    QVERIFY2(OugaFlashPlanner::build(ps, reported, options(fm), &plan, &error), qPrintable(error));
+    QStringList actual, expected;
+    for (const auto &step : plan.steps)
+      if (step.arguments.value(0) == "delete-logical-partition" ||
+          step.arguments.value(0) == "create-logical-partition")
+        actual << step.arguments.join(' ');
+    for (const QString suffix : {"a", "b"})
+      for (const QString name : {"my_bigball", "my_company", "my_preload"})
+        expected << "delete-logical-partition " + name + "_" + suffix;
+    for (const QString name : {"my_bigball", "my_company", "my_preload"})
+      expected << "create-logical-partition " + name + "_" + target + " 40";
+    QCOMPARE(actual, expected);
+
+    QStringList deleted;
+    bool recreated = false;
+    runner.after = [&](const QStringList &args) {
+      if (args.value(0) == "delete-logical-partition" && args.value(1).startsWith("my_bigball_")) {
+        deleted << args.value(1);
+        QVERIFY(!runner.device.partitions.contains(args.value(1)));
+      }
+      if (args.value(0) == "create-logical-partition" && args.value(1) == "my_bigball_" + target) {
+        QCOMPARE(deleted, QStringList({"my_bigball_a", "my_bigball_b"}));
+        recreated = true;
+      }
+    };
+    OugaFlashService service(&runner); configure(service);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    service.execute(plan);
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+    QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    QVERIFY(recreated);
+    QCOMPARE(deleted, QStringList({"my_bigball_a", "my_bigball_b"}));
+    QVERIFY(runner.trace.contains("flash my_bigball_" + target + " " + ps.first().path));
+    for (const QString suffix : {"a", "b"}) {
+      const QString name = "vendor_" + suffix;
+      QVERIFY(!runner.trace.contains("delete-logical-partition " + name));
+      QVERIFY(runner.device.partitions.contains(name));
+      QCOMPARE(runner.device.sizes.value(name), quint64(1024 * 1024));
+    }
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+
+void OugaTests::referenceRebuildDeleteResults_data() {
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<QString>("slot");
+    QTest::addColumn<QString>("outcome");
+    for (auto mode : {FlashMode::Force, FlashMode::OnlyFastbootd})
+      for (const QString slot : {"a", "b"})
+        for (const QString outcome : {"not-found", "does-not-exist", "no-such-partition",
+                                      "unknown-partition", "denied", "transport-timeout"})
+          QTest::newRow(qPrintable(QString("m%1-%2-%3").arg(int(mode)).arg(slot, outcome)))
+              << int(mode) << slot << outcome;
+  }
+
+void OugaTests::referenceRebuildDeleteResults() {
+    QFETCH(int, mode); QFETCH(QString, slot); QFETCH(QString, outcome);
+    const auto fm = FlashMode(mode);
+    const bool missing = outcome != "denied" && outcome != "transport-timeout";
+    const QString target = fm == FlashMode::Force ? "a" : slot == "a" ? "b" : "a";
+    FakeRunner runner; runner.device = fixtureDevice(Platform::Qualcomm, slot);
+    const auto ps = QVector<Partition>{image("my_bigball"), image("my_company"), image("my_preload")};
+    runner.failAt = "delete-logical-partition my_bigball_" + target;
+    const QMap<QString, QString> failures = {
+        {"not-found", "FAILED (remote: not found)"},
+        {"does-not-exist", "FAILED (remote: partition does not exist)"},
+        {"no-such-partition", "FAILED (remote: no such partition)"},
+        {"unknown-partition", "FAILED (remote: unknown partition)"},
+        {"denied", "FAILED (remote: permission denied)"},
+        {"transport-timeout", "FAILED transport timeout: partition does not exist"}};
+    runner.failOutput = failures.value(outcome);
+    Plan plan; QString error;
+    QVERIFY2(OugaFlashPlanner::build(ps, runner.device, options(fm), &plan, &error), qPrintable(error));
+    OugaFlashService service(&runner); configure(service);
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    service.execute(plan);
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 5000);
+    QCOMPARE(done[0][0].toBool(), missing);
+    QVERIFY(runner.trace.contains(runner.failAt));
+    QStringList creates;
+    for (const QString &command : runner.trace)
+      if (command.startsWith("create-logical-partition ")) creates << command;
+    QCOMPARE(creates.size(), missing ? 3 : 0);
+    if (missing) {
+      QVERIFY(runner.trace.indexOf(runner.failAt) < runner.trace.indexOf(creates.first()));
+      QVERIFY(runner.trace.contains("flash my_bigball_" + target + " " + ps.first().path));
+    } else {
+      for (const QString &command : runner.trace) QVERIFY(!command.startsWith("flash "));
+    }
+    QVERIFY(!DeviceOperationLease::owner());
+  }
+
 void OugaTests::referenceSaleWidgetSources_data() {
     QTest::addColumn<int>("platform"); QTest::addColumn<bool>("fb");
     for (int platform : {1, 2})
