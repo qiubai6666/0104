@@ -98,11 +98,11 @@ IntegrityChecker::CheckResult IntegrityChecker::verifyEmbeddedResources()
             result.success = false;
             qDebug() << "嵌入资源缺失:" << fileName;
         } else {
-            // 检查资源是否可以正确读取
-            QByteArray data = resourceFile.readAll();
+            // Opening plus size validates presence/readability without loading every tool.
+            const bool empty = resourceFile.size() <= 0;
             resourceFile.close();
 
-            if (data.isEmpty()) {
+            if (empty) {
                 result.corruptedFiles.append(fileName);
                 result.success = false;
                 qDebug() << "嵌入资源损坏:" << fileName;

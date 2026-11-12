@@ -29,9 +29,16 @@ bool ResourceExtractor::extractFile(const QString &resourcePath, const QString &
         return false;
     }
 
-    const QByteArray data = resourceFile.readAll();
-    const bool success = resourceFile.error() == QFileDevice::NoError &&
-                         outputFile.write(data) == data.size() && outputFile.flush();
+    // Bound the working buffer even for large embedded tools.
+    bool success = true;
+    while (!resourceFile.atEnd()) {
+        const QByteArray data = resourceFile.read(256 * 1024);
+        if (data.isEmpty() || outputFile.write(data) != data.size()) {
+            success = false;
+            break;
+        }
+    }
+    success = success && resourceFile.error() == QFileDevice::NoError && outputFile.flush();
     if (!success) {
         qWarning() << "写入资源失败:" << outputPath << outputFile.errorString();
     }
@@ -47,14 +54,8 @@ bool ResourceExtractor::isIdenticalToResource(const QString &resourcePath, const
     if (!resourceFile.open(QIODevice::ReadOnly)) {
         return false;
     }
-    const QByteArray data = resourceFile.readAll();
-    if (resourceFile.error() != QFileDevice::NoError) {
-        qWarning() << "无法读取资源文件:" << resourcePath << resourceFile.errorString();
-        return false;
-    }
-
     QFile outputFile(outputPath);
-    if (!outputFile.open(QIODevice::ReadOnly) || outputFile.size() != data.size()) {
+    if (!outputFile.open(QIODevice::ReadOnly) || outputFile.size() != resourceFile.size()) {
         return false;
     }
 
@@ -62,7 +63,9 @@ bool ResourceExtractor::isIdenticalToResource(const QString &resourcePath, const
     if (!hash.addData(&outputFile) || outputFile.error() != QFileDevice::NoError) {
         return false;
     }
-    return hash.result() == QCryptographicHash::hash(data, QCryptographicHash::Sha256);
+    QCryptographicHash resourceHash(QCryptographicHash::Sha256);
+    return resourceHash.addData(&resourceFile) && resourceFile.error() == QFileDevice::NoError
+        && hash.result() == resourceHash.result();
 }
 
 bool ResourceExtractor::extractResources(QStringList *failedFiles)
