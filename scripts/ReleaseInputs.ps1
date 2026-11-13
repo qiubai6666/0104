@@ -10,9 +10,13 @@ function Get-ReleaseInputPaths {
         $paths.Add($relative)
     }
 
-    # Keep every root-level qmake include in the isolated source snapshot.
+    # Required includes must stay in the inventory even when a source file is missing.
+    foreach ($relative in @('openlist.pri', 'resources.pri', 'ouga.pri', 'ougacodecs.pri', 'protected-release.pri', 'xiaomi.pri')) {
+        $paths.Add($relative)
+    }
+    # Keep additional root-level qmake includes without duplicating required inputs.
     foreach ($file in Get-ChildItem -LiteralPath $root -File -Filter '*.pri' | Sort-Object Name) {
-        $paths.Add($file.Name)
+        if ($file.Name -notin $paths) { $paths.Add($file.Name) }
     }
     foreach ($relative in @('OrangeTools.pro', 'resources.qrc', 'app.rc', 'app.manifest', 'LICENSE')) {
         $paths.Add($relative)

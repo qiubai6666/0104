@@ -12,7 +12,7 @@
 ├── README.md                   # 使用、源码导航和开发说明（本文）
 ├── AGENTS.md                   # 目录放置规则与 agent 工作约定
 ├── .workbuddy/                 # WorkBuddy 代理记忆（仅本地保留，不提交）
-├── deploy.ps1                  # 部署 Release、精简可选依赖，可选择 UPX
+├── deploy.ps1                  # 部署 Release、精简可选依赖，默认 UPX
 ├── compress-release.ps1        # 只压缩未签名主程序/MinGW 运行库，并解压校验
 ├── package-release.ps1         # 保留的 7z 下载包入口
 ├── release.ps1                 # TEMP 完整构建、回归、四候选、部署；默认单 EXE
@@ -23,7 +23,7 @@
 │   ├── release-regressions.ps1 # 普通/保护发布共用的测试登记、阶段和排除理由
 │   └── check-workspace.ps1     # 只读目录自检：白名单、资源引用、未跟踪文件
 ├── resources.qrc               # 需要编进 exe 的工具资源清单
-├── resources.pri               # 主程序/测试共用资源配置；默认 zlib，可选不压缩
+├── resources.pri               # 主程序/测试共用资源配置；默认 raw + 双遍 RCC，可选 zlib
 ├── app.rc / app.manifest        # Windows 图标、权限和兼容性配置
 ├── LICENSE                     # 本项目的 MIT 许可证
 ├── src/
@@ -309,15 +309,15 @@ git status --short --untracked-files=all -- qiubai
 
 正常情况下，现有工具 exe/DLL 都应出现在已跟踪文件清单中，而不是被忽略；新增文件仍需 `git add` 后提交。Git 推送的是提交记录，不会自动上传未提交文件。不要用全项目强制添加来绕过忽略规则，也不要把构建目录或下载发布包混进源码提交。
 
-### 默认构建策略：优先缩小程序文件夹
+### 默认构建与更新：raw 资源 + UPX
 
-普通 qmake 构建默认使用 **zlib 级别 9 / 阈值 0 压缩内嵌资源**，优先缩小 `OrangeToolsApp` 中主程序的文件大小。主程序和测试共用此配置，解包后的工具内容保持一致。`deploy.ps1` 默认不使用 UPX，`-UseUpx` 仍是显式选择。qmake 编译本身不会生成下载包；日常构建、部署无需额外打包。
+日常重新编译、更新统一采用 **Qt 内嵌资源不压缩（raw）+ 双遍 RCC（`resources_big`）+ 部署时 UPX**，兼顾程序目录和后续 RAR 分发大小。主程序和测试共用资源配置，提取后的工具内容不变；`deploy.ps1` 默认启用 UPX，只处理未签名主程序和 3 个 MinGW 运行库。需要显式传入 `-UpxPath`，或让 PATH 能找到 UPX；工具不存在时停止，不退回未压缩部署。日常流程更新 `OrangeToolsApp` 后由用户自行用 RAR 制作自解压，不自动生成分发 EXE。
 
-若优先缩小下载包，可在主程序和测试的 qmake 命令中都加上 **`CONFIG+=uncompressed_resources`**，关闭 RCC 内部压缩，再交给外层 7z 压缩。`CONFIG+=compressed_resources` 继续兼容，显式选择与默认相同的 zlib 配置；两个选项同时指定时 qmake 会报错。`release.ps1` 仍显式比较 raw/zlib 与 UPX 的四种下载候选，按验证后的下载大小选择，不受普通构建默认值变化影响。
+`CONFIG+=uncompressed_resources` 显式选择默认 raw 配置；需要旧的 zlib 级别 9 / 阈值 0 方案时，主程序和测试均使用 **`CONFIG+=compressed_resources`**。两个选项同时指定仍会报错。需要未加壳版本时，部署显式传入 **`-UseUpx:$false`**；保护发布及四候选验证也显式关闭自动 UPX，保留其独立验证和候选压缩流程。主动调用 `release.ps1` 才会完整构建并比较 raw/zlib 与 UPX 四种下载候选，不属于日常更新步骤。
 
 已有发布目录和下载包不会自动重制。配置切换请使用全新的独立构建目录，并重新运行 qmake；`resources.pri` 自身的修改也会触发 RCC 数据重新生成，避免沿用旧资源缓存。程序文件夹大小与压缩下载包大小是不同目标，下方历史对比保留了两种方案的取舍；这些数据不代表当前版本的大小或运行内存占用。
 
-2026-11-13 使用 Qt 6.11.2 / MinGW 13.1 的 Release 实测：主程序从 **54.02 MiB 降至 26.07 MiB**，`OrangeToolsApp` 从 **90.25 MiB 降至 62.30 MiB**，节省 **27.95 MiB / 30.97%**（目录基线不含独立自解压分发包）。未使用 UPX；40 项内嵌资源的长度、SHA-256 和提取结果均通过校验，启动与资源测试共 23 项通过。部署检查验证了 Qt 签名、匹配 kit 的文件哈希、导入依赖，以及隔离环境下的界面绘制、PNG、SVG、TLS、并发和 bzip2 能力。
+2026-11-13 的早期 zlib 方案曾让主程序从 **54.02 MiB 降至 26.07 MiB**，目录从 **90.25 MiB 降至 62.30 MiB**；这是未使用 UPX 的历史测量。随后采用当前 raw + UPX 方案，主程序进一步降至 **17.51 MiB**，目录降至 **52.41 MiB**；同文件 RAR 对比见下方“自行用 RAR 制作自解压”。40 项内嵌资源的长度、SHA-256 和提取结果均通过校验，启动与资源测试共 23 项通过，Qt 签名、依赖及隔离部署检查通过。以上目录数据不含自解压分发文件，也不代表运行内存占用。
 
 ### 用 Qt Creator
 
@@ -328,14 +328,16 @@ git status --short --untracked-files=all -- qiubai
 下面的路径是本机示例，换机器后请改为实际安装路径：
 
 ```powershell
+$project = (Resolve-Path '.').Path
 $qtBin = 'D:\QT\6.11.2\mingw_64\bin'
 $compilerBin = 'D:\QT\Tools\mingw1310_64\bin'
+$upx = 'C:\Users\Administrator\.codex\tools\upx-5.2.1\upx-5.2.1-win64\upx.exe'
 $env:PATH = "$qtBin;$compilerBin;$env:PATH"
 
 New-Item -ItemType Directory -Path '.\build\release-check' -Force | Out-Null
 Push-Location '.\build\release-check'
 try {
-    & "$qtBin\qmake.exe" '..\..\OrangeTools.pro' 'CONFIG+=release' 'CONFIG-=debug'
+    & "$qtBin\qmake.exe" (Join-Path $project 'OrangeTools.pro') 'CONFIG+=release' 'CONFIG-=debug'
     if ($LASTEXITCODE -ne 0) { throw 'qmake failed' }
     & "$compilerBin\mingw32-make.exe" -j2
     if ($LASTEXITCODE -ne 0) { throw 'Build failed' }
@@ -349,14 +351,14 @@ try {
 ### 打包给其他电脑运行
 
 ```powershell
-# 默认部署 build/release-check/release/Orange Tools.exe
-.\deploy.ps1
-
-# 使用其他构建目录时，指定同一个 Qt kit
-.\deploy.ps1 -ExecutablePath '.\release\Orange Tools.exe' -QtBinPath 'D:\QT\6.11.2\mingw_64\bin'
+# 使用本次 Release 产物和同一 Qt kit，默认执行 UPX
+.\deploy.ps1 -ExecutablePath (Join-Path $project 'build\release-check\release\Orange Tools.exe') `
+    -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+    -CodecBinPath ((Split-Path $compilerBin -Parent) + '\opt\bin') `
+    -UpxPath $upx -PreserveExistingFiles
 ```
 
-脚本调用 `windeployqt`，复制 Qt DLL、编译器运行库、Windows 平台插件及其他需要的插件，并检查关键部署文件。默认不部署下方清单里的可选组件，并按明确清单清理旧部署目录中的残留文件；不会按文件名猜测或批量删除其他 DLL。运行/分发时保持 **整个 `OrangeToolsApp` 文件夹**完整，不能只发送一个 exe。无需把 DLL 放进 Windows 系统目录。
+脚本调用 `windeployqt`，复制匹配 Qt kit 的依赖并检查关键部署文件，再对允许的未签名文件执行 UPX 和解壳内容校验。上例使用 `-PreserveExistingFiles` 更新已有目录，保留配置、数据及其他既有文件；独立新部署不指定该开关时，脚本只按明确清单精简可选依赖。运行/分发时保持 **整个运行目录**完整，不能只发送主程序 exe；RAR 自解压文件由用户另行制作，UPX 工具不放入运行目录。
 
 ### 发布包体积、依赖精简与 UPX
 
@@ -387,11 +389,15 @@ try {
 默认精简配置对应当前源码，不适用于任意 Qt 项目。以后增加 GIF/JPEG/ICO/SVG 图片、TUIO 或 OpenGL/Qt Quick 功能时，需要重新评估部署配置。恢复本轮可选依赖，或连同软件 OpenGL 一并恢复：
 
 ```powershell
-.\deploy.ps1 -IncludeOptionalDependencies
-.\deploy.ps1 -IncludeOptionalDependencies -IncludeSoftwareOpenGL
+.\deploy.ps1 -ExecutablePath (Join-Path $project 'build\release-check\release\Orange Tools.exe') `
+    -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+    -IncludeOptionalDependencies -UpxPath $upx -PreserveExistingFiles
+.\deploy.ps1 -ExecutablePath (Join-Path $project 'build\release-check\release\Orange Tools.exe') `
+    -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+    -IncludeOptionalDependencies -IncludeSoftwareOpenGL -UpxPath $upx -PreserveExistingFiles
 ```
 
-`resources.pri` 默认让主程序和测试共用 zlib 级别 9 / 阈值 0 资源配置，缩小部署后的 exe；启动提取流程和工具内容不变。可用 `CONFIG+=uncompressed_resources` 选择下载优化所用的不压缩资源配置。未测量编译、启动耗时或 UPX 的运行时内存影响。
+`resources.pri` 默认让主程序和测试使用 raw 资源和双遍 RCC，部署再用 UPX 压缩允许的未签名文件；启动提取流程和工具内容不变。可用 `CONFIG+=compressed_resources` 选择历史 zlib 配置。未测量启动耗时或 UPX 的运行时内存影响。
 
 #### 使用 UPX，以及恢复未加壳版本
 
@@ -399,15 +405,50 @@ try {
 
 ```powershell
 $upx = 'C:\Users\Administrator\.codex\tools\upx-5.2.1\upx-5.2.1-win64\upx.exe'
-.\deploy.ps1 -QtBinPath 'D:\QT\6.11.2\mingw_64\bin' -UseUpx -UpxPath $upx
+.\deploy.ps1 -ExecutablePath (Join-Path $project 'build\release-check\release\Orange Tools.exe') `
+    -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+    -UpxPath $upx -PreserveExistingFiles
 
 # 恢复未加壳的精简发布包，保留在 build 中的原版不会被 UPX 修改
-.\deploy.ps1 -QtBinPath 'D:\QT\6.11.2\mingw_64\bin'
+.\deploy.ps1 -ExecutablePath (Join-Path $project 'build\release-check\release\Orange Tools.exe') `
+    -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+    -UseUpx:$false -PreserveExistingFiles
 ```
 
 `compress-release.ps1` 只处理未签名的主程序和 3 个 MinGW 运行库，保留重定位、导出、图标及 Windows 资源；先 `upx -t`，再解压比较代码、数据、资源等 PE 段的 SHA-256，通过后才替换发布文件。UPX 会重建 PE 头及导入表，因此解压后的整个文件不保证与原版逐字节相同；不要把该校验描述为“整个文件哈希不变”。
 
 本机 Qt DLL/插件的数字签名均验证有效，**没有强制压缩这些签名文件**。原版 `build/release-check/release/Orange Tools.exe` 及其运行库保留未加壳状态。若安全软件拦截 UPX 版，优先重新部署未加壳版本；不要为加壳包关闭安全防护。没有启动主程序、连接手机或访问网络验证下载功能。
+
+#### 自行用 RAR 制作自解压
+
+当前日常默认已采用 **不压缩 Qt 资源 + UPX** 的 Release，再由用户使用 RAR 创建自解压。本轮主程序为 **17.51 MiB**、完整目录为 **52.41 MiB**；对相同 104 个文件使用 RAR 7.23、普通压缩、32 MiB 字典、非固实设置，RAR 数据从历史 zlib 版的 **35.44 MiB 降至 29.18 MiB**，减少 **6.26 MiB / 17.66%**。这些是未加自解压外壳的压缩数据大小，最终 EXE 还需加上 RAR 外壳，实际结果随选项变化。
+
+沿用上文的 `$qtBin`、`$compilerBin` 和 `$upx`，从项目根目录运行。以下显式写出与默认相同的资源选项，使用独立任务目录重建；`resources_big` 使用双遍 RCC，UPX 仅处理主程序和 3 个 MinGW 运行库，并校验完整性及解壳后的 PE 内容段，Qt 签名文件保持原样：
+
+```powershell
+$project = (Resolve-Path '.').Path
+. (Join-Path $project 'scripts\SingleExe.Common.ps1')
+$task = New-ReleaseTemp (Join-Path $project ('TEMP\rar-runtime-' + (Get-Date -Format 'yyyyMMdd') + '-' + [guid]::NewGuid().ToString('N')))
+$build = Join-Path $task 'app'
+[IO.Directory]::CreateDirectory($build) | Out-Null
+$oldPath, $oldTemp, $oldTmp = $env:PATH, $env:TEMP, $env:TMP
+try {
+    $env:PATH = "$compilerBin;$qtBin;$(Split-Path $compilerBin -Parent)\opt\bin;$oldPath"
+    $env:TEMP = $task
+    $env:TMP = $task
+    Push-Location -LiteralPath $build
+    try {
+        Invoke-ReleaseTool "$qtBin\qmake.exe" @((Join-Path $project 'OrangeTools.pro'), 'CONFIG+=release', 'CONFIG-=debug', 'CONFIG+=uncompressed_resources', 'CONFIG+=resources_big', ('OUGA_CODEC_ROOT=' + (Split-Path $compilerBin -Parent) + '\opt')) (Join-Path $build 'qmake.log')
+        Invoke-ReleaseTool "$compilerBin\mingw32-make.exe" @('-f', 'Makefile.Release', '-j2') (Join-Path $build 'make.log')
+    } finally { Pop-Location }
+    & (Join-Path $project 'deploy.ps1') -ExecutablePath (Join-Path $build 'release\Orange Tools.exe') `
+        -QtBinPath $qtBin -OutputDirectory (Join-Path $project 'OrangeToolsApp') `
+        -CodecBinPath ((Split-Path $compilerBin -Parent) + '\opt\bin') -PreserveExistingFiles `
+        -UseUpx -UpxPath $upx
+} finally { $env:PATH, $env:TEMP, $env:TMP = $oldPath, $oldTemp, $oldTmp }
+```
+
+UPX 临时文件自动放入当前项目内的 `$env:TEMP` 子目录；直接运行 `compress-release.ps1` 时也可用 `-ScratchDirectory` 指定全新的项目 TEMP 子目录。验证资源提取和部署依赖后，自行在 RAR 中打包程序目录内容；自解压输出放入 `dist/`，避免放回输入目录后被下次重复打包。配置、下载物、缓存等用户数据按用途自行选择，不混入无关分发文件。失败时保留本次 `$task` 的日志；成功后仅清理本次任务产物，不清空其他任务目录或整个 `TEMP`。
 
 ### 更小的下载包（7z）
 
@@ -448,7 +489,7 @@ $upx = 'C:\Users\Administrator\.codex\tools\upx-5.2.1\upx-5.2.1-win64\upx.exe'
 | **B：不压资源，不使用 UPX（选用）** | 29,443,815 / 28.08 MiB | 77,874,986 / 74.27 MiB |
 | C：不压资源，主程序及未签名运行库使用 UPX | 30,434,051 / 29.02 MiB | 55,744,810 / 53.16 MiB |
 
-这次历史实验最终选择 **B**，当时设为默认：RCC 使用 `--no-compress`，主程序和运行库均不使用 UPX，由外层 7z 统一压缩。当前普通构建已改为默认 zlib；复现此下载方案需显式指定 `CONFIG+=uncompressed_resources`。当时下载比原包减少 **4,337,699 字节 / 4.14 MiB / 12.84%**。这是本机历史实测结果，不承诺未来版本得到同样大小；候选 C 虽然解压更小，但下载比 B 大 990,236 字节，因此当时不选用。该实验大小相同时优先无 UPX；只有严格小于原包才生成新的优化交付包。
+这次历史实验最终选择 **B**，当时设为默认：RCC 使用 `--no-compress`，主程序和运行库均不使用 UPX，由外层 7z 统一压缩。当前日常流程已改为 raw + UPX；复现此历史下载方案需在部署时显式指定 `-UseUpx:$false`。当时下载比原包减少 **4,337,699 字节 / 4.14 MiB / 12.84%**。这是本机历史实测结果，不承诺未来版本得到同样大小；候选 C 虽然解压更小，但下载比 B 大 990,236 字节，因此当时不选用。该实验大小相同时优先无 UPX；只有严格小于原包才生成新的优化交付包。
 
 **代价：**解压后文件总大小从 56.36 MiB 增至 **74.27 MiB**（不含文件系统分配开销）；其中未加壳主 exe 为 41,594,368 字节 / 39.67 MiB。没有测量启动时间和运行内存，不宣称运行性能提升。
 
@@ -467,7 +508,7 @@ $upx = 'C:\Users\Administrator\.codex\tools\upx-5.2.1\upx-5.2.1-win64\upx.exe'
 - 三个候选包均通过完整性及逐文件解压字节流 SHA-256 检查。最终交付包再次执行完整性检查、实际解压并比对全部 **13 个文件**的 SHA-256，解压目录加载检查也通过；没有混入测试程序、Qt6Test.dll、源码或构建中间文件。
 - 未启动主程序，未连接手机，未执行刷写或真实网络功能；TLS 检查没有进行 HTTPS 握手。原发布目录、原下载包及校验文件、原始工具的哈希均未改变。
 
-**复现历史下载方案：**本机使用 Qt 6.11.2 / MinGW 13.1 64-bit；其他机器请替换工具路径。主程序和测试均显式加入 `CONFIG+=uncompressed_resources`，关闭资源内部压缩。普通 qmake 构建默认采用 zlib，仍可通过 `CONFIG+=compressed_resources` 显式选择。以下命令创建全新的独立目录，不覆盖旧包，不启动主程序：
+**复现历史下载方案：**本机使用 Qt 6.11.2 / MinGW 13.1 64-bit；其他机器请替换工具路径。主程序和测试均显式加入 `CONFIG+=uncompressed_resources`，与当前默认 raw 一致；部署显式关闭 UPX，复现当时仅由外层压缩的方案。zlib 仍可通过 `CONFIG+=compressed_resources` 显式选择。以下命令创建全新的独立目录，不覆盖旧包，不启动主程序：
 
 ```powershell
 $ErrorActionPreference = 'Stop'
@@ -498,8 +539,8 @@ try {
         } finally { Pop-Location }
     }
     $release = Join-Path $work 'deploy\OrangeToolsApp'
-    # 不加 -UseUpx；不改动已有 OrangeToolsApp 或原下载包
-    & (Join-Path $project 'deploy.ps1') -ExecutablePath (Join-Path $work 'app\release\Orange Tools.exe') -QtBinPath $qtBin -OutputDirectory $release
+    # 显式关闭默认 UPX；不改动已有 OrangeToolsApp 或原下载包
+    & (Join-Path $project 'deploy.ps1') -ExecutablePath (Join-Path $work 'app\release\Orange Tools.exe') -QtBinPath $qtBin -OutputDirectory $release -UseUpx:$false
     # 开发环境资源回归；显式写日志，避免 Windows 控制台不显示 Qt Test 输出
     $testLog = Join-Path $work 'regression.txt'
     & (Join-Path $work 'tests\release\ReadabilityTests.exe') -platform offscreen -o "$testLog,txt"
@@ -511,7 +552,7 @@ try {
 } finally { $env:PATH = $oldPath }
 ```
 
-对比其他候选时，A 的主程序/测试 qmake 命令均将 `CONFIG+=uncompressed_resources` 替换为 `CONFIG+=compressed_resources`，部署不加 UPX；C 保留显式不压资源配置，部署增加第 4 节所示 `-UseUpx -UpxPath $upx`。每个候选使用不同的工作目录和压缩包名称，包内均保持 `OrangeToolsApp`，打包参数不变。复现命令中的回归使用开发环境；当时验收还把对应测试程序和 Qt6Test.dll 临时放到每个候选目录，在隔离环境下测试，打包前已移除。
+对比其他候选时，A 的主程序/测试 qmake 命令均将 `CONFIG+=uncompressed_resources` 替换为 `CONFIG+=compressed_resources`，部署保留 `-UseUpx:$false`；C 保留 raw 资源配置，将部署参数改为 `-UseUpx -UpxPath $upx`。每个候选使用不同的工作目录和压缩包名称，包内均保持 `OrangeToolsApp`，打包参数不变。复现命令中的回归使用开发环境；当时验收还把对应测试程序和 Qt6Test.dll 临时放到每个候选目录，在隔离环境下测试，打包前已移除。
 
 早期下载优化实验目录（`build/download-opt-20261001-92ffa206/`、`build/default-download-20261001-b47a124b/`）已在 2026-10-22 目录整理中清理；实验结论保留，构建材料可按第 4、5 节重新生成。
 
@@ -522,10 +563,10 @@ try {
 默认部署后运行 `OrangeToolsApp/Orange Tools.exe`，分发整个 `OrangeToolsApp/`。如果仅为本地调试，需要在原 Release 输出目录直接双击运行，也可以在项目根目录执行：
 
 ```powershell
-.\deploy.ps1 -ExecutablePath '.\build\release-check\release\Orange Tools.exe' -QtBinPath 'D:\QT\6.11.2\mingw_64\bin' -OutputDirectory '.\build\release-check\release'
+.\deploy.ps1 -ExecutablePath '.\build\release-check\release\Orange Tools.exe' -QtBinPath 'D:\QT\6.11.2\mingw_64\bin' -OutputDirectory '.\build\release-check\release' -UseUpx:$false
 ```
 
-这会将运行库和插件部署到该 Release 目录，不启动主程序。构建目录还包含 `.o`、MOC/RCC 生成源码等中间文件，因此对外分发仍应使用独立的 `OrangeToolsApp/`。
+这会将运行库和插件部署到该 Release 目录，显式关闭 UPX 以保留原始构建产物，不启动主程序。构建目录还包含 `.o`、MOC/RCC 生成源码等中间文件，因此对外分发仍应使用独立的 `OrangeToolsApp/`。
 
 ## 5. 回归测试
 
@@ -535,7 +576,7 @@ try {
 
 `tests/configdownloadtests.cpp` 验证有界下载、原子替换、取消与无效内容保留原文件，以及后台任务去重、界面线程响应、订阅者销毁和退出等待；配置页的异步查找、解压及重复点击由设备操作测试中的假工具验证。
 
-`tests/readabilitytests.cpp` 验证 Orange Tools 应用名、公共菜单按钮的顺序/布局/样式、密码框外观、默认密码、空密码、错误后重试及三次错误退出，以及授权后沿用原密码框的后台准备、成功/失败收尾、重复提交与关闭拦截；另逐项读取资源清单，将内嵌资源的长度和 SHA-256 与原始文件比对，确认不同资源配置下内容保持一致。主程序和测试使用同一份 `resources.pri`，默认均以 zlib 压缩内嵌资源。测试仅在内存中读取/解压资源，或释放到显式隔离的项目 TEMP，不提取到运行目录、不启动主程序、不调用设备工具、不访问网络。
+`tests/readabilitytests.cpp` 验证 Orange Tools 应用名、公共菜单按钮的顺序/布局/样式、密码框外观、默认密码、空密码、错误后重试及三次错误退出，以及授权后沿用原密码框的后台准备、成功/失败收尾、重复提交与关闭拦截；另逐项读取资源清单，将内嵌资源的长度和 SHA-256 与原始文件比对，确认不同资源配置下内容保持一致。主程序和测试使用同一份 `resources.pri`，默认均为 raw 资源和双遍 RCC；测试构建本身不自动加 UPX。测试仅在内存中读取/解压资源，或释放到显式隔离的项目 TEMP，不提取到运行目录、不启动主程序、不调用设备工具、不访问网络。
 
 `tests/imagecomparetests.cpp` 覆盖镜像对比的纯逻辑：完全一致、同大小不同内容、1 MiB 块边界上的差异偏移、大小不同但前缀相同、空文件、同一路径、缺失文件/目录与取消，并核对哈希与 `QCryptographicHash` 的独立计算结果一致。`tests/screencasttests.cpp` 另验证配置页 2×2 入口布局、对话框的对比结果与错误提示，以及拖拽只接受单个本地文件。
 
@@ -721,7 +762,7 @@ pwsh -NoProfile -File .\scripts\check-workspace.ps1 -Strict
 
 **新入口是 `release.ps1`**：默认从当前工作树快照完整构建，比较四种单 EXE 候选，全部验证通过后更新本工作树 `OrangeToolsApp`，交付 `dist/OrangeTools-Single.exe` 和可选的 `.sha256`。不提交运行包、不自动推送、不覆盖已有交付文件；桌面工作目录 `D:\Users\Administrator\Desktop\新版本\OrangeToolsApp` 不会自动更新。
 
-接收者只需一个 EXE：包含现有离线工具、Qt 动态库、MinGW/bzip2 运行库及许可材料，不联网下载依赖，也不要求安装 PowerShell 或 7-Zip。**单文件指分发文件只有一个，不是零解压、零磁盘占用。**普通 qmake 构建现默认用 zlib 缩小程序文件夹；单 EXE 发布仍显式比较 raw/zlib 候选。`deploy.ps1`、旧 7z 入口和旧包的打包方式不变；没有改成静态 Qt。
+接收者只需一个 EXE：包含现有离线工具、Qt 动态库、MinGW/bzip2 运行库及许可材料，不联网下载依赖，也不要求安装 PowerShell 或 7-Zip。**单文件指分发文件只有一个，不是零解压、零磁盘占用。**日常 qmake + 部署使用 raw 资源和 UPX，由用户自行制作 RAR；本节主动调用的单 EXE 发布仍显式比较 raw/zlib 候选，并在内部基础部署时传入 `-UseUpx:$false`，避免提前加壳干扰比较。旧 7z 入口和旧包不变，没有改成静态 Qt。
 
 ### 10.1 脚本职责与复现
 

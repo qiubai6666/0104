@@ -6,7 +6,7 @@ param(
     [switch]$IncludeSoftwareOpenGL,
     [switch]$IncludeOptionalDependencies,
     [switch]$PreserveExistingFiles,
-    [switch]$UseUpx,
+    [switch]$UseUpx = $true,
     [string]$UpxPath,
     # Folder with libbz2-1.dll from the MinGW kit that linked the executable
     # (mingw64\opt\bin). Defaults to the g++ found on PATH.
@@ -18,6 +18,9 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'scripts\Protection.Common.ps1')
 
+if ($UseUpx -and $ProtectionManifestPath) {
+    throw 'Protected deployment must preserve its manifest hash. Pass -UseUpx:$false.'
+}
 if (-not (Test-Path -LiteralPath $ExecutablePath -PathType Leaf)) {
     throw "Release executable not found: $ExecutablePath. Build first or pass -ExecutablePath."
 }
@@ -70,7 +73,7 @@ $QtBinPath = (Resolve-Path -LiteralPath $QtBinPath).Path
 if ($UseUpx) {
     if ([string]::IsNullOrWhiteSpace($UpxPath)) {
         $upxCommand = Get-Command upx.exe -ErrorAction SilentlyContinue
-        if (-not $upxCommand) { throw 'UPX not found. Pass -UpxPath before deploying with -UseUpx.' }
+        if (-not $upxCommand) { throw 'UPX is enabled by default. Pass -UpxPath or use -UseUpx:$false for an unpacked deployment.' }
         $UpxPath = $upxCommand.Source
     }
     $UpxPath = (Resolve-Path -LiteralPath $UpxPath).Path

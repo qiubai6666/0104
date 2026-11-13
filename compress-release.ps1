@@ -2,7 +2,8 @@
 param(
     [string]$OutputDirectory = (Join-Path $PSScriptRoot 'OrangeToolsApp'),
     [string]$ExecutableName = 'Orange Tools.exe',
-    [string]$UpxPath
+    [string]$UpxPath,
+    [string]$ScratchDirectory
 )
 
 Set-StrictMode -Version Latest
@@ -55,10 +56,30 @@ function Get-PePayloadFingerprint([string]$Path) {
 # Keep signed Qt/Windows DLLs and embedded third-party tools untouched.
 $files = @($ExecutableName, 'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll')
 $workspace = [IO.Path]::GetFullPath($PSScriptRoot).TrimEnd('\')
-$scratch = [IO.Path]::GetFullPath((Join-Path $workspace ('build\upx-' + [Guid]::NewGuid().ToString('N'))))
-if (-not $scratch.StartsWith($workspace + '\', [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'UPX scratch directory is outside the project.'
+$tempRoot = Join-Path $workspace 'TEMP'
+if ([string]::IsNullOrWhiteSpace($ScratchDirectory)) {
+    $scratchParent = $tempRoot
+    if (-not [string]::IsNullOrWhiteSpace($env:TEMP)) {
+        $processTemp = [IO.Path]::GetFullPath($env:TEMP).TrimEnd('\')
+        if ($processTemp.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+            $scratchParent = $processTemp
+        }
+    }
+    $ScratchDirectory = Join-Path $scratchParent ('upx-' + [Guid]::NewGuid().ToString('N'))
 }
+$scratch = [IO.Path]::GetFullPath($ScratchDirectory).TrimEnd('\')
+if (-not $scratch.StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'UPX scratch directory must stay inside project TEMP.'
+}
+$ancestor = $scratch
+while ($ancestor) {
+    if ((Test-Path -LiteralPath $ancestor) -and
+        ((Get-Item -LiteralPath $ancestor -Force).Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        throw "UPX scratch path contains a symlink/junction: $ancestor"
+    }
+    $ancestor = Split-Path -Parent $ancestor
+}
+if (Test-Path -LiteralPath $scratch) { throw "Refusing to reuse UPX scratch directory: $scratch" }
 [IO.Directory]::CreateDirectory($scratch) | Out-Null
 $scratchFiles = @()
 $totalSaved = 0L

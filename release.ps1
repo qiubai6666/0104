@@ -148,7 +148,7 @@ try {
         Build-ReleaseProject (Join-Path $source ('tests\'+$deployment.Project)) $smokeBuild $config
         $smoke = Join-Path $smokeBuild ('release\'+$deployment.Target+'.exe')
         $deploy = Join-Path $work 'deployment'
-        & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $main -QtBinPath $QtBinPath -OutputDirectory $deploy -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @protection *> (Join-Path $work 'deploy.log')
+        & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $main -QtBinPath $QtBinPath -OutputDirectory $deploy -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @protection *> (Join-Path $work 'deploy.log')
         Add-ReleaseLicenses $PSScriptRoot $deploy $QtLicensePath $QtDocsPath $CompilerBinPath
         Test-ReleaseDeployment $deploy $QtBinPath $CompilerBinPath $smoke (Join-Path $source 'qiubai\icon.png') (Join-Path $work 'check')
         $builds[$variant] = [pscustomobject]@{ Main=$main; Deployment=$deploy; Smoke=$smoke; Protection=$protection }
@@ -179,7 +179,7 @@ try {
     # Update only this worktree; preserve unknown/user files and never touch the desktop checkout.
     $localRuntime = Join-Path $PSScriptRoot 'OrangeToolsApp'
     $selectedProtection = $selected.Protection
-    & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $selected.Main -QtBinPath $QtBinPath -OutputDirectory $localRuntime -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @selectedProtection *> (Join-Path $stage 'local-deploy.log')
+    & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $selected.Main -QtBinPath $QtBinPath -OutputDirectory $localRuntime -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @selectedProtection *> (Join-Path $stage 'local-deploy.log')
     $runtimeSource = if ($Format -eq 'SingleExe') { Join-Path $winner.Stage 'payload' } else { $selected.Deployment }
     foreach ($file in Get-ReleaseManifest $runtimeSource) {
         $target = Join-Path $localRuntime $file.Path

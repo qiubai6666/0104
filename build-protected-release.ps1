@@ -61,7 +61,7 @@ try {
         $smoke = Join-Path $smokeBuild ('release\'+$deployment.Target+'.exe')
         $runtime = Join-Path $work 'deployment'
         & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $exe -QtBinPath $QtBinPath -OutputDirectory $runtime `
-            -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @protection *> (Join-Path $work 'deploy.log')
+            -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @protection *> (Join-Path $work 'deploy.log')
         Add-ReleaseLicenses $source $runtime $QtLicensePath $QtDocsPath $CompilerBinPath
         Assert-ReleasePayload $runtime
         Test-ReleaseDeployment $runtime $QtBinPath $CompilerBinPath $smoke (Join-Path $source 'qiubai\icon.png') (Join-Path $work 'check')
@@ -81,7 +81,7 @@ try {
     $proof = $selected.Protection
     $output = Join-Path $PSScriptRoot 'OrangeToolsApp'
     & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $selected.Exe -QtBinPath $QtBinPath -OutputDirectory $output `
-        -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles @proof *> (Join-Path $stage 'local-deploy.log')
+        -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @proof *> (Join-Path $stage 'local-deploy.log')
     # Copy only verified formal members, preserving all unknown/config/data files.
     foreach ($file in Get-ReleaseManifest $selected.Runtime) {
         $target = Join-Path $output $file.Path
