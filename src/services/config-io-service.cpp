@@ -1,11 +1,14 @@
 #include "config-io-service.h"
 #include "downloadfilewriter.h"
+#include <QCache>
 #include <QCoreApplication>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QMap>
+#include <QMutex>
+#include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QPointer>
@@ -20,6 +23,7 @@ struct Subscriber {
     QObject *identity = nullptr; // Compared only; never dereferenced after destruction.
     Service::Completed completed;
     Service::Progress progress;
+    Service::Status status;
     QMetaObject::Connection destroyed;
 };
 struct Job {
@@ -80,6 +84,81 @@ Service::Result cancelledResult()
     result.error = QStringLiteral("操作已取消");
     return result;
 }
+struct CachedExecutable {
+    QString directory;
+    QString path;
+};
+struct ExecutableCache {
+    QMutex mutex;
+    QCache<QString, CachedExecutable> entries{64};
+    quint64 revision = 0;
+};
+ExecutableCache &executableCache()
+{
+    static ExecutableCache cache;
+    return cache;
+}
+QString normalizedDirectory(const QString &directory)
+{
+    return QDir::cleanPath(QDir::fromNativeSeparators(QFileInfo(directory).absoluteFilePath()));
+}
+QString executableCacheKey(const QString &directory, const QString &name)
+{
+    return directory.toCaseFolded() + '\n' + name.toCaseFolded();
+}
+bool safeCachedExecutable(const QString &directory, const QString &path, const QString &name)
+{
+    const QFileInfo file(path);
+    if (!file.isFile() || file.isSymLink() || file.isJunction()
+        || file.fileName().compare(name, Qt::CaseInsensitive)) return false;
+    QString parent = normalizedDirectory(file.absolutePath());
+    const QString prefix = directory.endsWith('/') ? directory : directory + '/';
+    if (parent.compare(directory, Qt::CaseInsensitive)
+        && !parent.startsWith(prefix, Qt::CaseInsensitive)) return false;
+    while (true) {
+        const QFileInfo info(parent);
+        if (!info.isDir() || info.isSymLink() || info.isJunction()) return false;
+        if (!parent.compare(directory, Qt::CaseInsensitive)) return true;
+        parent = QFileInfo(parent).absolutePath();
+    }
+}
+QString cachedExecutable(const QString &directory, const QString &name)
+{
+    auto &cache = executableCache();
+    const QString key = executableCacheKey(directory, name);
+    QString path;
+    {
+        QMutexLocker lock(&cache.mutex);
+        if (const auto *entry = cache.entries.object(key)) path = entry->path;
+    }
+    if (path.isEmpty() || safeCachedExecutable(directory, path, name)) return path;
+    QMutexLocker lock(&cache.mutex);
+    cache.entries.remove(key);
+    return {};
+}
+quint64 executableCacheRevision()
+{
+    auto &cache = executableCache();
+    QMutexLocker lock(&cache.mutex);
+    return cache.revision;
+}
+void rememberExecutable(const QString &directory, const QString &name, const QString &path, quint64 revision)
+{
+    auto &cache = executableCache();
+    QMutexLocker lock(&cache.mutex);
+    if (cache.revision != revision) return;
+    cache.entries.insert(executableCacheKey(directory, name), new CachedExecutable{directory, path});
+}
+void forgetExecutables(const QString &directory)
+{
+    auto &cache = executableCache();
+    QMutexLocker lock(&cache.mutex);
+    ++cache.revision;
+    const auto keys = cache.entries.keys();
+    for (const auto &key : keys)
+        if (!cache.entries.object(key)->directory.compare(directory, Qt::CaseInsensitive))
+            cache.entries.remove(key);
+}
 bool removeTree(const QString &path, const Service::Cancel &cancel)
 {
     if (cancel) return false;
@@ -96,7 +175,15 @@ bool removeTree(const QString &path, const Service::Cancel &cancel)
 }
 
 bool ConfigIoService::start(const QString &key, QObject *owner, Work work,
-                            Completed completed, Progress progress, const QString &identity)
+                            Completed completed, Progress progress, const QString &identity, Status status)
+{
+    return start(key, owner,
+        StatusWork([work = std::move(work)](const Cancel &cancel, const Progress &report, const Status &) {
+            return work(cancel, report);
+        }), std::move(completed), std::move(progress), identity, std::move(status));
+}
+bool ConfigIoService::start(const QString &key, QObject *owner, StatusWork work,
+                            Completed completed, Progress progress, const QString &identity, Status status)
 {
     auto *state = coordinator();
     if (!state->open || !owner || key.isEmpty()) return false;
@@ -114,6 +201,7 @@ bool ConfigIoService::start(const QString &key, QObject *owner, Work work,
     subscriber.identity = owner;
     subscriber.completed = std::move(completed);
     subscriber.progress = std::move(progress);
+    subscriber.status = std::move(status);
     const std::weak_ptr<Job> weak = job;
     subscriber.destroyed = QObject::connect(owner, &QObject::destroyed, state, [weak, owner] {
         if (const auto pending = weak.lock()) {
@@ -137,7 +225,15 @@ bool ConfigIoService::start(const QString &key, QObject *owner, Work work,
                     if (state->open && !job->cancel && listener.owner && listener.progress) listener.progress(done, total);
             }, Qt::QueuedConnection);
         };
-        job->result = job->cancel ? cancelledResult() : work(job->cancel, report);
+        const Status reportStatus = [state, job](Phase phase) {
+            QMetaObject::invokeMethod(state, [state, job, phase] {
+                if (!state->open || job->cancel) return;
+                const auto subscribers = job->subscribers;
+                for (const auto &listener : subscribers)
+                    if (state->open && !job->cancel && listener.owner && listener.status) listener.status(phase);
+            }, Qt::QueuedConnection);
+        };
+        job->result = job->cancel ? cancelledResult() : work(job->cancel, report, reportStatus);
         if (job->cancel) job->result = cancelledResult();
     });
     QObject::connect(job->thread, &QThread::finished, state, [state, job] { state->finish(job); });
@@ -156,7 +252,7 @@ void ConfigIoService::shutdown(QObject *context, std::function<void()> completed
 }
 
 ConfigIoService::Result ConfigIoService::download(const QUrl &url, const QString &path,
-    const QString &type, const Cancel &cancel, const Progress &progress)
+    const QString &type, const Cancel &cancel, const Progress &progress, const Status &status)
 {
     if (cancel) return cancelledResult();
     Result result;
@@ -178,6 +274,8 @@ ConfigIoService::Result ConfigIoService::download(const QUrl &url, const QString
     request.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::NoLessSafeRedirectPolicy);
     request.setAttribute(QNetworkRequest::Http2AllowedAttribute, false);
     request.setAttribute(QNetworkRequest::CacheLoadControlAttribute, QNetworkRequest::PreferNetwork);
+    if (status) status(Phase::Connecting);
+    if (cancel) return cancelledResult();
     QNetworkReply *reply = manager.get(request);
     writer.attach(reply);
     // Stack ownership keeps destruction on this worker, before its thread ends.
@@ -190,6 +288,7 @@ ConfigIoService::Result ConfigIoService::download(const QUrl &url, const QString
     if (progress) QObject::connect(reply, &QNetworkReply::downloadProgress, &loop, progress);
     cancellation.start();
     if (!reply->isFinished()) loop.exec();
+    if (status && !cancel) status(Phase::CheckingFile);
     result.error = writer.finish(type);
     result.bytes = writer.bytesWritten();
     result.timedOut = writer.timedOut();
@@ -208,20 +307,45 @@ ConfigIoService::Result ConfigIoService::findExecutable(const QString &directory
 {
     Result result;
     if (cancel) return cancelledResult();
-    const QFileInfo root(directory);
+    const QString rootPath = normalizedDirectory(directory);
+    const QFileInfo root(rootPath);
     if (!root.isDir() || root.isSymLink() || root.isJunction()) return result;
+    const QFileInfo direct(QDir(rootPath).filePath(name));
+    if (!direct.absolutePath().compare(rootPath, Qt::CaseInsensitive)
+        && direct.isFile() && !direct.isSymLink() && !direct.isJunction()) {
+        QDirIterator matches(rootPath, {name}, QDir::Files | QDir::NoDotAndDotDot);
+        while (matches.hasNext()) {
+            if (cancel) return cancelledResult();
+            const QString path = matches.next();
+            const QFileInfo info = matches.fileInfo();
+            if (!info.isSymLink() && !info.isJunction()
+                && !info.fileName().compare(name, Qt::CaseInsensitive)) {
+                result.path = path;
+                return result;
+            }
+        }
+    }
+    result.path = cachedExecutable(rootPath, name);
+    if (!result.path.isEmpty()) return cancel ? cancelledResult() : result;
+    const quint64 revision = executableCacheRevision();
     // Explicit traversal checks junctions too; QFileInfo::isSymLink alone does
     // not cover every Windows directory reparse point.
-    QStringList pending{directory};
+    QStringList pending{rootPath};
     while (!pending.isEmpty()) {
         if (cancel) return cancelledResult();
-        QDirIterator entries(pending.takeLast(), QDir::AllEntries | QDir::NoDotAndDotDot);
+        const QString current = pending.takeLast();
+        // A target below this directory cannot improve the shortest path.
+        if (!result.path.isEmpty() && current.size() + 1 + name.size() >= result.path.size()) continue;
+        QDirIterator entries(current, QDir::AllEntries | QDir::NoDotAndDotDot);
         while (entries.hasNext()) {
             if (cancel) return cancelledResult();
             const QString path = entries.next();
             const QFileInfo info = entries.fileInfo();
             if (info.isSymLink() || info.isJunction()) continue;
-            if (info.isDir()) { pending.append(path); continue; }
+            if (info.isDir()) {
+                if (result.path.isEmpty() || path.size() + 1 + name.size() < result.path.size()) pending.append(path);
+                continue;
+            }
             if (!info.isFile()) continue;
             if (result.programs.size() < 5 && info.suffix().compare("exe", Qt::CaseInsensitive) == 0)
                 result.programs.append(info.fileName());
@@ -229,11 +353,15 @@ ConfigIoService::Result ConfigIoService::findExecutable(const QString &directory
                 (result.path.isEmpty() || path.size() < result.path.size())) result.path = path;
         }
     }
+    if (cancel) return cancelledResult();
+    if (!result.path.isEmpty()) rememberExecutable(rootPath, name, result.path, revision);
     return result;
 }
 ConfigIoService::Result ConfigIoService::prepareDirectory(const QString &directory, const Cancel &cancel)
 {
     Result result;
+    if (cancel) return cancelledResult();
+    forgetExecutables(normalizedDirectory(directory));
     if (!removeTree(directory, cancel) || cancel) {
         if (cancel) return cancelledResult();
         result.error = QStringLiteral("无法清理旧文件，请先关闭正在运行的工具后重试。\n") + directory;
@@ -242,15 +370,18 @@ ConfigIoService::Result ConfigIoService::prepareDirectory(const QString &directo
 }
 ConfigIoService::Result ConfigIoService::resolveTool(const QUrl &url, const QString &path,
     const QString &type, const QString &directory, const QString &name,
-    const Cancel &cancel, const Progress &progress)
+    const Cancel &cancel, const Progress &progress, const Status &status)
 {
     if (cancel) return cancelledResult();
     Result result;
     if (QFile::exists(path)) {
         if (type == "zip") {
+            if (status) status(Phase::FindingExecutable);
             result = findExecutable(directory, name, cancel);
             if (result.cancelled || !result.path.isEmpty()) return result;
         }
+        if (status) status(Phase::CheckingFile);
+        if (cancel) return cancelledResult();
         if (hasExpectedSignature(path, type)) {
             result.path = path;
             result.needsExtraction = type == "zip";
@@ -258,7 +389,7 @@ ConfigIoService::Result ConfigIoService::resolveTool(const QUrl &url, const QStr
         }
     }
     // Keep any old file until the complete replacement passes validation.
-    result = download(url, path, type, cancel, progress);
+    result = download(url, path, type, cancel, progress, status);
     result.needsExtraction = type == "zip";
     return result;
 }

@@ -331,17 +331,33 @@ void ConfigWindow::downloadFile(int id, bool retry)
 
     activeDownloadPaths[id] = filePath;
     if (id >= 1 && id <= buttons.size()) {
-        buttons[id - 1]->setText("检查中...");
+        buttons[id - 1]->setText("准备中...");
         buttons[id - 1]->setEnabled(false);
     }
     const QString outputDir = extractionDirectory(id);
     if (!ConfigIoService::start("tool:" + filePath, this,
-        [url, filePath, outputDir, entry](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
-            return ConfigIoService::resolveTool(url, filePath, entry.fileType, outputDir, entry.fileName, cancel, progress);
+        [url, filePath, outputDir, entry](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress,
+                                        const ConfigIoService::Status &status) {
+            return ConfigIoService::resolveTool(url, filePath, entry.fileType, outputDir, entry.fileName, cancel, progress, status);
         }, [this, id, entry](const ConfigIoService::Result &result) {
             onFileDownloadFinished(id, entry, result);
         }, [this, id](qint64 done, qint64 total) { onDownloadProgress(id, done, total); },
-        entry.url + "|" + entry.fileType + "|" + entry.fileName)) {
+        entry.url + "|" + entry.fileType + "|" + entry.fileName,
+        [this, id](ConfigIoService::Phase phase) {
+            if (!ConfigIoService::accepting() || !activeDownloadPaths.contains(id)
+                || id < 1 || id > buttons.size()) return;
+            switch (phase) {
+            case ConfigIoService::Phase::FindingExecutable:
+                buttons[id - 1]->setText("查找程序...");
+                break;
+            case ConfigIoService::Phase::Connecting:
+                buttons[id - 1]->setText("连接下载...");
+                break;
+            case ConfigIoService::Phase::CheckingFile:
+                buttons[id - 1]->setText("检查文件...");
+                break;
+            }
+        })) {
         restoreDownloadButton(id);
     }
 }

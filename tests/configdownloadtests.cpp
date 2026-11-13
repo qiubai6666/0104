@@ -10,7 +10,13 @@
 #include <QTcpServer>
 #include <QTcpSocket>
 #include <QNetworkProxy>
+#include <QProcess>
+#include <QProcessEnvironment>
+#include <QScopeGuard>
 #include <memory>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 
 // Produces bytes on demand rather than storing a complete test response.
 class GeneratedReply : public QNetworkReply
@@ -68,6 +74,13 @@ private slots:
     void cancelledBeforeCommitPreservesExistingFile();
     void invalidSignaturePreservesExistingFile();
     void workRunsOffUiAndFindsOnlyRequestedTool();
+    void lookupPreservesShortestPathAndCaseInsensitiveName();
+    void cachedLookupRecoversAfterTargetMoves();
+    void cachedLookupRejectsReplacedDirectoryLink();
+    void directoryPreparationInvalidatesCachedLookup();
+    void cancelledLookupDoesNotReturnCachedProgram();
+    void resolveToolReportsOfflinePhases();
+    void statusCallbacksShareWorkAndRespectOwnerLifetime();
     void matchingLookupSharesWorkAndSurvivesOneOwner();
     void destroyedOwnerCancelsWorkWithoutCallback();
     void cancelledDirectoryPreparationPreservesFiles();
@@ -269,6 +282,213 @@ void ConfigDownloadTests::workRunsOffUiAndFindsOnlyRequestedTool()
     QVERIFY(!ConfigIoService::hasPendingTasks());
 }
 
+void ConfigDownloadTests::lookupPreservesShortestPathAndCaseInsensitiveName()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-shortest-XXXXXX");
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    QVERIFY(QDir().mkpath(app + "/a-longer-directory"));
+    QVERIFY(QDir().mkpath(app + "/z"));
+    oldFile(app + "/a-longer-directory/tool.exe");
+    oldFile(app + "/z/tool.exe");
+    oldFile(dir.filePath("tool.exe"));
+    ConfigIoService::Cancel cancel{false};
+    const auto nested = ConfigIoService::findExecutable(app, "TOOL.EXE", cancel);
+    QCOMPARE(nested.path, app + "/z/tool.exe");
+
+    // A root program takes precedence even after a nested path was cached.
+    oldFile(app + "/tool.exe");
+    const auto direct = ConfigIoService::findExecutable(app, "ToOl.ExE", cancel);
+    QCOMPARE(direct.path, app + "/tool.exe");
+    const auto missing = ConfigIoService::findExecutable(app, "missing.exe", cancel);
+    QVERIFY(missing.path.isEmpty());
+    QVERIFY(missing.programs.contains("tool.exe"));
+}
+
+void ConfigDownloadTests::cachedLookupRecoversAfterTargetMoves()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-relocated-XXXXXX");
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    QVERIFY(QDir().mkpath(app + "/old"));
+    oldFile(app + "/old/tool.exe");
+    ConfigIoService::Cancel cancel{false};
+    QCOMPARE(ConfigIoService::findExecutable(app, "tool.exe", cancel).path,
+             app + "/old/tool.exe");
+    QVERIFY(QDir().mkpath(app + "/new/location"));
+    QVERIFY(QFile::rename(app + "/old/tool.exe", app + "/new/location/tool.exe"));
+    QCOMPARE(ConfigIoService::findExecutable(app, "TOOL.EXE", cancel).path,
+             app + "/new/location/tool.exe");
+    QVERIFY(QFile::remove(app + "/new/location/tool.exe"));
+    QVERIFY(ConfigIoService::findExecutable(app, "tool.exe", cancel).path.isEmpty());
+}
+
+void ConfigDownloadTests::cachedLookupRejectsReplacedDirectoryLink()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-cache-link-XXXXXX");
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    const QString link = app + "/nested";
+    const QString outside = dir.filePath("outside");
+    QVERIFY(QDir().mkpath(link));
+    QVERIFY(QDir().mkpath(outside));
+    oldFile(link + "/tool.exe");
+    oldFile(outside + "/tool.exe");
+    ConfigIoService::Cancel cancel{false};
+    QCOMPARE(ConfigIoService::findExecutable(app, "tool.exe", cancel).path, link + "/tool.exe");
+    QVERIFY(QFile::remove(link + "/tool.exe"));
+    QVERIFY(QDir().rmdir(link));
+
+    const auto removeLink = [&] {
+        const QFileInfo info(link);
+        if (!info.exists() && !info.isSymLink() && !info.isJunction()) return true;
+        bool removed = false;
+#ifdef Q_OS_WIN
+        if (info.isJunction())
+            removed = RemoveDirectoryW(reinterpret_cast<LPCWSTR>(QDir::toNativeSeparators(link).utf16()));
+#else
+        if (info.isSymLink()) removed = QFile::remove(link);
+#endif
+        // Never let recursive fixture cleanup traverse a link whose removal failed.
+        if (!removed) dir.setAutoRemove(false);
+        return removed;
+    };
+    const auto cleanup = qScopeGuard([&] { removeLink(); });
+#ifdef Q_OS_WIN
+    QProcess create;
+    auto environment = QProcessEnvironment::systemEnvironment();
+    environment.insert("ORANGE_TEST_LINK", QDir::toNativeSeparators(link));
+    environment.insert("ORANGE_TEST_TARGET", QDir::toNativeSeparators(outside));
+    create.setProcessEnvironment(environment);
+    create.setProcessChannelMode(QProcess::MergedChannels);
+    create.start("pwsh.exe", {"-NoProfile", "-NonInteractive", "-Command",
+        "$ErrorActionPreference = 'Stop'; New-Item -ItemType Junction -Path $env:ORANGE_TEST_LINK "
+        "-Target $env:ORANGE_TEST_TARGET | Out-Null"});
+    QVERIFY(create.waitForFinished(10000));
+    QVERIFY2(create.exitStatus() == QProcess::NormalExit && create.exitCode() == 0,
+             create.readAll().constData());
+    QVERIFY(QFileInfo(link).isJunction());
+#else
+    QVERIFY(QFile::link(outside, link));
+#endif
+    const auto rejected = ConfigIoService::findExecutable(app, "tool.exe", cancel);
+    QVERIFY(removeLink());
+    QVERIFY(rejected.path.isEmpty());
+    QCOMPARE(contents(outside + "/tool.exe"), QByteArray("keep old file"));
+    QVERIFY(QDir().mkpath(app + "/safe"));
+    oldFile(app + "/safe/tool.exe");
+    QCOMPARE(ConfigIoService::findExecutable(app, "tool.exe", cancel).path, app + "/safe/tool.exe");
+}
+
+void ConfigDownloadTests::directoryPreparationInvalidatesCachedLookup()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-cache-reset-XXXXXX");
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    QVERIFY(QDir().mkpath(app + "/old-location"));
+    oldFile(app + "/old-location/tool.exe");
+    ConfigIoService::Cancel cancel{false};
+    QCOMPARE(ConfigIoService::findExecutable(app, "tool.exe", cancel).path,
+             app + "/old-location/tool.exe");
+    QVERIFY(ConfigIoService::prepareDirectory(app, cancel).error.isEmpty());
+    QVERIFY(QDir(app).isEmpty());
+    // Recreating the cached path must not hide a better match in the new package.
+    QVERIFY(QDir().mkpath(app + "/old-location"));
+    QVERIFY(QDir().mkpath(app + "/new"));
+    oldFile(app + "/old-location/tool.exe");
+    oldFile(app + "/new/tool.exe");
+    QCOMPARE(ConfigIoService::findExecutable(app, "tool.exe", cancel).path,
+             app + "/new/tool.exe");
+}
+
+void ConfigDownloadTests::cancelledLookupDoesNotReturnCachedProgram()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-cache-cancel-XXXXXX");
+    QVERIFY(dir.isValid());
+    QVERIFY(QDir().mkpath(dir.filePath("app/nested")));
+    oldFile(dir.filePath("app/nested/tool.exe"));
+    ConfigIoService::Cancel cancel{false};
+    QVERIFY(!ConfigIoService::findExecutable(dir.filePath("app"), "tool.exe", cancel).path.isEmpty());
+    cancel = true;
+    const auto result = ConfigIoService::findExecutable(dir.filePath("app"), "tool.exe", cancel);
+    QVERIFY(result.cancelled);
+    QVERIFY(result.path.isEmpty());
+}
+
+void ConfigDownloadTests::resolveToolReportsOfflinePhases()
+{
+    QTemporaryDir dir(QDir::tempPath() + "/config-phases-XXXXXX");
+    QVERIFY(dir.isValid());
+    const QString archive = dir.filePath("tool.zip");
+    QFile file(archive);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("PK archive"), qint64(10));
+    file.close();
+    const QString app = dir.filePath("app");
+    ConfigIoService::Cancel cancel{false};
+    using Phase = ConfigIoService::Phase;
+    QList<Phase> phases;
+    const auto status = [&](Phase phase) { phases.append(phase); };
+    const QUrl url("https://example.test/tool");
+    auto result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
+    QVERIFY(result.error.isEmpty());
+    QVERIFY(result.needsExtraction);
+    QCOMPARE(result.path, archive);
+    QCOMPARE(phases, QList<Phase>({Phase::FindingExecutable, Phase::CheckingFile}));
+
+    QVERIFY(QDir().mkpath(app + "/nested"));
+    oldFile(app + "/nested/tool.exe");
+    phases.clear();
+    result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
+    QVERIFY(result.error.isEmpty());
+    QVERIFY(!result.needsExtraction);
+    QCOMPARE(result.path, app + "/nested/tool.exe");
+    QCOMPARE(phases, QList<Phase>({Phase::FindingExecutable}));
+
+    phases.clear();
+    cancel = true;
+    result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
+    QVERIFY(result.cancelled);
+    QVERIFY(phases.isEmpty());
+}
+
+void ConfigDownloadTests::statusCallbacksShareWorkAndRespectOwnerLifetime()
+{
+    auto release = std::make_shared<QSemaphore>();
+    auto runs = std::make_shared<std::atomic_int>(0);
+    auto *first = new QObject;
+    QObject second;
+    bool firstCalled = false, done = false, onUiThread = true;
+    QThread *ui = QThread::currentThread();
+    QList<ConfigIoService::Phase> phases;
+    const ConfigIoService::StatusWork work = [=](const ConfigIoService::Cancel &cancel,
+        const ConfigIoService::Progress &, const ConfigIoService::Status &status) {
+        ++*runs;
+        while (!cancel && !release->tryAcquire(1, 10)) {}
+        status(ConfigIoService::Phase::FindingExecutable);
+        status(ConfigIoService::Phase::CheckingFile);
+        return ConfigIoService::Result();
+    };
+    QVERIFY(ConfigIoService::start("shared-status", first, work,
+        [&](const ConfigIoService::Result &) { firstCalled = true; }, {}, "same-config",
+        [&](ConfigIoService::Phase) { firstCalled = true; }));
+    QVERIFY(ConfigIoService::start("shared-status", &second, work,
+        [&](const ConfigIoService::Result &) { done = true; }, {}, "same-config",
+        [&](ConfigIoService::Phase phase) {
+            onUiThread &= QThread::currentThread() == ui;
+            phases.append(phase);
+        }));
+    delete first;
+    release->release();
+    QTRY_VERIFY_WITH_TIMEOUT(done, 2000);
+    QCOMPARE(runs->load(), 1);
+    QVERIFY(!firstCalled);
+    QVERIFY(onUiThread);
+    QCOMPARE(phases, QList<ConfigIoService::Phase>({ConfigIoService::Phase::FindingExecutable,
+                                                 ConfigIoService::Phase::CheckingFile}));
+    QVERIFY(!ConfigIoService::hasPendingTasks());
+}
+
 void ConfigDownloadTests::matchingLookupSharesWorkAndSurvivesOneOwner()
 {
     auto release = std::make_shared<QSemaphore>();
@@ -353,11 +573,15 @@ void ConfigDownloadTests::realNetworkWorkerCancelsWithoutUiBlocking()
         QStringLiteral("127.0.0.1"), proxy.serverPort()));
     auto *owner = new QObject;
     bool callback = false;
+    bool connecting = false;
     QVERIFY(ConfigIoService::start("real-network", owner,
-        [path](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress) {
-            return ConfigIoService::download(QUrl("https://example.test/tool"), path, "exe", cancel, progress);
-        }, [&](const ConfigIoService::Result &) { callback = true; }));
+        [path](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress,
+               const ConfigIoService::Status &status) {
+            return ConfigIoService::download(QUrl("https://example.test/tool"), path, "exe", cancel, progress, status);
+        }, [&](const ConfigIoService::Result &) { callback = true; }, {}, {},
+        [&](ConfigIoService::Phase phase) { connecting |= phase == ConfigIoService::Phase::Connecting; }));
     QTRY_VERIFY_WITH_TIMEOUT(proxy.hasPendingConnections(), 3000);
+    QVERIFY(connecting);
     QScopedPointer<QTcpSocket> peer(proxy.nextPendingConnection());
     QVERIFY(peer);
     bool heartbeat = false;
@@ -391,7 +615,7 @@ void ConfigDownloadTests::shutdownWaitsForWorkerAndRejectsNewWork()
     ConfigIoService::shutdown(this, [&] { drained = true; });
     ConfigIoService::shutdown(this, [&] { secondWaiter = true; });
     QVERIFY(!ConfigIoService::accepting());
-    QVERIFY(!ConfigIoService::start("rejected", this, {}, {}));
+    QVERIFY(!ConfigIoService::start("rejected", this, ConfigIoService::Work{}, {}));
     QTRY_VERIFY_WITH_TIMEOUT(cancelled->load(), 1000);
     QVERIFY(!drained);
     QVERIFY(ConfigIoService::hasPendingTasks());

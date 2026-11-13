@@ -21,25 +21,32 @@ public:
         bool cancelled = false;
         bool needsExtraction = false;
     };
+    enum class Phase { FindingExecutable, Connecting, CheckingFile };
     using Cancel = std::atomic_bool;
     using Progress = std::function<void(qint64, qint64)>;
+    using Status = std::function<void(Phase)>;
     using Work = std::function<Result(const Cancel &, const Progress &)>;
+    using StatusWork = std::function<Result(const Cancel &, const Progress &, const Status &)>;
     using Completed = std::function<void(const Result &)>;
 
     // Matching keys share one operation. Destroying an owner removes only its
     // subscription; an operation with no remaining subscribers is cancelled.
     static bool start(const QString &key, QObject *owner, Work work,
-                      Completed completed, Progress progress = {}, const QString &identity = {});
+                      Completed completed, Progress progress = {}, const QString &identity = {}, Status status = {});
+    static bool start(const QString &key, QObject *owner, StatusWork work,
+                      Completed completed, Progress progress = {}, const QString &identity = {}, Status status = {});
     static bool accepting();
     static bool hasPendingTasks();
     // Idempotent, also covers preload. Completion means all threads were joined.
     static void shutdown(QObject *context, std::function<void()> completed);
 
     static Result download(const QUrl &url, const QString &path, const QString &type,
-                           const Cancel &cancel, const Progress &progress);
+                           const Cancel &cancel, const Progress &progress, const Status &status = {});
     static Result resolveTool(const QUrl &url, const QString &path, const QString &type,
                               const QString &directory, const QString &name,
-                              const Cancel &cancel, const Progress &progress);
+                              const Cancel &cancel, const Progress &progress, const Status &status = {});
+    // Root targets take precedence. Successful nested lookups are reused until
+    // the path becomes invalid or prepareDirectory resets the extraction root.
     static Result findExecutable(const QString &directory, const QString &name,
                                  const Cancel &cancel);
     static Result prepareDirectory(const QString &directory, const Cancel &cancel);
