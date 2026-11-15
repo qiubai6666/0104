@@ -19,6 +19,14 @@
       "license": "NOTICE.txt"
     },
     {
+      "id": "fastboot",
+      "version": "35.0.2-eng.a1.00000000.000000",
+      "architecture": "x86",
+      "source": "C:\\Users\\Administrator\\AppData\\Local\\Temp\\~5206009063818497279\\platform-tools\\fastboot.exe",
+      "sourceSha256": "77D44117BF98B9716E2BD28FBD148EE34AB22E560FBB9C146FE39E4381BCCEA4",
+      "buildProvenanceVerified": false
+    },
+    {
       "id": "lpmake",
       "version": null,
       "architecture": "x86",
@@ -48,8 +56,8 @@
     },
     {
       "path": "bin/README.md",
-      "bytes": 2499,
-      "sha256": "D77CF29CB2ED676E51F7553EA90B509D9973145A7BB7412992283CE5B6EC53CA"
+      "bytes": 3313,
+      "sha256": "9D31BF44FCEA8F27059B1377A0A446DB27F43D47958621BE4B6F2EBEF12AC735"
     },
     {
       "path": "bin/lpmake/LICENSE-AOSP.txt",
@@ -88,8 +96,8 @@
     },
     {
       "path": "fastboot.exe",
-      "bytes": 2429080,
-      "sha256": "B2D9CBFF4CE9AE7EB448CFC831BAFC867935F50F5BE38F8F81057FD7EB3B8D86"
+      "bytes": 1866752,
+      "sha256": "77D44117BF98B9716E2BD28FBD148EE34AB22E560FBB9C146FE39E4381BCCEA4"
     },
     {
       "path": "hprof-conv.exe",

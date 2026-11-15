@@ -426,7 +426,8 @@ private slots:
     QTest::addColumn<int>("code");
     QTest::addColumn<QByteArray>("expected");
     QTest::newRow("fastboot-version-only")
-        << "fastboot" << QStringList{"--version"} << 0 << QByteArray("37.0.1");
+        << "fastboot" << QStringList{"--version"} << 0
+        << QByteArray("35.0.2-eng.a1.00000000.000000");
     QTest::newRow("adb-version-no-server")
         << "adb" << QStringList{"version"} << 0 << QByteArray("37.0.1");
     QTest::newRow("7zip-format-library")
