@@ -206,7 +206,7 @@ bool ScreenCastController::startScrcpyProcess()
     if (m_process != process || m_state != Starting) return false;
     m_startTimer.start();
     m_scrcpyError.clear();
-    QStringList arguments{"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
+    QStringList arguments{"--always-on-top", "--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
     if (m_audioDisabled) arguments << "--no-audio";
     process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"), arguments);
     return true;

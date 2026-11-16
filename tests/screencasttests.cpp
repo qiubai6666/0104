@@ -625,7 +625,7 @@ private slots:
         menu.buttons[MenuWidget::ScreenCast]->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
-        QCOMPARE(scrcpyCommands().first(), QJsonArray({"scrcpy", "--max-size", "1024",
+        QCOMPARE(scrcpyCommands().first(), QJsonArray({"scrcpy", "--always-on-top", "--max-size", "1024",
             "--video-bit-rate", "4M", "--serial", "PHONE_B"}));
 
         menu.buttons[MenuWidget::ScreenCast]->click();
@@ -850,7 +850,7 @@ private slots:
         button->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
-        QCOMPARE(scrcpyCommands().first(), QJsonArray({"scrcpy", "--max-size", "1024", "--video-bit-rate", "4M", "--serial", "PHONE_A"}));
+        QCOMPARE(scrcpyCommands().first(), QJsonArray({"scrcpy", "--always-on-top", "--max-size", "1024", "--video-bit-rate", "4M", "--serial", "PHONE_A"}));
         QVERIFY(button->text().isEmpty());
         QVERIFY(!button->icon().isNull());
         QVERIFY(!menu.screenCastSpinnerTimer->isActive());
@@ -1471,7 +1471,7 @@ private slots:
         manager->setDetectedDevice(DeviceManager::ADB, "PHONE_B");
         QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 2, 1500);
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
-        QVERIFY(scrcpyCommands().contains(QJsonArray{"scrcpy", "--max-size", "1024",
+        QVERIFY(scrcpyCommands().contains(QJsonArray{"scrcpy", "--always-on-top", "--max-size", "1024",
             "--video-bit-rate", "4M", "--serial", "PHONE_B"}));
     }
     void processExitAutomaticallyRestarts_data() {
@@ -1579,7 +1579,7 @@ private slots:
         DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, returningSerial);
         QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 2);
-        QVERIFY(scrcpyCommands().contains(QJsonArray{"scrcpy", "--max-size", "1024",
+        QVERIFY(scrcpyCommands().contains(QJsonArray{"scrcpy", "--always-on-top", "--max-size", "1024",
             "--video-bit-rate", "4M", "--serial", returningSerial}));
     }
     void leaseDefersStartAndDoesNotBlockStop() {
@@ -1869,7 +1869,7 @@ private slots:
         QVERIFY(page->m_view == WirelessCastWindow::View::Streaming);
         QTRY_COMPARE(scrcpyCommands().size(), 1);
         QCOMPARE(scrcpyCommands().first(),
-                 QJsonArray({"scrcpy", "--max-size", "1024", "--video-bit-rate", "4M",
+                 QJsonArray({"scrcpy", "--always-on-top", "--max-size", "1024", "--video-bit-rate", "4M",
                              "--serial", "192.168.1.23:37099"}));
         QVERIFY(saveSnapshot(&menu, QStringLiteral("wireless-page-stream.png")));
 
