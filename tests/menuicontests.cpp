@@ -6,7 +6,9 @@
 #include <QFile>
 #include <QFontDatabase>
 #include <QPainter>
+#include <QScopeGuard>
 #include <QSvgRenderer>
+#include <QVBoxLayout>
 
 namespace {
 const QStringList names = {"monitor-smartphone", "wrench", "package-open", "file-down",
@@ -14,7 +16,7 @@ const QStringList names = {"monitor-smartphone", "wrench", "package-open", "file
     "command", "heart", "chevron-left", "chevron-right", "usb", "folder", "package",
     "blocks", "cpu", "zap", "cloud", "hard-drive", "shield", "external", "file", "git-compare"};
 const QList<qreal> scales = {1.0, 1.25, 1.5, 1.5625, 1.75, 2.0, 2.5, 3.0};
-QImage renderButton(MainMenuButton &button, qreal ratio = 1.0)
+QImage renderButton(QWidget &button, qreal ratio = 1.0)
 {
     QImage image(QSize(qRound(button.width() * ratio), qRound(button.height() * ratio)),
                  QImage::Format_ARGB32_Premultiplied);
@@ -275,6 +277,74 @@ private slots:
         QVERIFY(renderButton(button) != resting);
         QCoreApplication::sendEvent(&button, &mouseFocus);
         QCOMPARE(renderButton(button), resting);
+    }
+    void drawerOutlineOnlyFollowsKeyboardNavigation_data()
+    {
+        QTest::addColumn<bool>("dark");
+        QTest::newRow("light") << false;
+        QTest::newRow("dark") << true;
+    }
+    void drawerOutlineOnlyFollowsKeyboardNavigation()
+    {
+        QFETCH(bool, dark);
+        const QPalette originalPalette = QApplication::palette();
+        const auto restorePalette = qScopeGuard([&] { QApplication::setPalette(originalPalette); });
+        QPalette palette = originalPalette;
+        palette.setColor(QPalette::Window, dark ? QColor(35, 42, 48) : QColor(240, 240, 240));
+        QApplication::setPalette(palette);
+
+        // Helper buttons have no business connections, so clicks cannot run repairs.
+        QWidget window;
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        auto *layout = new QVBoxLayout(&window);
+        const auto buttons = UIHelper::createDrawerButtons(&window, layout, {}, {},
+            {QStringLiteral("USB修复"), QStringLiteral("修复TMP")}, 2, QStringLiteral("维护"), {}, false);
+        auto *first = buttons.at(0);
+        auto *second = buttons.at(1);
+        QWidget::setTabOrder(first, second);
+        window.resize(296, 336);
+        window.show();
+        QApplication::setActiveWindow(&window);
+        QCoreApplication::processEvents();
+        first->setFocus(Qt::OtherFocusReason);
+        QVERIFY(first->hasFocus());
+        leaveButton(*first);
+        const QImage firstResting = renderButton(*first);
+        second->setFocus(Qt::OtherFocusReason);
+        leaveButton(*second);
+        const QImage secondResting = renderButton(*second);
+
+        first->setFocus(Qt::MouseFocusReason);
+        QCOMPARE(renderButton(*first), firstResting);
+        QTest::keyClick(first, Qt::Key_Tab);
+        QVERIFY(second->hasFocus());
+        QVERIFY(renderButton(*second) != secondResting);
+        QTest::keyClick(second, Qt::Key_Tab, Qt::ShiftModifier);
+        QVERIFY(first->hasFocus());
+        QVERIFY(renderButton(*first) != firstResting);
+
+        // Clicking the already focused button must remove the retained outline.
+        QTest::mouseClick(first, Qt::LeftButton);
+        leaveButton(*first);
+        QVERIFY(first->hasFocus());
+        QCOMPARE(renderButton(*first), firstResting);
+        QTest::keyClick(first, Qt::Key_Tab);
+        QVERIFY(second->hasFocus());
+        QVERIFY(renderButton(*second) != secondResting);
+
+        first->setFocus(Qt::ShortcutFocusReason);
+        QVERIFY(renderButton(*first) != firstResting);
+        second->setFocus(Qt::OtherFocusReason);
+        QCOMPARE(renderButton(*first), firstResting);
+        first->setFocus(Qt::PopupFocusReason);
+        QCOMPARE(renderButton(*first), firstResting);
+        second->setFocus(Qt::OtherFocusReason);
+        first->setFocus(Qt::TabFocusReason);
+        window.hide();
+        window.show();
+        QApplication::setActiveWindow(&window);
+        leaveButton(*first);
+        QCOMPARE(renderButton(*first), firstResting);
     }
     void selectionAndHoverRemainIndependent()
     {

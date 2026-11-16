@@ -8,6 +8,7 @@
 #include <QApplication>
 #include <QPainter>
 #include <QEvent>
+#include <QFocusEvent>
 #include <QFile>
 #include <QLabel>
 #include <QGridLayout>
@@ -86,6 +87,44 @@ public:
 private:
     QByteArray m_svg;
     QString m_cacheId;
+};
+
+class KeyboardFocusOutline final : public QObject
+{
+public:
+    explicit KeyboardFocusOutline(QPushButton *button) : QObject(button)
+    {
+        button->setProperty("keyboardFocusVisible", false);
+        button->installEventFilter(this);
+    }
+
+protected:
+    bool eventFilter(QObject *object, QEvent *event) override
+    {
+        bool visible = false;
+        switch (event->type()) {
+        case QEvent::FocusIn: {
+            const auto reason = static_cast<QFocusEvent *>(event)->reason();
+            visible = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason ||
+                      reason == Qt::ShortcutFocusReason;
+            break;
+        }
+        case QEvent::FocusOut:
+        case QEvent::MouseButtonPress:
+        case QEvent::Hide:
+            break;
+        default:
+            return false;
+        }
+        auto *button = static_cast<QPushButton *>(object);
+        if (button->property("keyboardFocusVisible").toBool() != visible) {
+            button->setProperty("keyboardFocusVisible", visible);
+            button->style()->unpolish(button);
+            button->style()->polish(button);
+            button->update();
+        }
+        return false;
+    }
 };
 
 class FloatingSurfacePainter : public QObject
@@ -243,11 +282,11 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
     }
     // 预览稿 .rb：透明底、13px 墨色文字、悬停 accent 淡底。
     const QString rowStyle = AppTheme::style(QStringLiteral(
-        "QPushButton { background:transparent; border:1px solid transparent; border-radius:10px;"
+        "QPushButton { background:transparent; border:1px solid transparent; border-radius:10px; outline:none;"
         " color:%1; font-size:13px; padding:0 9px; text-align:left; }"
         "QPushButton:hover:enabled { background:${accent:26}; color:%2; }"
         "QPushButton:pressed:enabled { background:${accent:44}; }"
-        "QPushButton:focus:enabled { border-color:%2; }"
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:%2; }"
         "QPushButton:disabled { color:#8fa0ae; }")
         .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name(), dark ? QStringLiteral("#3f8cf2") : AppTheme::Accent.name()));
     QVector<QPushButton *> result;
@@ -279,6 +318,7 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             button->setToolTip(texts[index]);
             if (embedded) {
+                new KeyboardFocusOutline(button);
                 button->setStyleSheet(rowStyle);
                 if (index < icons.size() && !icons[index].isEmpty()) {
                     button->setIcon(menuIcon(icons[index], inkDim, parent->devicePixelRatioF()));
