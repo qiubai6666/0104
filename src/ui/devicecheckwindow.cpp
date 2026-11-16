@@ -1170,26 +1170,44 @@ void DeviceCheckWindow::onRebootButtonClicked()
         if (mode == DeviceManager::Fastboot)
             ProcessManager::registration(process).traceOutput = error;
         releaseOperationProcess(process);
-        if (exitCode == 0 && status == QProcess::NormalExit) {
-            finishOperation();
-            return;
-        }
-        // 传输报错不代表命令一定没生效：保持操作锁，先复核设备是否已离开原模式。
-        if (mode == DeviceManager::ADB) {
-            DeviceManager::instance()->pauseMonitoring();
-            monitoringPausedByOperation = true;
-        }
-        operationLabelText = QStringLiteral("正在确认设备状态…");
-        updateUIForMode(mode);
-        const QString serial = operationSerial;
-        confirmReboot(mode, serial, [this, mode, error](RebootOutcome outcome) {
-            finishOperation();
-            if (outcome == RebootOutcome::LeftMode) return;
-            showRebootFailureDialog(QStringLiteral("重启失败"), QString(), mode, error,
-                                    outcome == RebootOutcome::Unknown);
-        });
+        finishRebootCommand(mode, exitCode == 0 && status == QProcess::NormalExit, error);
     });
     startDeviceCommand(process, mode, arguments);
+}
+
+void DeviceCheckWindow::finishRebootCommand(DeviceManager::DeviceMode mode, bool succeeded,
+                                          const QString &output, std::function<void()> rebooted)
+{
+    // 与 Violet 主页重启保持一致：命令退出后全局清理同名工具，再恢复检测。
+    // 此时仍持有操作锁，避免清理误杀刚恢复的后台查询。
+    DeviceManager::instance()->pauseMonitoring();
+    monitoringPausedByOperation = true;
+    setOperationLabel(QStringLiteral("正在清理设备进程…"));
+    const quint64 generation = operationGeneration;
+    const QString serial = operationSerial;
+    const QPointer<DeviceCheckWindow> guard(this);
+    if (!rebooted) rebooted = [guard] { if (guard) guard->finishOperation(); };
+    DeviceRebootSupport::cleanupTools(this, serial,
+        [guard, generation, serial, mode, succeeded, output, rebooted] {
+        if (!guard || !guard->operationInProgress || guard->operationGeneration != generation
+            || guard->operationSerial != serial) return;
+        if (succeeded) {
+            rebooted();
+            return;
+        }
+        // 传输报错不代表命令一定没生效，清理后仍需复核是否已离开原模式。
+        guard->setOperationLabel(QStringLiteral("正在确认设备状态…"));
+        guard->confirmReboot(mode, serial, [guard, mode, output, rebooted](RebootOutcome outcome) {
+            if (!guard) return;
+            if (outcome == RebootOutcome::LeftMode) {
+                rebooted();
+                return;
+            }
+            guard->finishOperation();
+            guard->showRebootFailureDialog(QStringLiteral("重启失败"), QString(), mode, output,
+                                           outcome == RebootOutcome::Unknown);
+        });
+    });
 }
 
 void DeviceCheckWindow::onOpenCmdClicked()
@@ -1325,26 +1343,8 @@ void DeviceCheckWindow::flashPartition(const QString &partition)
                 this, [this, process](int exitCode, QProcess::ExitStatus status) {
             const QString error = decodeProcessOutput(process);
             releaseOperationProcess(process);
-            if (exitCode == 0 && status == QProcess::NormalExit) {
-                waitForFastbootMode();
-                return;
-            }
-            // 设备可能已经重启但 adb 报传输错误：复核后再决定继续等待还是中止。
-            DeviceManager::instance()->pauseMonitoring();
-            monitoringPausedByOperation = true;
-            operationLabelText = QStringLiteral("正在确认设备状态…");
-            updateUIForMode(DeviceManager::ADB);
-            const QString serial = operationSerial;
-            confirmReboot(DeviceManager::ADB, serial, [this, error](RebootOutcome outcome) {
-                if (outcome == RebootOutcome::LeftMode) {
-                    waitForFastbootMode();
-                    return;
-                }
-                finishOperation();
-                showRebootFailureDialog(QStringLiteral("重启失败"), QString(),
-                                        DeviceManager::ADB, error,
-                                        outcome == RebootOutcome::Unknown);
-            });
+            finishRebootCommand(DeviceManager::ADB, exitCode == 0 && status == QProcess::NormalExit,
+                                error, [this] { waitForFastbootMode(); });
         });
         if (!validateOperation(DeviceManager::ADB)) {
             releaseOperationProcess(process);

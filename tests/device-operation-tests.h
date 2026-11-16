@@ -11,6 +11,12 @@ public:
 private slots:
     void uniqueTargetReboot_data();
     void uniqueTargetReboot();
+    void rebootCleanupKeepsLeaseUntilComplete_data();
+    void rebootCleanupKeepsLeaseUntilComplete();
+    void rebootCleanupIgnoresDestroyedWindow();
+    void flashRebootCleanupKeepsLeaseUntilComplete_data();
+    void flashRebootCleanupKeepsLeaseUntilComplete();
+    void flashRebootCleanupIgnoresCancelledOperation();
     void rebootFailureWhileStillInFastbootReportsDecodedAdvice();
     void rebootFailureWithDeviceGoneIsSilent_data();
     void rebootFailureWithDeviceGoneIsSilent();

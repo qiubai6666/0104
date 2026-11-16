@@ -158,6 +158,7 @@ void DeviceFlashController::finishOperation()
         commandExitCode = -1;
         commandNormalExit = false;
         commandStartFailed = false;
+        commandIsReboot = false;
         pendingFlashPartition.clear();
         pendingFlashImage.clear();
         operationSerial.clear();
@@ -335,6 +336,10 @@ void DeviceFlashController::runFastbootCommand(
     commandArguments = deviceArguments(arguments);
     commandProcessId = 0;
     commandUsesAdb = useAdb;
+    const QString command = arguments.value(0);
+    commandIsReboot = command == QStringLiteral("reboot")
+        || command == QStringLiteral("reboot-bootloader")
+        || command == QStringLiteral("reboot-fastboot");
     if (!label.isEmpty() && !setOperationLabel(label)) return;
 
     QProcess *process = createOperationProcess(false);
@@ -456,14 +461,37 @@ void DeviceFlashController::completeFastbootCommand(quint64 generation, bool tim
     if (firstCommandFailure.isEmpty() && commandFailed) {
         firstCommandFailure = lastCommandReport;
     }
+    const bool cleanupRebootTools = commandIsReboot && !result.startFailed && result.released;
     commandStdout.clear();
     commandStderr.clear();
     commandExitCode = -1;
     commandNormalExit = false;
     commandStartFailed = false;
+    commandIsReboot = false;
     auto done = commandDone;
     commandDone = nullptr;
-    if (done) done(result);
+    if (!cleanupRebootTools) {
+        if (done) done(result);
+        return;
+    }
+    // Preserve the lease until reboot clients have exited and the global tool cleanup completes.
+    const quint64 completedGeneration = commandGeneration;
+    const quint64 taskGeneration = operationGeneration;
+    const QString serial = operationSerial;
+    const QPointer<DeviceFlashController> guard(this);
+    const QPointer<QObject> context(taskContext);
+    if (!setOperationLabel(QStringLiteral("正在清理设备进程…"))) return;
+    if (commandGeneration != completedGeneration || taskContext != context
+        || !leaseOwner || DeviceOperationLease::owner() != leaseOwner) return;
+    DeviceRebootSupport::cleanupTools(taskContext, serial,
+        [guard, context, completedGeneration, taskGeneration, serial, done, result] {
+        if (!guard || !context || !guard->operationInProgress || guard->stopping
+            || guard->operationGeneration != taskGeneration
+            || guard->commandGeneration != completedGeneration
+            || guard->operationSerial != serial || guard->taskContext != context
+            || !guard->leaseOwner || DeviceOperationLease::owner() != guard->leaseOwner) return;
+        if (done) done(result);
+    });
 }
 
 void DeviceFlashController::updateFlashProgressLabel(const QByteArray &chunk)

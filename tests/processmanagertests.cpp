@@ -8,7 +8,9 @@
 #include <QDir>
 #include <QFile>
 #include <QPointer>
+#include <QTemporaryDir>
 #include <QTimer>
+#include <QUuid>
 #include <QtTest>
 #include <cstdio>
 
@@ -67,6 +69,9 @@ private slots:
     void typedRolesSurviveReparenting();
     void asynchronousShutdownDoesNotPoisonReusableProcess();
     void disposalCancelsBusinessCallbacksOnce();
+    void namedCleanupStopsAllMatchingProcesses();
+    void namedCleanupWithoutMatchesCompletesOnce();
+    void namedCleanupDestroyedContextCancels();
     void applicationShutdownGateRejectsNewCommands();
 
 private:
@@ -289,6 +294,97 @@ void ProcessManagerTests::disposalCancelsBusinessCallbacksOnce()
     QTRY_VERIFY(!process);
     QTRY_COMPARE(observedStops, 1);
     QCOMPARE(businessCalls, 0);
+}
+
+void ProcessManagerTests::namedCleanupStopsAllMatchingProcesses()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir directory(QDir(QCoreApplication::applicationDirPath()).filePath("named-cleanup-XXXXXX"));
+    QVERIFY(directory.isValid());
+    const QString stem = QString("orange-cleanup-test-%1-%2")
+        .arg(QCoreApplication::applicationPid()).arg(QUuid::createUuid().toString(QUuid::Id128));
+    const QString name = stem + ".exe", aliasName = stem + "-alias.exe";
+    const QString path = directory.filePath(name), aliasPath = directory.filePath(aliasName);
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), path));
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), aliasPath));
+    QProcess first, second, alias;
+    first.start(path, {"--process-helper"});
+    second.start(path, {"--process-helper"});
+    alias.start(aliasPath, {"--process-helper"});
+    QVERIFY(first.waitForStarted());
+    QVERIFY(second.waitForStarted());
+    QVERIFY(alias.waitForStarted());
+    QVERIFY(waitForReady(&first));
+    QVERIFY(waitForReady(&second));
+    QVERIFY(waitForReady(&alias));
+    HelperHandle firstHandle(first.processId()), secondHandle(second.processId()), aliasHandle(alias.processId());
+    QVERIFY(firstHandle.handle);
+    QVERIFY(secondHandle.handle);
+    QVERIFY(aliasHandle.handle);
+    int callbacks = 0;
+    // A unique helper name is the only global target. Case differs deliberately.
+    ProcessManager::stopProcessesByNameAsync({name.toUpper()}, this, [&] {
+        ++callbacks;
+        QCOMPARE(WaitForSingleObject(firstHandle.handle, 0), DWORD(WAIT_OBJECT_0));
+        QCOMPARE(WaitForSingleObject(secondHandle.handle, 0), DWORD(WAIT_OBJECT_0));
+        QCOMPARE(WaitForSingleObject(aliasHandle.handle, 0), DWORD(WAIT_TIMEOUT));
+    });
+    QCOMPARE(callbacks, 0);
+    QTRY_COMPARE(callbacks, 1);
+    QTRY_COMPARE(first.state(), QProcess::NotRunning);
+    QTRY_COMPARE(second.state(), QProcess::NotRunning);
+    QCOMPARE(alias.state(), QProcess::Running);
+    QTest::qWait(30);
+    QCOMPARE(callbacks, 1);
+    alias.kill();
+    QVERIFY(alias.waitForFinished());
+#else
+    QSKIP("Windows named process cleanup");
+#endif
+}
+
+void ProcessManagerTests::namedCleanupWithoutMatchesCompletesOnce()
+{
+    int callbacks = 0;
+    const QString name = QString("orange-no-match-%1-%2.exe")
+        .arg(QCoreApplication::applicationPid()).arg(QUuid::createUuid().toString(QUuid::Id128));
+    ProcessManager::stopProcessesByNameAsync({name}, this, [&] { ++callbacks; });
+    QCOMPARE(callbacks, 0);
+    QTRY_COMPARE(callbacks, 1);
+    QTest::qWait(30);
+    QCOMPARE(callbacks, 1);
+}
+
+void ProcessManagerTests::namedCleanupDestroyedContextCancels()
+{
+#ifdef Q_OS_WIN
+    QTemporaryDir directory(QDir(QCoreApplication::applicationDirPath()).filePath("named-cleanup-XXXXXX"));
+    QVERIFY(directory.isValid());
+    const QString name = QString("orange-cleanup-cancel-%1-%2.exe")
+        .arg(QCoreApplication::applicationPid()).arg(QUuid::createUuid().toString(QUuid::Id128));
+    const QString path = directory.filePath(name);
+    QVERIFY(QFile::copy(QCoreApplication::applicationFilePath(), path));
+    QProcess helper;
+    helper.start(path, {"--process-helper"});
+    QVERIFY(helper.waitForStarted());
+    QVERIFY(waitForReady(&helper));
+    auto *context = new QObject;
+    int callbacks = 0;
+    ProcessManager::stopProcessesByNameAsync({name}, context, [&] { ++callbacks; });
+    delete context;
+    QTest::qWait(50);
+    QCOMPARE(callbacks, 0);
+    QCOMPARE(helper.state(), QProcess::Running);
+    helper.kill();
+    QVERIFY(helper.waitForFinished());
+#else
+    auto *context = new QObject;
+    int callbacks = 0;
+    ProcessManager::stopProcessesByNameAsync({}, context, [&] { ++callbacks; });
+    delete context;
+    QTest::qWait(30);
+    QCOMPARE(callbacks, 0);
+#endif
 }
 
 // Last test: application shutdown is intentionally a one-way process-wide gate.

@@ -128,6 +128,8 @@ private:
     using RebootOutcome = DeviceRebootSupport::Outcome;
     void confirmReboot(DeviceManager::DeviceMode mode, const QString &serial,
                        std::function<void(RebootOutcome)> done);
+    void finishRebootCommand(DeviceManager::DeviceMode mode, bool succeeded, const QString &output,
+                            std::function<void()> rebooted = {});
     void showRebootFailureDialog(const QString &title, const QString &lead,
                                  DeviceManager::DeviceMode mode,
                                  const QString &rawOutput, bool unverified);

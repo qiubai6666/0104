@@ -147,6 +147,7 @@ private:
     QStringList commandArguments;
     qint64 commandProcessId = 0;
     bool commandUsesAdb = false;
+    bool commandIsReboot = false;
     QString firstCommandFailure;
     QString lastCommandReport;
     std::function<void(const FastbootCommandResult &)> commandDone;

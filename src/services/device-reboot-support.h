@@ -3,12 +3,34 @@
 
 #include "devicemanager.h"
 #include "fastbootdiagnostics.h"
+#include "processmanager.h"
 #include <QTimer>
 #include <functional>
 
 // Shared by generic reboot actions and the UI-independent flash controller.
 namespace DeviceRebootSupport {
 enum class Outcome { LeftMode, StillInMode, Unknown };
+using CleanupHandler = std::function<void(const QStringList &, QObject *, std::function<void()>)>;
+inline CleanupHandler &cleanupToolsForTest()
+{
+    static CleanupHandler handler;
+    return handler;
+}
+inline void cleanupTools(QObject *context, const QString &serial, std::function<void()> done)
+{
+    FastbootDiagnostics::recordEvent(QStringLiteral("device-reboot"), serial,
+                                     QStringLiteral("global-tool-cleanup-start"));
+    const auto completed = [serial, done = std::move(done)] {
+        FastbootDiagnostics::recordEvent(QStringLiteral("device-reboot"), serial,
+                                         QStringLiteral("global-tool-cleanup-finished"));
+        if (done) done();
+    };
+    const QStringList names{QStringLiteral("adb.exe"), QStringLiteral("fastboot.exe")};
+    const auto handler = cleanupToolsForTest();
+    if (handler) handler(names, context, completed);
+    else ProcessManager::stopProcessesByNameAsync(names, context, completed);
+}
+
 inline void confirm(QObject *context, DeviceManager::DeviceMode mode, const QString &serial,
                     std::function<bool()> stillCurrent, std::function<void(Outcome)> done)
 {

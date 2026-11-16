@@ -152,6 +152,10 @@ void DeviceOperationTests::initTestCase()
 
 void DeviceOperationTests::init()
 {
+    DeviceRebootSupport::cleanupToolsForTest() = [](const QStringList &, QObject *context,
+                                                 std::function<void()> done) {
+        QTimer::singleShot(0, context, std::move(done));
+    };
     fixture.reset(new QTemporaryDir(QDir::tempPath() + "/OrangeOperationTests-XXXXXX"));
     QVERIFY(fixture->isValid());
     fixture->setAutoRemove(false); // Keep test evidence for manual cleanup.
@@ -202,6 +206,7 @@ void DeviceOperationTests::cleanup()
     PayloadWindow::setOutputRootForTest(QString());
     PayloadWindow::setLocalProbeHookForTest({});
     fixture.reset();
+    DeviceRebootSupport::cleanupToolsForTest() = {};
     QVERIFY2(!sessionLeaked, "CMD console session leaked across tests");
 }
 

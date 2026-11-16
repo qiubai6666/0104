@@ -177,6 +177,10 @@ private slots:
         });
     }
     void init() {
+        DeviceRebootSupport::cleanupToolsForTest() = [](const QStringList &, QObject *context,
+                                                     std::function<void()> done) {
+            QTimer::singleShot(0, context, std::move(done));
+        };
         fixture.reset(new QTemporaryDir(QDir::tempPath() + "/ScreenCastTests-XXXXXX"));
         QVERIFY(fixture->isValid());
         fixture->setAutoRemove(false);
@@ -200,6 +204,7 @@ private slots:
         QCOMPARE(DeviceManager::instance()->m_fullModeRefCount, 0);
         QCOMPARE(DeviceManager::instance()->m_connectionRefCount, 0);
         fixture.reset();
+        DeviceRebootSupport::cleanupToolsForTest() = {};
     }
     void unrelatedPropertiesDoNotRepolishMenu() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));

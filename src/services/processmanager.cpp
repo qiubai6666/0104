@@ -4,6 +4,7 @@
 
 #include <QCoreApplication>
 #include <QDebug>
+#include <QFileInfo>
 #include <QList>
 #include <QHash>
 #include <QPointer>
@@ -13,6 +14,8 @@
 
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <tlhelp32.h>
+#include <QWinEventNotifier>
 #endif
 
 namespace {
@@ -34,6 +37,109 @@ void discardDestroyedProcesses()
                                    [](const QPointer<QProcess> &process) { return process.isNull(); }),
                     processes.end());
 }
+
+#ifdef Q_OS_WIN
+class NamedProcessStopOperation : public QObject
+{
+public:
+    NamedProcessStopOperation(QStringList names, QObject *context, std::function<void()> completed)
+        : QObject(context), m_names(std::move(names)), m_completed(std::move(completed)) {}
+
+    ~NamedProcessStopOperation() override
+    {
+        for (const auto &process : m_processes) {
+            process.notifier->setEnabled(false);
+            process.notifier->setHandle(nullptr);
+            if (process.handle) CloseHandle(process.handle);
+        }
+    }
+
+    void start()
+    {
+        const HANDLE snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+        if (snapshot == INVALID_HANDLE_VALUE) {
+            qWarning() << "Cannot enumerate processes for named cleanup:" << GetLastError();
+            finish();
+            return;
+        }
+        PROCESSENTRY32W entry{};
+        entry.dwSize = sizeof(entry);
+        if (Process32FirstW(snapshot, &entry)) {
+            do {
+                const QString name = QString::fromWCharArray(entry.szExeFile);
+                if (entry.th32ProcessID == GetCurrentProcessId()
+                    || !m_names.contains(name, Qt::CaseInsensitive)) continue;
+                stopProcess(entry.th32ProcessID, name);
+            } while (Process32NextW(snapshot, &entry));
+        } else if (GetLastError() != ERROR_NO_MORE_FILES) {
+            qWarning() << "Cannot read process snapshot for named cleanup:" << GetLastError();
+        }
+        CloseHandle(snapshot);
+        if (m_pending == 0) finish();
+    }
+
+private:
+    struct ProcessWait {
+        HANDLE handle = nullptr;
+        QWinEventNotifier *notifier = nullptr;
+    };
+
+    void stopProcess(DWORD pid, const QString &snapshotName)
+    {
+        const HANDLE process = OpenProcess(PROCESS_TERMINATE | SYNCHRONIZE
+                                               | PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+        if (!process) {
+            qWarning() << "Cannot open process for named cleanup:" << snapshotName << pid << GetLastError();
+            return;
+        }
+        wchar_t path[32768];
+        DWORD length = DWORD(sizeof(path) / sizeof(path[0]));
+        if (!QueryFullProcessImageNameW(process, 0, path, &length)) {
+            qWarning() << "Cannot verify process for named cleanup:" << snapshotName << pid << GetLastError();
+            CloseHandle(process);
+            return;
+        }
+        // Recheck through the opened handle: a PID may have been reused since the snapshot.
+        const QString actualName = QFileInfo(QString::fromWCharArray(path, int(length))).fileName();
+        if (actualName.compare(snapshotName, Qt::CaseInsensitive) != 0) {
+            qWarning() << "Process identity changed before named cleanup:" << snapshotName << pid;
+            CloseHandle(process);
+            return;
+        }
+        if (!TerminateProcess(process, 1)) {
+            qWarning() << "Cannot terminate process for named cleanup:" << actualName << pid << GetLastError();
+            CloseHandle(process);
+            return;
+        }
+        // TerminateProcess is asynchronous. Keep this exact process handle until exit.
+        auto *notifier = new QWinEventNotifier(process, this);
+        const int index = m_processes.size();
+        m_processes.append({process, notifier});
+        ++m_pending;
+        connect(notifier, &QWinEventNotifier::activated, this, [this, index](HANDLE) {
+            auto &process = m_processes[index];
+            if (!process.handle) return;
+            process.notifier->setEnabled(false);
+            process.notifier->setHandle(nullptr);
+            CloseHandle(process.handle);
+            process.handle = nullptr;
+            if (--m_pending == 0) finish();
+        });
+    }
+
+    void finish()
+    {
+        auto completed = std::move(m_completed);
+        deleteLater();
+        if (completed) completed();
+    }
+
+    QStringList m_names;
+    std::function<void()> m_completed;
+    QVector<ProcessWait> m_processes;
+    int m_pending = 0;
+};
+#endif
 }
 
 ProcessManager *ProcessManager::events()
@@ -182,6 +288,19 @@ void ProcessManager::stopAllProcessesAsync(QObject *context, std::function<void(
     QVector<QPointer<QProcess>> pending;
     for (const auto &process : processes) pending.append(process);
     AsyncProcess::waitForStopped(pending, context, -1, [completed](bool) { completed(); });
+}
+
+void ProcessManager::stopProcessesByNameAsync(const QStringList &executableNames, QObject *context,
+                                             std::function<void()> completed)
+{
+    if (!context) return;
+#ifdef Q_OS_WIN
+    auto *operation = new NamedProcessStopOperation(executableNames, context, std::move(completed));
+    QTimer::singleShot(0, operation, [operation] { operation->start(); });
+#else
+    Q_UNUSED(executableNames);
+    QTimer::singleShot(0, context, [completed = std::move(completed)] { if (completed) completed(); });
+#endif
 }
 
 bool ProcessManager::hasPendingDeviceReleases()

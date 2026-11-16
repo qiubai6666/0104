@@ -10,8 +10,8 @@
 #include <memory>
 #include <utility>
 
-// 只管理通过本服务创建并持有的 QProcess，不读取 PID 文件或按名称枚举进程。
-// 不接管派生进程（尤其是可能被其他工具共享的 ADB Server）。
+// 默认只管理通过本服务创建并持有的 QProcess，不接管共享的派生服务。
+// 按名称清理必须显式调用 stopProcessesByNameAsync，不用于普通退出清理。
 class ProcessManager : public QObject
 {
     Q_OBJECT
@@ -55,6 +55,11 @@ public:
     // Exit-exempt operations are stopped and reaped too. Protected operations
     // are left untouched; the caller must check exit protection before cleanup.
     static void stopAllProcessesAsync(QObject *context, std::function<void()> completed);
+    // Explicit opt-in: also ends matching processes started by other applications.
+    // Waits for successfully terminated matches; failures are logged and skipped.
+    // Destroying context cancels the callback and releases pending handles.
+    static void stopProcessesByNameAsync(const QStringList &executableNames, QObject *context,
+                                        std::function<void()> completed);
     static void startProcessAsync(const QString &program, const QStringList &arguments,
                                   const QString &workingDirectory, QObject *context,
                                   std::function<void(QProcess *, const QString &)> completed,

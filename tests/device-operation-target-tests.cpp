@@ -21,6 +21,62 @@ void DeviceOperationTests::uniqueTargetReboot()
     QVERIFY(!DeviceOperationLease::owner());
 }
 
+void DeviceOperationTests::rebootCleanupKeepsLeaseUntilComplete_data()
+{
+    QTest::addColumn<bool>("adb");
+    QTest::addColumn<bool>("failed");
+    QTest::newRow("adb-success") << true << false;
+    QTest::newRow("fastboot-success") << false << false;
+    QTest::newRow("adb-error") << true << true;
+    QTest::newRow("fastboot-error") << false << true;
+}
+
+void DeviceOperationTests::rebootCleanupKeepsLeaseUntilComplete()
+{
+    QFETCH(bool, adb);
+    QFETCH(bool, failed);
+    if (failed) QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-reboot"));
+    DeviceCheckWindow window;
+    if (adb) awaitAdb(window); else awaitFastboot(window);
+    std::function<void()> cleanupCompleted;
+    QStringList names;
+    DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &requested, QObject *, std::function<void()> done) {
+        names = requested;
+        cleanupCompleted = std::move(done);
+    };
+    window.onRebootButtonClicked();
+    QTRY_VERIFY(bool(cleanupCompleted));
+    QCOMPARE(names, (QStringList{"adb.exe", "fastboot.exe"}));
+    QVERIFY(audit().contains("\"reboot\""));
+    QVERIFY(!window.currentProcess);
+    QVERIFY(window.isOperationInProgress());
+    QCOMPARE(DeviceOperationLease::owner(), &window);
+    QVERIFY(DeviceManager::instance()->paused());
+    QTest::qWait(50);
+    QVERIFY(window.isOperationInProgress());
+    cleanupCompleted();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->paused());
+    QCOMPARE(messages, 0);
+}
+
+void DeviceOperationTests::rebootCleanupIgnoresDestroyedWindow()
+{
+    auto *window = new DeviceCheckWindow;
+    awaitFastboot(*window);
+    std::function<void()> cleanupCompleted;
+    DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &, QObject *, std::function<void()> done) {
+        cleanupCompleted = std::move(done);
+    };
+    window->onRebootButtonClicked();
+    QTRY_VERIFY(bool(cleanupCompleted));
+    delete window;
+    cleanupCompleted();
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->paused());
+}
+
 void DeviceOperationTests::rebootFailureWhileStillInFastbootReportsDecodedAdvice()
 {
     QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-stay"));
@@ -35,6 +91,76 @@ void DeviceOperationTests::rebootFailureWhileStillInFastbootReportsDecodedAdvice
     QVERIFY(lastMessage.contains(QStringLiteral("仍停留在 Fastboot")));
     QVERIFY(!DeviceOperationLease::owner());
     QVERIFY(!DeviceManager::instance()->paused());
+}
+
+void DeviceOperationTests::flashRebootCleanupKeepsLeaseUntilComplete_data()
+{
+    QTest::addColumn<QString>("partition");
+    QTest::addColumn<bool>("failed");
+    QTest::newRow("boot-success") << QString("boot") << false;
+    QTest::newRow("init-boot-success") << QString("init_boot") << false;
+    QTest::newRow("boot-reboot-error") << QString("boot") << true;
+    QTest::newRow("init-boot-reboot-error") << QString("init_boot") << true;
+}
+
+void DeviceOperationTests::flashRebootCleanupKeepsLeaseUntilComplete()
+{
+    ScopedFlashTimeouts timeouts;
+    QFETCH(QString, partition);
+    QFETCH(bool, failed);
+    QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
+    if (failed) QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-reboot"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    int cleanups = 0;
+    std::function<void()> cleanupCompleted;
+    DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &names, QObject *, std::function<void()> done) {
+        QCOMPARE(names, (QStringList{"adb.exe", "fastboot.exe"}));
+        ++cleanups;
+        cleanupCompleted = std::move(done);
+    };
+    QVERIFY(window.beginOperation(DeviceOperationLease::OperationKind::Fastboot));
+    window.performFlash(partition, "test.img");
+    QTRY_VERIFY_WITH_TIMEOUT(bool(cleanupCompleted), 5000);
+    const QString write = QString::fromUtf8(QJsonDocument(QJsonArray{
+        "fastboot", "-s", "mock-serial", "flash", partition, "test.img"}).toJson(QJsonDocument::Compact));
+    QVERIFY(audit().contains(write));
+    QVERIFY(audit().contains("[\"fastboot\",\"-s\",\"mock-serial\",\"reboot\"]"));
+    QCOMPARE(cleanups, 1); // getvar/flash must not trigger global cleanup.
+    QVERIFY(!window.flashController->currentProcess);
+    QVERIFY(window.flashController->isActive());
+    QVERIFY(window.isOperationInProgress());
+    QCOMPARE(DeviceOperationLease::owner(), &window);
+    QVERIFY(DeviceManager::instance()->paused());
+    cleanupCompleted();
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QVERIFY(!window.flashController->isActive());
+    QVERIFY(!DeviceOperationLease::owner());
+    QVERIFY(!DeviceManager::instance()->paused());
+    QCOMPARE(messages, 0);
+}
+
+void DeviceOperationTests::flashRebootCleanupIgnoresCancelledOperation()
+{
+    ScopedFlashTimeouts timeouts;
+    QVERIFY(putFile(fixturePath + "/behavior.txt", "success"));
+    DeviceCheckWindow window;
+    awaitFastboot(window);
+    std::function<void()> cleanupCompleted;
+    DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &, QObject *, std::function<void()> done) {
+        cleanupCompleted = std::move(done);
+    };
+    QVERIFY(window.beginOperation(DeviceOperationLease::OperationKind::Fastboot));
+    window.performFlash("boot", "test.img");
+    QTRY_VERIFY_WITH_TIMEOUT(bool(cleanupCompleted), 5000);
+    window.flashController->cancel();
+    QTRY_VERIFY(!window.isOperationInProgress());
+    const QString before = audit();
+    cleanupCompleted();
+    QTest::qWait(100);
+    QCOMPARE(audit(), before);
+    QVERIFY(!DeviceOperationLease::owner());
+    QCOMPARE(messages, 0);
 }
 
 void DeviceOperationTests::rebootFailureWithDeviceGoneIsSilent_data()
