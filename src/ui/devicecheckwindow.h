@@ -80,7 +80,7 @@ private:
     bool validateOperation(DeviceManager::DeviceMode expectedMode, QString *error = nullptr) const;
     QStringList deviceArguments(const QStringList &arguments) const;
     void startDeviceCommand(QProcess *process, DeviceManager::DeviceMode mode, const QStringList &arguments);
-    void finishOperation();
+    void finishOperation(bool keepRebootDisplay = false);
     void updateMonitoringReference();
     QProcess *createOperationProcess(bool handleStartFailure = true);
     bool releaseOperationProcess(QProcess *process);
@@ -181,6 +181,7 @@ private:
     QLabel *detailsScrollHint = nullptr;
     QHash<QString, QLabel *> detailsValueLabels;
     DeviceManager::DeviceSnapshot lastInfoSnapshot;
+    bool rebootDisplayPending = false;
     QString operationLabelText;
     bool operationInProgress = false;
     bool monitoringPausedByOperation = false;

@@ -242,7 +242,7 @@ bool DeviceCheckWindow::beginOperation(DeviceOperationLease::OperationKind kind)
     return true;
 }
 
-void DeviceCheckWindow::finishOperation()
+void DeviceCheckWindow::finishOperation(bool keepRebootDisplay)
 {
     if (flashController && flashController->isActive()) {
         flashController->cancel();
@@ -252,8 +252,8 @@ void DeviceCheckWindow::finishOperation()
         const QPointer<QProcess> process(currentProcess);
         ProcessManager::disconnectBusiness(process);
         process->kill();
-        AsyncProcess::waitForStopped({process}, this, -1, [this, process](bool) {
-            if (process && currentProcess == process) finishOperation();
+        AsyncProcess::waitForStopped({process}, this, -1, [this, process, keepRebootDisplay](bool) {
+            if (process && currentProcess == process) finishOperation(keepRebootDisplay);
         });
         return;
     }
@@ -271,6 +271,14 @@ void DeviceCheckWindow::finishOperation()
     pendingFlashImage.clear();
     operationSerial.clear();
     ++operationGeneration;
+    if (rebootDisplayPending) {
+        if (keepRebootDisplay) {
+            DeviceManager::instance()->invalidateSnapshot();
+        } else {
+            rebootDisplayPending = false;
+            lastInfoSnapshot = DeviceManager::instance()->deviceSnapshot();
+        }
+    }
     operationInProgress = false;
     updateMonitoringReference();
     DeviceOperationLease::release(this);
@@ -698,7 +706,7 @@ void DeviceCheckWindow::updateDeviceCard()
     detectionPauseButton->setToolTip(manualPaused
         ? QStringLiteral("恢复后台设备检测")
         : QStringLiteral("暂停后台设备检测，保留最后已知信息"));
-    static_cast<DeviceCard *>(deviceCard)->setInteractive(connected);
+    static_cast<DeviceCard *>(deviceCard)->setInteractive(connected && !rebootDisplayPending);
 
     QString stateText;
     QColor pillText;
@@ -711,6 +719,13 @@ void DeviceCheckWindow::updateDeviceCard()
         pillDot = AppTheme::Faint;
         pillFill = AppTheme::withAlpha(QColor(120, 150, 170), 26);
         pillBorder = AppTheme::withAlpha(QColor(120, 150, 170), 31);
+    } else if (rebootDisplayPending) {
+        stateText = operationInProgress ? QStringLiteral("重启中")
+            : manualPaused ? QStringLiteral("检测已暂停") : QStringLiteral("重新检测中");
+        pillText = AppTheme::AmberInk;
+        pillDot = AppTheme::Amber;
+        pillFill = AppTheme::AmberBackground;
+        pillBorder = AppTheme::withAlpha(AppTheme::Amber, 46);
     } else if (transferring) {
         stateText = QStringLiteral("传输中");
         pillText = AppTheme::AccentStrong;
@@ -755,6 +770,23 @@ void DeviceCheckWindow::updateDeviceCard()
         slotValueLabel->setText(QStringLiteral("—"));
         unlockValueLabel->setText(QStringLiteral("—"));
         deviceCard->setToolTip(QString());
+        return;
+    }
+
+    if (rebootDisplayPending) {
+        const QString status = operationInProgress ? QStringLiteral("正在重启…")
+            : manualPaused ? QStringLiteral("重启后检测已暂停") : QStringLiteral("正在重新检测设备…");
+        deviceNameLabel->setText(status);
+        deviceNameLabel->setToolTip(status);
+        deviceLinkLabel->setText(operationInProgress ? QStringLiteral("正在切换设备模式")
+            : manualPaused ? QStringLiteral("恢复检测后更新设备信息") : QStringLiteral("等待设备信息刷新"));
+        for (QLabel *label : {deviceSerialLabel, codenameValueLabel, slotValueLabel, unlockValueLabel}) {
+            label->setText(QStringLiteral("—"));
+            label->setToolTip(QString());
+        }
+        setTextColor(unlockValueLabel, AppTheme::Ink);
+        deviceCard->setToolTip(status);
+        deviceCard->setAccessibleName(status);
         return;
     }
 
@@ -808,7 +840,7 @@ void DeviceCheckWindow::updateActionSection()
     bootButton->setEnabled(available);
     initBootButton->setEnabled(available);
     cmdButton->setEnabled(!operationInProgress && !consoleActive);
-    detailsButton->setEnabled(connected);
+    detailsButton->setEnabled(connected && !rebootDisplayPending);
     detailsButton->setVisible(connected);
     cmdButton->setToolTip(consoleActive
         ? QStringLiteral("CMD 使用中，请先关闭当前控制台")
@@ -948,6 +980,7 @@ void DeviceCheckWindow::setDropHighlight(bool highlighted)
 void DeviceCheckWindow::updateUIForMode(DeviceManager::DeviceMode mode)
 {
     if (mode == DeviceManager::None) {
+        rebootDisplayPending = false;
         lastInfoSnapshot = {};
         closeRebootPopup(false);
         closeDeviceDetails(false);
@@ -1022,7 +1055,8 @@ void DeviceCheckWindow::updateDetailsScrollHint()
 
 void DeviceCheckWindow::showDeviceDetails()
 {
-    if (!detailsSheet || DeviceManager::instance()->currentMode() == DeviceManager::None) return;
+    if (!detailsSheet || rebootDisplayPending
+        || DeviceManager::instance()->currentMode() == DeviceManager::None) return;
     if (detailsSheet->isVisible()) return;
     closeRebootPopup(false);
     updateDetailsContent();
@@ -1126,6 +1160,14 @@ void DeviceCheckWindow::onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot 
     }
     if (snapshot.mode != DeviceManager::instance()->currentMode()
         || snapshot.targetSerial != DeviceManager::instance()->deviceSerial()) return;
+    if (rebootDisplayPending) {
+        // 操作期间保留过渡状态，直到重启收尾后取得新的完整快照。
+        if (operationInProgress || !snapshot.ready) return;
+        rebootDisplayPending = false;
+        lastInfoSnapshot = snapshot;
+        updateUIForMode(DeviceManager::instance()->currentMode());
+        return;
+    }
     lastInfoSnapshot = snapshot;
     updateDeviceCard();
     if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
@@ -1142,6 +1184,9 @@ void DeviceCheckWindow::onRebootButtonClicked()
         return;
     }
     closeRebootPopup(false);
+    closeDeviceDetails(false);
+    rebootDisplayPending = true;
+    lastInfoSnapshot = {};
     const QString target = rebootTargets.value(rebootTargetIndex);
     const QString shortTarget = target.mid(QStringLiteral("重启到").size()).trimmed();
     operationLabelText = (shortTarget.isEmpty() || shortTarget == QStringLiteral("系统"))
@@ -1186,7 +1231,7 @@ void DeviceCheckWindow::finishRebootCommand(DeviceManager::DeviceMode mode, bool
     const quint64 generation = operationGeneration;
     const QString serial = operationSerial;
     const QPointer<DeviceCheckWindow> guard(this);
-    if (!rebooted) rebooted = [guard] { if (guard) guard->finishOperation(); };
+    if (!rebooted) rebooted = [guard] { if (guard) guard->finishOperation(true); };
     DeviceRebootSupport::cleanupTools(this, serial,
         [guard, generation, serial, mode, succeeded, output, rebooted] {
         if (!guard || !guard->operationInProgress || guard->operationGeneration != generation

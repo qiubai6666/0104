@@ -14,6 +14,11 @@ private slots:
     void rebootCleanupKeepsLeaseUntilComplete_data();
     void rebootCleanupKeepsLeaseUntilComplete();
     void rebootCleanupIgnoresDestroyedWindow();
+    void rebootDisplayHidesOldDetailsUntilRefresh_data();
+    void rebootDisplayHidesOldDetailsUntilRefresh();
+    void rebootDisplayRestoresDetailsWhenCommandRejected_data();
+    void rebootDisplayRestoresDetailsWhenCommandRejected();
+    void rebootDisplayRemainsEmptyWhileDetectionManuallyPaused();
     void flashRebootCleanupKeepsLeaseUntilComplete_data();
     void flashRebootCleanupKeepsLeaseUntilComplete();
     void flashRebootCleanupIgnoresCancelledOperation();

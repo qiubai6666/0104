@@ -77,6 +77,149 @@ void DeviceOperationTests::rebootCleanupIgnoresDestroyedWindow()
     QVERIFY(!DeviceManager::instance()->paused());
 }
 
+void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh_data()
+{
+    QTest::addColumn<bool>("adb");
+    QTest::addColumn<bool>("unchanged");
+    QTest::newRow("adb-new-details") << true << false;
+    QTest::newRow("fastboot-new-details") << false << false;
+    QTest::newRow("adb-unchanged-details") << true << true;
+    QTest::newRow("fastboot-unchanged-details") << false << true;
+}
+
+void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
+{
+    QFETCH(bool, adb);
+    QFETCH(bool, unchanged);
+    DeviceCheckWindow window;
+    if (adb) awaitAdb(window); else awaitFastboot(window);
+    auto *manager = DeviceManager::instance();
+    DeviceManager::DeviceSnapshot oldDetails;
+    oldDetails.model = QStringLiteral("Previous phone");
+    oldDetails.codename = QStringLiteral("previous-code");
+    oldDetails.slot = DeviceManager::Slot::A;
+    oldDetails.unlockState = DeviceManager::UnlockState::Unlocked;
+    manager->publishSnapshot(oldDetails);
+    oldDetails = manager->deviceSnapshot();
+    QCOMPARE(window.deviceNameLabel->text(), oldDetails.model);
+    window.showDeviceDetails();
+    QVERIFY(window.detailsSheet->isVisible());
+    std::function<void()> cleanupCompleted;
+    DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &, QObject *, std::function<void()> done) {
+        cleanupCompleted = std::move(done);
+    };
+
+    window.onRebootButtonClicked();
+    // These checks intentionally happen before processing events: a click must
+    // remove old values before target verification or the reboot command exits.
+    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重启…"));
+    QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("—"));
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QCOMPARE(window.slotValueLabel->text(), QStringLiteral("—"));
+    QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("—"));
+    QVERIFY(!window.detailsSheet->isVisible());
+    QVERIFY(!window.detailsButton->isEnabled());
+    window.showDeviceDetails();
+    QVERIFY(!window.detailsSheet->isVisible());
+    window.onDeviceInfoUpdated(oldDetails);
+    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重启…"));
+
+    QTRY_VERIFY(bool(cleanupCompleted));
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QVERIFY(window.isOperationInProgress());
+    cleanupCompleted();
+    QVERIFY(!window.isOperationInProgress());
+    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重新检测设备…"));
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QVERIFY(!window.detailsButton->isEnabled());
+
+    auto incomplete = oldDetails;
+    incomplete.ready = false;
+    window.onDeviceInfoUpdated(incomplete);
+    auto otherDevice = oldDetails;
+    otherDevice.targetSerial = QStringLiteral("other-device");
+    window.onDeviceInfoUpdated(otherDevice);
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+
+    auto freshDetails = oldDetails;
+    if (!unchanged) {
+        freshDetails.model = QStringLiteral("Reconnected phone");
+        freshDetails.codename = QStringLiteral("new-code");
+        freshDetails.slot = DeviceManager::Slot::B;
+    }
+    // Publishing identical details must still end the pending display after a
+    // same-mode reboot; otherwise the previous snapshot equality guard hides it.
+    manager->publishSnapshot(freshDetails);
+    QCOMPARE(window.deviceNameLabel->text(), freshDetails.model);
+    QCOMPARE(window.codenameValueLabel->text(), freshDetails.codename);
+    QVERIFY(window.detailsButton->isEnabled());
+    QCOMPARE(messages, 0);
+}
+
+void DeviceOperationTests::rebootDisplayRestoresDetailsWhenCommandRejected_data()
+{
+    QTest::addColumn<bool>("adb");
+    QTest::addColumn<bool>("commandSent");
+    QTest::newRow("adb-target-missing") << true << false;
+    QTest::newRow("fastboot-target-missing") << false << false;
+    QTest::newRow("adb-reboot-rejected") << true << true;
+    QTest::newRow("fastboot-reboot-rejected") << false << true;
+}
+
+void DeviceOperationTests::rebootDisplayRestoresDetailsWhenCommandRejected()
+{
+    QFETCH(bool, adb);
+    QFETCH(bool, commandSent);
+    DeviceCheckWindow window;
+    if (adb) awaitAdb(window); else awaitFastboot(window);
+    auto *manager = DeviceManager::instance();
+    DeviceManager::DeviceSnapshot oldDetails;
+    oldDetails.model = QStringLiteral("Unchanged phone");
+    oldDetails.codename = QStringLiteral("same-code");
+    manager->publishSnapshot(oldDetails);
+    if (commandSent) QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-stay"));
+    else QVERIFY(putFile(fixturePath + "/mode.txt", "none"));
+
+    window.onRebootButtonClicked();
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QCOMPARE(window.deviceNameLabel->text(), oldDetails.model);
+    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
+    QVERIFY(window.detailsButton->isEnabled());
+    QVERIFY(!DeviceOperationLease::owner());
+    QTRY_COMPARE(messages, 1);
+    QCOMPARE(audit().contains(QStringLiteral("\"reboot\"")), commandSent);
+}
+
+void DeviceOperationTests::rebootDisplayRemainsEmptyWhileDetectionManuallyPaused()
+{
+    DeviceCheckWindow window;
+    awaitAdb(window);
+    auto *manager = DeviceManager::instance();
+    DeviceManager::DeviceSnapshot oldDetails;
+    oldDetails.model = QStringLiteral("Previous phone");
+    oldDetails.codename = QStringLiteral("previous-code");
+    manager->publishSnapshot(oldDetails);
+    oldDetails = manager->deviceSnapshot();
+    manager->setManualPause(true);
+
+    window.onRebootButtonClicked();
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QTRY_VERIFY(!window.isOperationInProgress());
+    QVERIFY(manager->manuallyPaused());
+    QVERIFY(manager->paused());
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    QVERIFY(!window.detailsButton->isEnabled());
+    QVERIFY(!window.deviceNameLabel->text().contains(oldDetails.model));
+
+    manager->setManualPause(false);
+    manager->m_probe->pollTimer->stop();
+    manager->publishSnapshot(oldDetails);
+    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
+    QVERIFY(window.detailsButton->isEnabled());
+    QCOMPARE(messages, 0);
+}
+
 void DeviceOperationTests::rebootFailureWhileStillInFastbootReportsDecodedAdvice()
 {
     QVERIFY(putFile(fixturePath + "/reboot-behavior.txt", "fail-stay"));

@@ -108,6 +108,9 @@ public:
     QString operableDeviceSerial(QString *error = nullptr) const;
     // 立即重新枚举设备列表；暂停或未监控时为空操作。
     void refreshDevices();
+    // 重启命令完成且检测暂停时丢弃旧属性；不启动设备命令。
+    // 下次完整查询即使属性相同，也会发布新的就绪快照。
+    void invalidateSnapshot();
     // 设备操作租约持有期间监控会暂停；命令执行前仍要复核目标。
     void verifyOperationTarget(DeviceMode mode, const QString &serial, QObject *context,
                                std::function<void(const QString &)> completed);
@@ -212,7 +215,6 @@ private:
     void finishInfoStep(bool success, const QString &output);
     void finishAdbInfoQuery(const QString &output);
     void publishSnapshot(DeviceSnapshot snapshot);
-    void invalidateSnapshot();
     void completeAdbProbe(bool success, const QString &output, const QString &diagnostics);
     bool holdMissingAdbTarget(const QVector<DeviceEntry> &entries);
     void setDetectionWarning(const QString &warning);
