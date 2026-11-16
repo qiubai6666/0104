@@ -1,4 +1,5 @@
 #include "device-operation-tests.h"
+#include <QFontDatabase>
 
 using namespace DeviceOperationTestSupport;
 
@@ -91,6 +92,11 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
 {
     QFETCH(bool, adb);
     QFETCH(bool, unchanged);
+    if (!qEnvironmentVariableIsEmpty("ORANGE_UI_SNAPSHOT_DIR")
+        && QGuiApplication::platformName() == "offscreen") {
+        QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyh.ttc");
+        QFontDatabase::addApplicationFont("C:/Windows/Fonts/msyhbd.ttc");
+    }
     DeviceCheckWindow window;
     if (adb) awaitAdb(window); else awaitFastboot(window);
     auto *manager = DeviceManager::instance();
@@ -108,11 +114,31 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
     DeviceRebootSupport::cleanupToolsForTest() = [&](const QStringList &, QObject *, std::function<void()> done) {
         cleanupCompleted = std::move(done);
     };
+    const auto verifyDisconnectedDisplay = [&window] {
+        QVERIFY(window.emptyState->isVisible());
+        QVERIFY(window.connectedState->isHidden());
+        QCOMPARE(window.modePillLabel->text(), QStringLiteral("未连接"));
+        QVERIFY(window.detailsSheet->isHidden());
+        QVERIFY(!window.detailsButton->isEnabled());
+        QVERIFY(!window.rebootSelectButton->isEnabled());
+        QVERIFY(!window.executeButton->isEnabled());
+        QVERIFY(!window.bootButton->isEnabled());
+        QVERIFY(!window.initBootButton->isEnabled());
+        QCOMPARE(window.flashNoteLabel->text(), QStringLiteral("等待设备接入"));
+        QCOMPARE(window.slotStack->currentWidget(), window.dropZonePage);
+        QCOMPARE(window.dropTitleLabel->text(), QStringLiteral("等待设备接入"));
+        QCOMPARE(window.footLabel->text(), QStringLiteral("持续检测中 · 设备接入后自动刷新"));
+    };
 
     window.onRebootButtonClicked();
     // These checks intentionally happen before processing events: a click must
     // remove old values before target verification or the reboot command exits.
-    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重启…"));
+    verifyDisconnectedDisplay();
+    const QString snapshotDir = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!adb && !unchanged && !snapshotDir.isEmpty()) {
+        QVERIFY(QDir().mkpath(snapshotDir));
+        QVERIFY(window.grab().save(snapshotDir + "/device-reboot-disconnected.png"));
+    }
     QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("—"));
     QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
     QCOMPARE(window.slotValueLabel->text(), QStringLiteral("—"));
@@ -122,16 +148,14 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
     window.showDeviceDetails();
     QVERIFY(!window.detailsSheet->isVisible());
     window.onDeviceInfoUpdated(oldDetails);
-    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重启…"));
+    verifyDisconnectedDisplay();
 
     QTRY_VERIFY(bool(cleanupCompleted));
-    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    verifyDisconnectedDisplay();
     QVERIFY(window.isOperationInProgress());
     cleanupCompleted();
     QVERIFY(!window.isOperationInProgress());
-    QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("正在重新检测设备…"));
-    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
-    QVERIFY(!window.detailsButton->isEnabled());
+    verifyDisconnectedDisplay();
 
     auto incomplete = oldDetails;
     incomplete.ready = false;
@@ -139,7 +163,7 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
     auto otherDevice = oldDetails;
     otherDevice.targetSerial = QStringLiteral("other-device");
     window.onDeviceInfoUpdated(otherDevice);
-    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
+    verifyDisconnectedDisplay();
 
     auto freshDetails = oldDetails;
     if (!unchanged) {
@@ -150,6 +174,8 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
     // Publishing identical details must still end the pending display after a
     // same-mode reboot; otherwise the previous snapshot equality guard hides it.
     manager->publishSnapshot(freshDetails);
+    QVERIFY(window.connectedState->isVisible());
+    QVERIFY(window.emptyState->isHidden());
     QCOMPARE(window.deviceNameLabel->text(), freshDetails.model);
     QCOMPARE(window.codenameValueLabel->text(), freshDetails.codename);
     QVERIFY(window.detailsButton->isEnabled());
@@ -181,8 +207,14 @@ void DeviceOperationTests::rebootDisplayRestoresDetailsWhenCommandRejected()
     else QVERIFY(putFile(fixturePath + "/mode.txt", "none"));
 
     window.onRebootButtonClicked();
+    QVERIFY(window.emptyState->isVisible());
+    QVERIFY(window.connectedState->isHidden());
+    QCOMPARE(window.modePillLabel->text(), QStringLiteral("未连接"));
+    QCOMPARE(window.slotStack->currentWidget(), window.dropZonePage);
     QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
     QTRY_VERIFY_WITH_TIMEOUT(!window.isOperationInProgress(), 15000);
+    QVERIFY(window.connectedState->isVisible());
+    QVERIFY(window.emptyState->isHidden());
     QCOMPARE(window.deviceNameLabel->text(), oldDetails.model);
     QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
     QVERIFY(window.detailsButton->isEnabled());
@@ -204,10 +236,20 @@ void DeviceOperationTests::rebootDisplayRemainsEmptyWhileDetectionManuallyPaused
     manager->setManualPause(true);
 
     window.onRebootButtonClicked();
+    QVERIFY(window.emptyState->isVisible());
+    QVERIFY(window.connectedState->isHidden());
+    QCOMPARE(window.modePillLabel->text(), QStringLiteral("未连接"));
     QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
     QTRY_VERIFY(!window.isOperationInProgress());
     QVERIFY(manager->manuallyPaused());
     QVERIFY(manager->paused());
+    QVERIFY(window.emptyState->isVisible());
+    QVERIFY(window.connectedState->isHidden());
+    QCOMPARE(window.slotStack->currentWidget(), window.dropZonePage);
+    QVERIFY(window.detectionPauseButton->isVisible());
+    QVERIFY(window.detectionPauseButton->isEnabled());
+    QCOMPARE(window.detectionPauseButton->text(), QStringLiteral("恢复检测"));
+    QCOMPARE(window.footLabel->text(), QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
     QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
     QVERIFY(!window.detailsButton->isEnabled());
     QVERIFY(!window.deviceNameLabel->text().contains(oldDetails.model));
@@ -215,6 +257,8 @@ void DeviceOperationTests::rebootDisplayRemainsEmptyWhileDetectionManuallyPaused
     manager->setManualPause(false);
     manager->m_probe->pollTimer->stop();
     manager->publishSnapshot(oldDetails);
+    QVERIFY(window.connectedState->isVisible());
+    QVERIFY(window.emptyState->isHidden());
     QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
     QVERIFY(window.detailsButton->isEnabled());
     QCOMPARE(messages, 0);
@@ -388,6 +432,8 @@ void DeviceOperationTests::multipleDevicesUseSelectedTarget()
     // 原目标进入 Fastboot，而不是把目标切换或放弃操作。
     QTRY_COMPARE_WITH_TIMEOUT(DeviceManager::instance()->currentMode(),
                               DeviceManager::ADB, 5000);
+    // 重启后先等设备卡片取得新信息、恢复操作，再发起下一项任务。
+    QTRY_VERIFY_WITH_TIMEOUT(window.executeButton->isEnabled(), 5000);
     if (adb) {
         QVERIFY(window.beginOperation());
         window.pendingFlashPartition = "boot";

@@ -217,7 +217,7 @@ void DeviceCheckWindow::resizeEvent(QResizeEvent *event)
 
 bool DeviceCheckWindow::beginOperation(DeviceOperationLease::OperationKind kind)
 {
-    if (operationInProgress) {
+    if (operationInProgress || rebootDisplayPending) {
         return false;
     }
     QString error;
@@ -415,7 +415,7 @@ bool DeviceCheckWindow::canAcceptFileTransfer() const
 {
     const auto *manager = DeviceManager::instance();
     const QObject *owner = DeviceOperationLease::owner();
-    return manager->currentMode() == DeviceManager::ADB
+    return displayedDeviceMode() == DeviceManager::ADB
            && !manager->operableDeviceSerial().isEmpty()
            && !operationInProgress
            && (!owner || owner == this);
@@ -685,10 +685,15 @@ bool DeviceCheckWindow::eventFilter(QObject *watched, QEvent *event)
     return QWidget::eventFilter(watched, event);
 }
 
+DeviceManager::DeviceMode DeviceCheckWindow::displayedDeviceMode() const
+{
+    return rebootDisplayPending ? DeviceManager::None : DeviceManager::instance()->currentMode();
+}
+
 void DeviceCheckWindow::updateDeviceCard()
 {
     auto *manager = DeviceManager::instance();
-    const auto mode = manager->currentMode();
+    const auto mode = displayedDeviceMode();
     const bool connected = mode != DeviceManager::None;
     const bool manualPaused = manager->manuallyPaused();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
@@ -706,7 +711,7 @@ void DeviceCheckWindow::updateDeviceCard()
     detectionPauseButton->setToolTip(manualPaused
         ? QStringLiteral("恢复后台设备检测")
         : QStringLiteral("暂停后台设备检测，保留最后已知信息"));
-    static_cast<DeviceCard *>(deviceCard)->setInteractive(connected && !rebootDisplayPending);
+    static_cast<DeviceCard *>(deviceCard)->setInteractive(connected);
 
     QString stateText;
     QColor pillText;
@@ -719,13 +724,6 @@ void DeviceCheckWindow::updateDeviceCard()
         pillDot = AppTheme::Faint;
         pillFill = AppTheme::withAlpha(QColor(120, 150, 170), 26);
         pillBorder = AppTheme::withAlpha(QColor(120, 150, 170), 31);
-    } else if (rebootDisplayPending) {
-        stateText = operationInProgress ? QStringLiteral("重启中")
-            : manualPaused ? QStringLiteral("检测已暂停") : QStringLiteral("重新检测中");
-        pillText = AppTheme::AmberInk;
-        pillDot = AppTheme::Amber;
-        pillFill = AppTheme::AmberBackground;
-        pillBorder = AppTheme::withAlpha(AppTheme::Amber, 46);
     } else if (transferring) {
         stateText = QStringLiteral("传输中");
         pillText = AppTheme::AccentStrong;
@@ -764,29 +762,16 @@ void DeviceCheckWindow::updateDeviceCard()
 
     if (!connected) {
         deviceNameLabel->setText(QStringLiteral("未检测到设备"));
+        deviceNameLabel->setToolTip(QString());
         deviceSerialLabel->setText(QStringLiteral("—"));
         deviceLinkLabel->setText(QStringLiteral("等待接入"));
         codenameValueLabel->setText(QStringLiteral("—"));
         slotValueLabel->setText(QStringLiteral("—"));
         unlockValueLabel->setText(QStringLiteral("—"));
-        deviceCard->setToolTip(QString());
-        return;
-    }
-
-    if (rebootDisplayPending) {
-        const QString status = operationInProgress ? QStringLiteral("正在重启…")
-            : manualPaused ? QStringLiteral("重启后检测已暂停") : QStringLiteral("正在重新检测设备…");
-        deviceNameLabel->setText(status);
-        deviceNameLabel->setToolTip(status);
-        deviceLinkLabel->setText(operationInProgress ? QStringLiteral("正在切换设备模式")
-            : manualPaused ? QStringLiteral("恢复检测后更新设备信息") : QStringLiteral("等待设备信息刷新"));
-        for (QLabel *label : {deviceSerialLabel, codenameValueLabel, slotValueLabel, unlockValueLabel}) {
-            label->setText(QStringLiteral("—"));
+        for (QLabel *label : {deviceSerialLabel, codenameValueLabel, slotValueLabel, unlockValueLabel})
             label->setToolTip(QString());
-        }
-        setTextColor(unlockValueLabel, AppTheme::Ink);
-        deviceCard->setToolTip(status);
-        deviceCard->setAccessibleName(status);
+        deviceCard->setToolTip(QString());
+        deviceCard->setAccessibleName(QStringLiteral("未检测到设备"));
         return;
     }
 
@@ -830,7 +815,7 @@ void DeviceCheckWindow::updateDeviceCard()
 void DeviceCheckWindow::updateActionSection()
 {
     auto *manager = DeviceManager::instance();
-    const auto mode = manager->currentMode();
+    const auto mode = displayedDeviceMode();
     const bool connected = mode != DeviceManager::None;
     const bool consoleActive = manager->consoleSessionActive();
     const bool manualPaused = manager->manuallyPaused();
@@ -840,14 +825,15 @@ void DeviceCheckWindow::updateActionSection()
     bootButton->setEnabled(available);
     initBootButton->setEnabled(available);
     cmdButton->setEnabled(!operationInProgress && !consoleActive);
-    detailsButton->setEnabled(connected && !rebootDisplayPending);
+    detailsButton->setEnabled(connected);
     detailsButton->setVisible(connected);
     cmdButton->setToolTip(consoleActive
         ? QStringLiteral("CMD 使用中，请先关闭当前控制台")
         : QString());
 
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
-    if (transferring) flashNoteLabel->setText(QStringLiteral("传输期间已锁定"));
+    if (rebootDisplayPending) flashNoteLabel->setText(QStringLiteral("等待设备接入"));
+    else if (transferring) flashNoteLabel->setText(QStringLiteral("传输期间已锁定"));
     else if (operationInProgress) flashNoteLabel->setText(QStringLiteral("操作进行中"));
     else if (consoleActive) flashNoteLabel->setText(
         QStringLiteral("CMD 已打开 · 刷写时勿在终端执行命令"));
@@ -857,16 +843,16 @@ void DeviceCheckWindow::updateActionSection()
     else flashNoteLabel->setText(QStringLiteral("选择镜像后刷入"));
 
     const QString transferHint = QStringLiteral("拖入文件传到手机共享存储根目录 /sdcard/（同名文件会覆盖）");
-    setToolTip(mode == DeviceManager::ADB && !operationInProgress
+    setToolTip(connected && mode == DeviceManager::ADB && !operationInProgress
         ? transferHint : QString());
 }
 
 void DeviceCheckWindow::updateBottomSlot()
 {
-    const auto mode = DeviceManager::instance()->currentMode();
+    const auto mode = displayedDeviceMode();
     const bool connected = mode != DeviceManager::None;
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
-    const bool operating = operationInProgress && fileTransfer.files.isEmpty();
+    const bool operating = operationInProgress && !rebootDisplayPending && fileTransfer.files.isEmpty();
 
     if (transferring) {
         const int total = fileTransfer.files.size();
@@ -897,14 +883,14 @@ void DeviceCheckWindow::updateBottomSlot()
 
 void DeviceCheckWindow::updateFooter()
 {
-    const QString warning = DeviceManager::instance()->detectionWarning();
+    const QString warning = rebootDisplayPending ? QString() : DeviceManager::instance()->detectionWarning();
     footLabel->setToolTip(warning);
-    const auto mode = DeviceManager::instance()->currentMode();
+    const auto mode = displayedDeviceMode();
     const bool connected = mode != DeviceManager::None;
-    const bool consoleActive = DeviceManager::instance()->consoleSessionActive();
+    const bool consoleActive = !rebootDisplayPending && DeviceManager::instance()->consoleSessionActive();
     const bool manualPaused = DeviceManager::instance()->manuallyPaused();
     const bool transferring = operationInProgress && !fileTransfer.files.isEmpty();
-    const bool operating = operationInProgress && fileTransfer.files.isEmpty();
+    const bool operating = operationInProgress && !rebootDisplayPending && fileTransfer.files.isEmpty();
 
     auto *dot = static_cast<StatusDot *>(footDot);
     if (transferring) {
@@ -944,7 +930,7 @@ void DeviceCheckWindow::updateFooter()
 
 void DeviceCheckWindow::updateDropZoneStyle()
 {
-    const auto mode = DeviceManager::instance()->currentMode();
+    const auto mode = displayedDeviceMode();
     const bool connected = mode != DeviceManager::None;
     const bool active = connected && mode == DeviceManager::ADB
                         && !operationInProgress;

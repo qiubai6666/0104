@@ -98,6 +98,7 @@ private:
     void buildRebootPopup();
     void buildDetailsSheet();
     void updateUIForMode(DeviceManager::DeviceMode mode);
+    DeviceManager::DeviceMode displayedDeviceMode() const;
     void updateDeviceCard();
     void updateActionSection();
     void updateBottomSlot();
