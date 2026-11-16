@@ -72,7 +72,7 @@ protected:
             border = AppTheme::withAlpha(AppTheme::Amber, 46);
         } else if (menu) {
             fill = dark ? QColor(154, 168, 181, 28) : QColor("#EDF2F6");
-            foreground = dark ? QColor("#93a7b6") : QColor("#6E8290");
+            foreground = dark ? QColor("#a4b6c4") : AppTheme::Subtle;
             dot = dark ? QColor("#8fa3b2") : QColor("#8A99A5");
         } else {
             fill = AppTheme::BlueBackground;

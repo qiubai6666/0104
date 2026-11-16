@@ -26,22 +26,11 @@ void PayloadWindow::setupUI()
 
     urlEdit = new QLineEdit(container);
     urlEdit->setObjectName("PayloadUrlEdit");
+    urlEdit->setAccessibleName(QStringLiteral("Payload 文件路径或下载链接"));
     urlEdit->setPlaceholderText("粘贴 payload.bin 或 OTA ZIP 文件路径");
     urlEdit->setMinimumHeight(34);
-    urlEdit->setStyleSheet(AppTheme::style(QStringLiteral(R"(
-        QLineEdit {
-            padding: 6px 10px;
-            border: 1px solid #D0DEEB;
-            border-radius: 6px;
-            font-size: 12px;
-            background-color: #F7FAFD;
-            color: ${text};
-        }
-        QLineEdit:focus {
-            border: 1px solid #83AECA;
-            background-color: #FFFFFF;
-        }
-    )")));
+    urlEdit->setStyleSheet(AppTheme::inputFieldStyle());
+    urlLabel->setBuddy(urlEdit);
     mainLayout->addWidget(urlEdit);
 
     // 提取镜像：boot / init_boot 可任意勾选（支持双选），并可自定义分区名。
@@ -80,22 +69,10 @@ void PayloadWindow::setupUI()
     // 自定义分区：支持英文逗号分隔的多个分区名。
     customEdit = new QLineEdit(container);
     customEdit->setObjectName("PayloadCustomPartitionsEdit");
+    customEdit->setAccessibleName(QStringLiteral("自定义分区名"));
     customEdit->setPlaceholderText("自定义分区名，多个用英文逗号分隔（如 vbmeta,dtbo）");
     customEdit->setMinimumHeight(34);
-    customEdit->setStyleSheet(AppTheme::style(QStringLiteral(R"(
-        QLineEdit {
-            padding: 6px 10px;
-            border: 1px solid #D0DEEB;
-            border-radius: 6px;
-            font-size: 12px;
-            background-color: #F7FAFD;
-            color: ${text};
-        }
-        QLineEdit:focus {
-            border: 1px solid #83AECA;
-            background-color: #FFFFFF;
-        }
-    )")));
+    customEdit->setStyleSheet(AppTheme::inputFieldStyle());
     payloadLayout->addWidget(customEdit);
     mainLayout->addWidget(payloadSection);
 
@@ -129,26 +106,23 @@ void PayloadWindow::setupUI()
     zipListLayout->setSpacing(0);
 
     QWidget *zipHead = new QWidget(zipListBox);
-    zipHead->setFixedHeight(26);
+    zipHead->setFixedHeight(36);
     QHBoxLayout *zipHeadLayout = new QHBoxLayout(zipHead);
-    zipHeadLayout->setContentsMargins(9, 5, 9, 4);
+    zipHeadLayout->setContentsMargins(9, 4, 9, 4);
     zipHeadLayout->setSpacing(10);
     QLabel *zipListTitle = new QLabel("ZIP 目录", zipHead);
     zipListTitle->setStyleSheet(
         AppTheme::style(QStringLiteral("QLabel { color:${subtle}; background:transparent; font-size:11px; }")));
-    const QString zipLinkStyle = AppTheme::style(QStringLiteral(
-        "QPushButton { background:transparent; border:none; color:${accent};"
-        " font-size:11px; padding:0; }"
-        "QPushButton:hover { color:#2A73D1; }"
-        "QPushButton:pressed { color:#2465B8; }"
-        "QPushButton:disabled { color:#A9C7F1; }"));
+    const QString zipLinkStyle = AppTheme::textButtonStyle();
     zipSelectAllButton = new QPushButton("全选", zipHead);
     zipSelectAllButton->setObjectName("PayloadZipSelectAll");
+    zipSelectAllButton->setFixedHeight(28);
     zipSelectAllButton->setEnabled(false);
     zipSelectAllButton->setStyleSheet(zipLinkStyle);
     zipSelectAllButton->setCursor(Qt::PointingHandCursor);
     zipClearButton = new QPushButton("清空", zipHead);
     zipClearButton->setObjectName("PayloadZipClear");
+    zipClearButton->setFixedHeight(28);
     zipClearButton->setEnabled(false);
     zipClearButton->setStyleSheet(zipLinkStyle);
     zipClearButton->setCursor(Qt::PointingHandCursor);
@@ -263,55 +237,13 @@ void PayloadWindow::setupUI()
     cancelButton->setObjectName("PayloadCancelButton");
     cancelButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     cancelButton->setCursor(Qt::PointingHandCursor);
-    cancelButton->setStyleSheet(AppTheme::style(QStringLiteral(R"(
-        QPushButton {
-            padding: 6px 12px;
-            background-color: #F3F7FB;
-            color: ${text};
-            border: 1px solid #D0DEEB;
-            border-radius: 6px;
-            font-size: 13px;
-            font-weight: normal;
-        }
-        QPushButton:hover {
-            background-color: #EAF2F9;
-        }
-        QPushButton:pressed {
-            background-color: #DEEAF5;
-        }
-        QPushButton:focus {
-            border-color: #83AECA;
-        }
-    )")));
+    cancelButton->setStyleSheet(AppTheme::outlineButtonStyle(true));
 
     extractButton = new QPushButton("开始提取", container);
     extractButton->setObjectName("PayloadExtractButton");
     extractButton->setFixedHeight(UIHelper::DrawerButtonHeight);
     extractButton->setCursor(Qt::PointingHandCursor);
-    extractButton->setStyleSheet(AppTheme::style(QStringLiteral(R"(
-        QPushButton {
-            padding: 6px 12px;
-            background-color: ${accent};
-            color: white;
-            border: none;
-            border-radius: 6px;
-            font-size: 13px;
-            font-weight: 600;
-        }
-        QPushButton:hover {
-            background-color: #2A73D1;
-        }
-        QPushButton:pressed {
-            background-color: #2465B8;
-        }
-        QPushButton:focus {
-            outline: none;
-        }
-        QPushButton:disabled {
-            background-color: #A9C7F1;
-            color: white;
-        }
-    )")));
+    extractButton->setStyleSheet(AppTheme::primaryButtonStyle(true));
 
     buttonLayout->addWidget(cancelButton, 1);
     buttonLayout->addWidget(extractButton, 1);

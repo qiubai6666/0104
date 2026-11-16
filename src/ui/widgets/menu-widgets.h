@@ -41,15 +41,16 @@ protected:
         QColor background = Qt::transparent;
         if (property("menuSelected").toBool() && isEnabled())
             background = dark ? QColor(63, 140, 242, 34) : AppTheme::withAlpha(AppTheme::Accent, 26);
-        else if (isDown()) background = dark ? QColor(66, 97, 110, 200) : QColor(206, 228, 238, 230);
-        else if (underMouse()) background = dark ? QColor(74, 98, 114, 128) : QColor(212, 230, 237, 128);
+        else if (isDown() && isEnabled()) background = dark ? QColor(66, 97, 110, 200) : QColor(206, 228, 238, 230);
+        else if ((underMouse() || hasFocus()) && isEnabled()) background = dark ? QColor(74, 98, 114, 128) : QColor(212, 230, 237, 128);
         if (background.alpha()) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(background);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 14, 14);
         }
-        if ((underMouse() || (property("menuSelected").toBool() && isEnabled())) && isEnabled()) {
-            painter.setPen(QPen(accent, 1.1));
+        if ((underMouse() || hasFocus() || property("menuSelected").toBool()) && isEnabled()) {
+            painter.setPen(QPen(hasFocus() ? (dark ? QColor("#8fc0f5") : AppTheme::AccentStrong) : accent,
+                                hasFocus() ? 1.5 : 1.1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 14, 14);
         }
@@ -102,6 +103,11 @@ private:
             painter.drawRect(card);
         }
         painter.restore();
+        if (hasFocus() && isEnabled()) {
+            painter.setPen(QPen(dark ? QColor("#8fc0f5") : AppTheme::AccentStrong, 1.5));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(2, 2, -2, -2), 12, 12);
+        }
     }
 };
 

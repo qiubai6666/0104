@@ -60,16 +60,6 @@ inline QIcon toneIcon(const QString &name, const QColor &color, QWidget *referen
     return UIHelper::menuIcon(name, color, reference ? reference->devicePixelRatioF() : 1.0);
 }
 
-inline QString ghostButtonStyle()
-{
-    return AppTheme::style(QStringLiteral(
-        "QPushButton { border:0; background:transparent; padding:0; color:${subtle};"
-        " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:11px; font-weight:600;"
-        " text-align:left; }"
-        "QPushButton:hover:enabled { color:${accentStrong}; }"
-        "QPushButton:disabled { color:#8fa0ae; }"));
-}
-
 class ModePill final : public QLabel
 {
 public:
@@ -207,7 +197,7 @@ public:
 
     QSize sizeHint() const override
     {
-        return QSize(QFontMetrics(font()).horizontalAdvance(text()) + 22, 20);
+        return QSize(QFontMetrics(font()).horizontalAdvance(text()) + 22, 28);
     }
 
 protected:
@@ -215,25 +205,27 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const bool active = underMouse() || hasFocus();
+        const bool active = isEnabled() && (underMouse() || hasFocus());
+        const QColor textColor = !isEnabled() ? AppTheme::DisabledText
+                                             : active ? AppTheme::AccentStrong : AppTheme::Subtle;
         if (active) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, isDown() ? 36 : 26));
-            painter.drawRoundedRect(QRectF(rect()), 6, 6);
+            painter.drawRoundedRect(QRectF(rect()), 7, 7);
         }
-        painter.setPen(active ? AppTheme::AccentStrong : AppTheme::Subtle);
+        painter.setPen(textColor);
         painter.setFont(font());
         painter.drawText(QRectF(4, 0, width() - 18, height()),
                          Qt::AlignLeft | Qt::AlignVCenter, text());
         const qreal x = width() - 12;
         const qreal y = height() / 2.0;
-        painter.setPen(QPen(active ? AppTheme::AccentStrong : AppTheme::Subtle, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        painter.setPen(QPen(textColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const QPointF chevron[] = {QPointF(x - 2.5, y - 4.5), QPointF(x + 2.5, y), QPointF(x - 2.5, y + 4.5)};
         painter.drawPolyline(chevron, 3);
-        if (hasFocus()) {
-            painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 56), 1));
+        if (hasFocus() && isEnabled()) {
+            painter.setPen(QPen(AppTheme::AccentStrong, 1));
             painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 6, 6);
+            painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
         }
     }
 

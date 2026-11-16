@@ -41,9 +41,11 @@ void MenuWidget::setupUI()
     backButton->setIconSize(QSize(15, 15));
     backButton->setCursor(Qt::PointingHandCursor);
     backButton->setAccessibleName(QStringLiteral("返回"));
-    backButton->setStyleSheet(AppTheme::style(QStringLiteral("QPushButton { background:rgba(146,166,181,40); border:none; border-radius:9px; }"
-                              "QPushButton:hover { background:${accent:30}; }"
-                              "QPushButton:pressed { background:${accent:50}; }")));
+    backButton->setStyleSheet(AppTheme::style(QStringLiteral("QPushButton { background:rgba(146,166,181,40); border:1px solid transparent; border-radius:9px; }"
+                              "QPushButton:hover:enabled { background:${accent:30}; }"
+                              "QPushButton:pressed:enabled { background:${accent:50}; }"
+                              "QPushButton:focus:enabled { border-color:${accentStrong}; }"
+                              "QPushButton:disabled { background:rgba(146,166,181,20); }")));
     headerLayout->addWidget(backButton);
     pageTitle = new QLabel(header);
     pageTitle->setFont(UIHelper::uiFont(15, QFont::DemiBold));
@@ -144,7 +146,7 @@ QWidget *MenuWidget::buildHomePage()
     castButton->setProperty("castTone", "idle");
     auto *castGrid = new QGridLayout(castButton);
     castGrid->setContentsMargins(11, 0, 11, 0);
-    castGrid->setSpacing(10);
+    castGrid->setSpacing(8);
     screenCastIconLabel = new QLabel(castButton);
     screenCastIconLabel->setObjectName("castWell");
     screenCastIconLabel->setFixedSize(30, 30);
@@ -156,8 +158,8 @@ QWidget *MenuWidget::buildHomePage()
                              .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name()));
     screenCastSubtitle = new ElidedLabel(castButton);
     screenCastSubtitle->setAttribute(Qt::WA_TransparentForMouseEvents);
-    screenCastSubtitle->setStyleSheet(QString("font-size:10px; color:%1;")
-                                      .arg(dark ? "#93a7b6" : "#6F8494"));
+    screenCastSubtitle->setStyleSheet(QString("font-size:11px; color:%1;")
+                                      .arg(dark ? QStringLiteral("#a4b6c4") : AppTheme::Subtle.name()));
     screenCastPill = new StatusPill(castButton);
     screenCastPill->setObjectName("statusPill");
     screenCastPill->setProperty("state", "off");
@@ -168,7 +170,7 @@ QWidget *MenuWidget::buildHomePage()
     wirelessCastEntry->setAccessibleName(QStringLiteral("无线调试投屏"));
     wirelessCastEntry->setToolTip(QStringLiteral("无线调试投屏"));
     wirelessCastEntry->setCursor(Qt::PointingHandCursor);
-    wirelessCastEntry->setFixedSize(42, 24);
+    wirelessCastEntry->setFixedSize(46, 28);
     wirelessCastEntry->setIcon(UIHelper::menuIcon(QStringLiteral("wifi"),
         (dark ? QColor("#8fc0f5") : AppTheme::AccentStrong), devicePixelRatioF()));
     wirelessCastEntry->setIconSize(QSize(10, 10));
@@ -176,14 +178,18 @@ QWidget *MenuWidget::buildHomePage()
     wirelessCastEntry->setStyleSheet(dark
         ? QStringLiteral(
             "QPushButton { border:1px solid rgba(63,140,242,72); border-radius:7px;"
-            " background:rgba(63,140,242,34); color:#8fc0f5; font-size:8px; font-weight:600; padding:0 3px; }"
-            "QPushButton:hover { background:rgba(63,140,242,58); border-color:rgba(63,140,242,117); }"
-            "QPushButton:pressed { background:rgba(63,140,242,82); }")
+            " background:rgba(63,140,242,34); color:#8fc0f5; font-size:10px; font-weight:600; padding:0 3px; }"
+            "QPushButton:hover:enabled { background:rgba(63,140,242,58); border-color:rgba(63,140,242,117); }"
+            "QPushButton:pressed:enabled { background:rgba(63,140,242,82); }"
+            "QPushButton:focus:enabled { border-color:#8fc0f5; }"
+            "QPushButton:disabled { background:rgba(146,166,181,18); color:#7f95a6; border-color:rgba(146,166,181,40); }")
         : AppTheme::style(QStringLiteral(
             "QPushButton { border:1px solid ${accent:61}; border-radius:7px;"
-            " background:${accent:26}; color:${accentStrong}; font-size:8px; font-weight:600; padding:0 3px; }"
-            "QPushButton:hover { background:${accent:44}; border-color:${accent:107}; }"
-            "QPushButton:pressed { background:${accent:66}; }")));
+            " background:${accent:26}; color:${accentStrong}; font-size:10px; font-weight:600; padding:0 3px; }"
+            "QPushButton:hover:enabled { background:${accent:44}; border-color:${accent:107}; }"
+            "QPushButton:pressed:enabled { background:${accent:66}; }"
+            "QPushButton:focus:enabled { border-color:${accentStrong}; }"
+            "QPushButton:disabled { background:#f3f6f9; color:#8fa0ae; border-color:#e4ebf1; }")));
     connect(wirelessCastEntry, &QPushButton::clicked, this, &MenuWidget::openWirelessCast);
 
     auto *castTexts = new QVBoxLayout;
@@ -244,18 +250,18 @@ QWidget *MenuWidget::buildHomePage()
     eyebrowRow->setSpacing(4);
     auto *eyebrow = new QLabel(QStringLiteral("目标设备"), deviceRowButton);
     eyebrow->setAttribute(Qt::WA_TransparentForMouseEvents);
-    eyebrow->setStyleSheet(QString("font-size:8.5px; font-weight:600; letter-spacing:.8px; color:%1;")
-                           .arg(dark ? "#7f95a6" : "#93A2AE"));
+    eyebrow->setStyleSheet(QString("font-size:10px; font-weight:600; color:%1;")
+                           .arg(dark ? QStringLiteral("#a4b6c4") : AppTheme::Subtle.name()));
     auto *eyebrowDot = new QLabel(QStringLiteral("·"), deviceRowButton);
     eyebrowDot->setAttribute(Qt::WA_TransparentForMouseEvents);
-    eyebrowDot->setStyleSheet(QString("font-size:8.5px; color:%1;")
-                              .arg(dark ? "#5d7181" : "#C1CCD4"));
+    eyebrowDot->setStyleSheet(QString("font-size:10px; color:%1;")
+                              .arg(dark ? "#7f95a6" : "#8b9ba8"));
     deviceSerialLabel = new ElidedLabel(deviceRowButton);
     deviceSerialLabel->setText(QStringLiteral("未连接"));
     deviceSerialLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     deviceSerialLabel->setStyleSheet(QString(
-        "font-family:'Consolas'; font-size:8px; letter-spacing:.4px; color:%1;")
-        .arg(dark ? QStringLiteral("#7f95a6") : AppTheme::Faint.name()));
+        "font-family:'Consolas'; font-size:10px; color:%1;")
+        .arg(dark ? QStringLiteral("#a4b6c4") : AppTheme::Subtle.name()));
     eyebrowRow->addWidget(eyebrow);
     eyebrowRow->addWidget(eyebrowDot);
     eyebrowRow->addWidget(deviceSerialLabel, 1);
@@ -336,10 +342,13 @@ QWidget *MenuWidget::buildHomePage()
         else if (index == 4) cornerRadius = QStringLiteral("border-bottom-left-radius:13px;");
         else if (index == 5) cornerRadius = QStringLiteral("border-bottom-right-radius:13px;");
         tile->setStyleSheet(QStringLiteral(
-            "QPushButton { background:transparent; border:none; padding:0;%1 }"
-            "QPushButton:hover { background:%2; %3 }"
-            "QPushButton:pressed { background:%4; %3 }")
-            .arg(edges, hoverBg, cornerRadius, pressedBg));
+            "QPushButton { background:transparent; border:1px solid transparent; padding:0;%1 %3 }"
+            "QPushButton:hover:enabled { background:%2; }"
+            "QPushButton:pressed:enabled { background:%4; }"
+            "QPushButton:focus:enabled { border-color:%5; }"
+            "QPushButton:disabled { background:rgba(146,166,181,12); }")
+            .arg(edges, hoverBg, cornerRadius, pressedBg,
+                 dark ? QStringLiteral("#8fc0f5") : AppTheme::AccentStrong.name()));
         tile->setProperty("menuDirectAction", tiles[index].first == ExtractImg ||
                                               tiles[index].first == ContactAuthor);
         tileGrid->addWidget(tile, index / 2, index % 2);
@@ -381,10 +390,12 @@ QWidget *MenuWidget::buildHomePage()
             : QStringLiteral("border-left:1px solid rgba(117,149,171,41);"
                              " border-top-right-radius:10px; border-bottom-right-radius:10px;");
         button->setStyleSheet(QStringLiteral(
-            "QPushButton { background:transparent; border:none; color:%1;"
+            "QPushButton { background:transparent; border:1px solid transparent; color:%1;"
             " font-size:11.5px; padding:0 6px; %2 }"
-            "QPushButton:hover { background:%3; color:%4; }"
-            "QPushButton:pressed { background:%5; }")
+            "QPushButton:hover:enabled { background:%3; color:%4; }"
+            "QPushButton:pressed:enabled { background:%5; }"
+            "QPushButton:focus:enabled { border-color:%4; }"
+            "QPushButton:disabled { color:#8fa0ae; }")
             .arg(dark ? "#93a7b6" : "#607687", sideRadius,
                  dark ? QStringLiteral("rgba(63,140,242,22)") : AppTheme::qssRgba(AppTheme::Accent, 15),
                  dark ? QStringLiteral("#8fc0f5") : AppTheme::AccentStrong.name(),

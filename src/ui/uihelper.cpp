@@ -243,10 +243,12 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
     }
     // 预览稿 .rb：透明底、13px 墨色文字、悬停 accent 淡底。
     const QString rowStyle = AppTheme::style(QStringLiteral(
-        "QPushButton { background:transparent; border:none; border-radius:10px;"
-        " color:%1; font-size:13px; padding:0 10px; text-align:left; }"
-        "QPushButton:hover { background:${accent:26}; color:%2; }"
-        "QPushButton:pressed { background:${accent:44}; }")
+        "QPushButton { background:transparent; border:1px solid transparent; border-radius:10px;"
+        " color:%1; font-size:13px; padding:0 9px; text-align:left; }"
+        "QPushButton:hover:enabled { background:${accent:26}; color:%2; }"
+        "QPushButton:pressed:enabled { background:${accent:44}; }"
+        "QPushButton:focus:enabled { border-color:%2; }"
+        "QPushButton:disabled { color:#8fa0ae; }")
         .arg(dark ? QStringLiteral("#e9edf3") : AppTheme::Ink.name(), dark ? QStringLiteral("#3f8cf2") : AppTheme::Accent.name()));
     QVector<QPushButton *> result;
     for (int group = 0; group < 2; ++group) {

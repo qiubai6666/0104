@@ -42,6 +42,11 @@ int main(int argc, char *argv[]) {
     qCritical() << "PNG decoding failed:" << reader.errorString();
     return 4;
   }
+  QImageReader mascot(QStringLiteral(":/mascot/gengar.gif"));
+  if (!mascot.supportsAnimation() || mascot.read().isNull()) {
+    qCritical() << "Animated mascot GIF decoding failed:" << mascot.errorString();
+    return 11;
+  }
   if (!QSslSocket::supportsSsl() ||
       QSslSocket::activeBackend() != QStringLiteral("schannel") ||
       !QSslSocket::isProtocolSupported(QSsl::TlsV1_2)) {
@@ -94,7 +99,7 @@ int main(int argc, char *argv[]) {
       restored.left(restoredSize) != original) {
     qCritical() << "bzip2 buffer round-trip failed:" << bzip.errorString(); return 10;
   }
-  qInfo() << "Deployment smoke passed: Windows plugin, widget rendering, PNG, "
+  qInfo() << "Deployment smoke passed: Windows plugin, widget rendering, PNG, animated GIF, "
              "Schannel TLS 1.2, Qt Concurrent execution, Ouga SVG icons, bzip2 round-trip";
   qInfo() << "Plugin paths:" << application.libraryPaths();
   qInfo() << "TLS backends:" << QSslSocket::availableBackends();

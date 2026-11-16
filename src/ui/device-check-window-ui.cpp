@@ -59,11 +59,8 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     detectionPauseButton->setCursor(Qt::PointingHandCursor);
     detectionPauseButton->setFocusPolicy(Qt::StrongFocus);
     detectionPauseButton->setFont(uiFont(11, QFont::DemiBold));
-    detectionPauseButton->setFixedHeight(20);
-    detectionPauseButton->setStyleSheet(AppTheme::style(QStringLiteral(
-        "QPushButton { color: ${subtle}; background: transparent; border: none; padding: 0 4px; }"
-        "QPushButton:hover { color: ${accentStrong}; }"
-        "QPushButton:disabled { color: #b0bcc7; }")));
+    detectionPauseButton->setFixedHeight(28);
+    detectionPauseButton->setStyleSheet(AppTheme::textButtonStyle());
     detectionPauseButton->setText(QStringLiteral("暂停检测"));
     detectionPauseButton->setAccessibleName(QStringLiteral("暂停设备检测"));
     detectionPauseButton->setToolTip(QStringLiteral("暂停后台设备检测，保留最后已知信息"));
@@ -82,7 +79,7 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     auto *connectedLayout = new QVBoxLayout(connectedState);
     connectedLayout->setContentsMargins(0, 0, 0, 0);
     connectedLayout->setSpacing(0);
-    connectedLayout->addSpacing(8);
+    connectedLayout->addSpacing(4);
 
     deviceNameLabel = new ElidedLabel(connectedState);
     deviceNameLabel->setObjectName(QStringLiteral("deviceName"));
@@ -93,16 +90,16 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     connectedLayout->addSpacing(2);
 
     auto *serialRow = new QWidget(connectedState);
-    serialRow->setFixedHeight(12);
+    serialRow->setFixedHeight(16);
     auto *serialLayout = new QHBoxLayout(serialRow);
     serialLayout->setContentsMargins(0, 0, 0, 0);
     serialLayout->setSpacing(5);
     auto *serial = new ElidedLabel(serialRow);
     serial->setObjectName(QStringLiteral("deviceSerial"));
-    serial->setFont(monoFont(9));
+    serial->setFont(monoFont(11));
     serial->setSizePolicy(QSizePolicy::Preferred, QSizePolicy::Fixed);
     serial->setMaximumWidth(150);
-    setTextColor(serial, AppTheme::Faint);
+    setTextColor(serial, AppTheme::Subtle);
     deviceSerialLabel = serial;
     serialLayout->addWidget(serial, 0, Qt::AlignVCenter);
     auto *separator = new StatusDot(serialRow);
@@ -111,12 +108,12 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
     serialLayout->addWidget(separator, 0, Qt::AlignVCenter);
     auto *link = new ElidedLabel(serialRow);
     link->setObjectName(QStringLiteral("deviceLink"));
-    link->setFont(uiFont(9));
-    setTextColor(link, AppTheme::Faint);
+    link->setFont(uiFont(11));
+    setTextColor(link, AppTheme::Subtle);
     deviceLinkLabel = link;
     serialLayout->addWidget(link, 1, Qt::AlignVCenter);
     connectedLayout->addWidget(serialRow);
-    connectedLayout->addSpacing(9);
+    connectedLayout->addSpacing(5);
 
     auto *stats = new QWidget(connectedState);
     stats->setFixedHeight(40);
@@ -131,9 +128,9 @@ void DeviceCheckWindow::buildDeviceCard(QWidget *parent)
         layout->setContentsMargins(leftPadding, 0, 0, 0);
         layout->setSpacing(2);
         auto *label = new QLabel(title, block);
-        label->setFont(uiFont(9, QFont::DemiBold));
-        label->setFixedHeight(10);
-        setTextColor(label, AppTheme::Faint);
+        label->setFont(uiFont(11, QFont::DemiBold));
+        label->setFixedHeight(15);
+        setTextColor(label, AppTheme::Subtle);
         layout->addWidget(label);
         auto *value = new ElidedLabel(block);
         value->setObjectName(objectName);
@@ -191,13 +188,13 @@ void DeviceCheckWindow::buildRebootSection(QWidget *parent)
 {
     auto *section = new QWidget(parent);
     section->setObjectName(QStringLiteral("deviceRebootSection"));
-    section->setFixedHeight(62);
+    section->setFixedHeight(74);
     auto *layout = new QVBoxLayout(section);
     layout->setContentsMargins(0, 0, 0, 0);
     layout->setSpacing(0);
 
     auto *head = new QWidget(section);
-    head->setFixedHeight(16);
+    head->setFixedHeight(28);
     auto *headLayout = new QHBoxLayout(head);
     headLayout->setContentsMargins(0, 0, 0, 0);
     headLayout->setSpacing(10);
@@ -211,9 +208,10 @@ void DeviceCheckWindow::buildRebootSection(QWidget *parent)
     cmdButton->setFont(uiFont(11, QFont::DemiBold));
     cmdButton->setIcon(toneIcon(QStringLiteral("terminal"), AppTheme::Subtle, cmdButton));
     cmdButton->setIconSize(QSize(11, 11));
-    cmdButton->setFixedHeight(16);
+    cmdButton->setFixedHeight(28);
+    cmdButton->setFocusPolicy(Qt::StrongFocus);
     cmdButton->setCursor(Qt::PointingHandCursor);
-    cmdButton->setStyleSheet(ghostButtonStyle());
+    cmdButton->setStyleSheet(AppTheme::textButtonStyle());
     cmdButton->setToolTip(QStringLiteral("无设备时也可打开，手动执行 adb devices 检测。"));
     connect(cmdButton, &QPushButton::clicked, this, &DeviceCheckWindow::onOpenCmdClicked);
     headLayout->addWidget(cmdButton, 0, Qt::AlignVCenter);
@@ -266,8 +264,8 @@ void DeviceCheckWindow::buildFlashSection(QWidget *parent)
     headLayout->addStretch(1);
     flashNoteLabel = new QLabel(QStringLiteral("选择镜像后刷入"), head);
     flashNoteLabel->setObjectName(QStringLiteral("deviceFlashNote"));
-    flashNoteLabel->setFont(uiFont(9));
-    setTextColor(flashNoteLabel, AppTheme::Faint);
+    flashNoteLabel->setFont(uiFont(11));
+    setTextColor(flashNoteLabel, AppTheme::Subtle);
     headLayout->addWidget(flashNoteLabel, 0, Qt::AlignVCenter);
     layout->addWidget(head);
     layout->addSpacing(6);
@@ -331,8 +329,9 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     dropTitleLabel = dropTitle;
     auto *dropSub = new QLabel(dropCopy);
     dropSub->setObjectName(QStringLiteral("deviceDropSub"));
-    dropSub->setFont(uiFont(9));
-    setTextColor(dropSub, AppTheme::Faint);
+    dropSub->setFont(uiFont(10));
+    dropSub->setWordWrap(true);
+    setTextColor(dropSub, AppTheme::Subtle);
     dropSubLabel = dropSub;
     dropCopyLayout->addWidget(dropTitle);
     dropCopyLayout->addWidget(dropSub);
@@ -357,7 +356,8 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     safetyTitle->setFont(uiFont(11, QFont::DemiBold));
     setTextColor(safetyTitle, AppTheme::AmberInk);
     auto *safetySub = new QLabel(QStringLiteral("Boot / Init_Boot 镜像错误可能导致无法开机"), safetyCopy);
-    safetySub->setFont(uiFont(9));
+    safetySub->setFont(uiFont(10));
+    safetySub->setWordWrap(true);
     setTextColor(safetySub, AppTheme::Subtle);
     safetyCopyLayout->addWidget(safetyTitle);
     safetyCopyLayout->addWidget(safetySub);
@@ -384,11 +384,11 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     transferTopLayout->setSpacing(10);
     transferCountLabel = new QLabel(transferTop);
     transferCountLabel->setObjectName(QStringLiteral("deviceTransferCount"));
-    transferCountLabel->setFont(uiFont(9, QFont::DemiBold));
+    transferCountLabel->setFont(uiFont(10, QFont::DemiBold));
     setTextColor(transferCountLabel, AppTheme::Subtle);
     transferPercentLabel = new QLabel(transferTop);
     transferPercentLabel->setObjectName(QStringLiteral("deviceTransferPercent"));
-    transferPercentLabel->setFont(monoFont(9));
+    transferPercentLabel->setFont(monoFont(10));
     transferPercentLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     setTextColor(transferPercentLabel, AppTheme::AccentStrong);
     transferTopLayout->addWidget(transferCountLabel, 1);
@@ -398,7 +398,7 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     auto *transferName = new ElidedLabel(transferCopy);
     transferName->setObjectName(QStringLiteral("deviceTransferName"));
     transferName->setFont(uiFont(11, QFont::DemiBold));
-    transferName->setFixedHeight(13);
+    transferName->setFixedHeight(16);
     setTextColor(transferName, AppTheme::Ink);
     transferNameLabel = transferName;
     transferCopyLayout->addWidget(transferName);
@@ -427,13 +427,13 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     operationCopyLayout->setContentsMargins(0, 0, 0, 0);
     operationCopyLayout->setSpacing(1);
     auto *operationTop = new QLabel(QStringLiteral("正在执行 · 请勿断开设备"), operationCopy);
-    operationTop->setFont(uiFont(9, QFont::DemiBold));
+    operationTop->setFont(uiFont(10, QFont::DemiBold));
     setTextColor(operationTop, AppTheme::AmberInk);
     operationCopyLayout->addWidget(operationTop);
     auto *operationName = new ElidedLabel(operationCopy);
     operationName->setObjectName(QStringLiteral("deviceOperationLabel"));
     operationName->setFont(uiFont(11, QFont::DemiBold));
-    operationName->setFixedHeight(13);
+    operationName->setFixedHeight(16);
     setTextColor(operationName, AppTheme::Ink);
     operationLabel = operationName;
     operationCopyLayout->addWidget(operationName);
@@ -454,7 +454,7 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
 
     auto *foot = new QWidget(parent);
     foot->setObjectName(QStringLiteral("deviceFoot"));
-    foot->setFixedHeight(12);
+    foot->setFixedHeight(15);
     auto *footLayout = new QHBoxLayout(foot);
     footLayout->setContentsMargins(0, 0, 0, 0);
     footLayout->setSpacing(5);
@@ -466,9 +466,9 @@ void DeviceCheckWindow::buildBottomSlot(QWidget *parent)
     footLayout->addWidget(dot, 0, Qt::AlignVCenter);
     auto *text = new ElidedLabel(foot);
     text->setObjectName(QStringLiteral("deviceFootStatus"));
-    text->setFont(uiFont(9));
-    text->setFixedHeight(12);
-    setTextColor(text, AppTheme::Faint);
+    text->setFont(uiFont(10));
+    text->setFixedHeight(15);
+    setTextColor(text, AppTheme::Subtle);
     footLabel = text;
     footLayout->addWidget(text, 1, Qt::AlignVCenter);
     mainLayout->addWidget(foot);
@@ -548,7 +548,7 @@ void DeviceCheckWindow::buildDetailsSheet()
     panelLayout->addWidget(gripRow);
 
     auto *head = new QWidget(panel);
-    head->setFixedHeight(46);
+    head->setFixedHeight(50);
     auto *headLayout = new QHBoxLayout(head);
     headLayout->setContentsMargins(16, 6, 12, 9);
     headLayout->setSpacing(12);
@@ -562,9 +562,9 @@ void DeviceCheckWindow::buildDetailsSheet()
     setTextColor(title, AppTheme::Ink);
     detailsSubLabel = new ElidedLabel(titleCopy);
     detailsSubLabel->setObjectName(QStringLiteral("deviceDetailsSubtitle"));
-    detailsSubLabel->setFont(monoFont(9));
-    detailsSubLabel->setFixedHeight(11);
-    setTextColor(detailsSubLabel, AppTheme::Faint);
+    detailsSubLabel->setFont(monoFont(11));
+    detailsSubLabel->setFixedHeight(15);
+    setTextColor(detailsSubLabel, AppTheme::Subtle);
     titleLayout->addWidget(title);
     titleLayout->addWidget(detailsSubLabel);
     headLayout->addWidget(titleCopy, 1);
@@ -597,7 +597,7 @@ void DeviceCheckWindow::buildDetailsSheet()
     auto addGroupHeader = [content, contentLayout](const QString &text, bool first) {
         contentLayout->addSpacing(first ? 7 : 12);
         auto *row = new QWidget(content);
-        row->setFixedHeight(12);
+        row->setFixedHeight(16);
         auto *layout = new QHBoxLayout(row);
         layout->setContentsMargins(0, 0, 0, 0);
         layout->setSpacing(6);
@@ -607,10 +607,10 @@ void DeviceCheckWindow::buildDetailsSheet()
         dot->setStyleSheet(AppTheme::style(QStringLiteral("background:${accent:140}; border-radius:1px;")));
         layout->addWidget(dot, 0, Qt::AlignVCenter);
         auto *label = new QLabel(text, row);
-        QFont font = uiFont(9, QFont::DemiBold);
+        QFont font = uiFont(11, QFont::DemiBold);
         font.setLetterSpacing(QFont::AbsoluteSpacing, 0.85);
         label->setFont(font);
-        setTextColor(label, AppTheme::Faint);
+        setTextColor(label, AppTheme::Subtle);
         layout->addWidget(label, 0, Qt::AlignVCenter);
         layout->addStretch(1);
         contentLayout->addWidget(row);
@@ -623,14 +623,14 @@ void DeviceCheckWindow::buildDetailsSheet()
         layout->setContentsMargins(0, 4, 0, 4);
         layout->setSpacing(10);
         auto *label = new QLabel(field, row);
-        label->setFont(uiFont(10));
+        label->setFont(uiFont(11));
         label->setFixedWidth(78);
         label->setAlignment(Qt::AlignLeft | Qt::AlignTop);
         setTextColor(label, AppTheme::Subtle);
         layout->addWidget(label, 0, Qt::AlignTop);
         auto *value = new QLabel(QStringLiteral("未知"), row);
         value->setProperty("field", field);
-        value->setFont(mono ? monoFont(10) : uiFont(11));
+        value->setFont(mono ? monoFont(11) : uiFont(11));
         value->setWordWrap(true);
         value->setTextInteractionFlags(Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
         value->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
@@ -674,24 +674,28 @@ void DeviceCheckWindow::buildDetailsSheet()
             this, [this](int, int) { updateDetailsScrollHint(); });
 
     auto *foot = new QWidget(panel);
-    foot->setFixedHeight(30);
-    auto *footLayout = new QHBoxLayout(foot);
-    footLayout->setContentsMargins(16, 0, 16, 0);
-    footLayout->setSpacing(10);
-    auto *live = new StatusDot(foot);
+    foot->setFixedHeight(42);
+    auto *footLayout = new QVBoxLayout(foot);
+    footLayout->setContentsMargins(16, 3, 16, 3);
+    footLayout->setSpacing(2);
+    auto *liveRow = new QWidget(foot);
+    auto *liveLayout = new QHBoxLayout(liveRow);
+    liveLayout->setContentsMargins(0, 0, 0, 0);
+    liveLayout->setSpacing(6);
+    auto *live = new StatusDot(liveRow);
     live->setFixedSize(4, 4);
     live->setColor(AppTheme::Green);
-    footLayout->addWidget(live, 0, Qt::AlignVCenter);
-    auto *liveText = new QLabel(QStringLiteral("随设备状态自动刷新"), foot);
-    liveText->setFont(uiFont(9));
-    setTextColor(liveText, AppTheme::Faint);
-    footLayout->addWidget(liveText, 0, Qt::AlignVCenter);
-    footLayout->addStretch(1);
+    liveLayout->addWidget(live, 0, Qt::AlignVCenter);
+    auto *liveText = new QLabel(QStringLiteral("随设备状态自动刷新"), liveRow);
+    liveText->setFont(uiFont(10));
+    setTextColor(liveText, AppTheme::Subtle);
+    liveLayout->addWidget(liveText, 1, Qt::AlignVCenter);
+    footLayout->addWidget(liveRow);
     auto *hint = new QLabel(QStringLiteral("全部信息可见 · 可选中复制"), foot);
     hint->setObjectName(QStringLiteral("deviceDetailsScrollHint"));
-    hint->setFont(uiFont(9));
-    setTextColor(hint, AppTheme::Faint);
-    hint->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    hint->setFont(uiFont(10));
+    setTextColor(hint, AppTheme::Subtle);
+    hint->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
     detailsScrollHint = hint;
     footLayout->addWidget(hint, 0, Qt::AlignVCenter);
     panelLayout->addWidget(foot);

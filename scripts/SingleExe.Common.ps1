@@ -66,7 +66,7 @@ function Copy-ReleaseTree([string]$Source, [string]$Destination) {
 function Get-RequiredReleaseFiles {
     return @('Orange Tools.exe','qt.conf','Qt6Core.dll','Qt6Gui.dll','Qt6Widgets.dll','Qt6Network.dll','Qt6Concurrent.dll','Qt6Svg.dll',
         'libgcc_s_seh-1.dll','libstdc++-6.dll','libwinpthread-1.dll','libbz2-1.dll',
-        'platforms\qwindows.dll','styles\qmodernwindowsstyle.dll','networkinformation\qnetworklistmanager.dll','tls\qschannelbackend.dll')
+        'platforms\qwindows.dll','imageformats\qgif.dll','styles\qmodernwindowsstyle.dll','networkinformation\qnetworklistmanager.dll','tls\qschannelbackend.dll')
 }
 function Assert-ReleaseLayout([string]$Root) {
     $manifest = @(Get-ReleaseManifest $Root)
@@ -176,7 +176,7 @@ function Test-ReleaseDeployment([string]$Deployment, [string]$QtBinPath, [string
     Assert-ReleaseLayout $Deployment
     [IO.Directory]::CreateDirectory($CheckRoot) | Out-Null
     $signatureRecords = @()
-    foreach ($relative in @(Get-RequiredReleaseFiles) | Where-Object { $_ -match '^(Qt6|platforms\\|styles\\|networkinformation\\|tls\\)' }) {
+    foreach ($relative in @(Get-RequiredReleaseFiles) | Where-Object { $_ -match '^(Qt6|platforms\\|imageformats\\|styles\\|networkinformation\\|tls\\)' }) {
         $file = Join-Path $Deployment $relative
         $kitSource = if ($relative.StartsWith('Qt6')) { Join-Path $QtBinPath $relative } else { Join-Path (Split-Path -Parent $QtBinPath) ('plugins\'+$relative) }
         $signature = Get-AuthenticodeSignature -LiteralPath $file

@@ -761,6 +761,10 @@ void MenuWidget::refreshDeviceRowChrome()
                              " border-color:rgba(47,126,235,69); }"
                              "QPushButton#deviceRowButton:pressed { background:rgba(139,165,182,41); }");
     }
+    rowStyle += QStringLiteral(
+        "QPushButton#deviceRowButton:focus:enabled { border-color:%1; }"
+        "QPushButton#deviceRowButton:disabled { border-color:rgba(146,166,181,40); }")
+        .arg(accent.name());
     setStyleSheetIfChanged(deviceRowButton, rowStyle);
     deviceRowButton->setCursor(locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
 

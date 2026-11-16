@@ -1423,10 +1423,10 @@ private slots:
         auto *flashSection = window.findChild<QWidget *>(QStringLiteral("deviceFlashSection"));
         QVERIFY(rebootSection);
         QVERIFY(flashSection);
-        QCOMPARE(rebootSection->geometry(), QRect(14, 155, 268, 62));
-        QCOMPARE(flashSection->geometry(), QRect(14, 227, 268, 62));
-        QCOMPARE(window.slotStack->geometry(), QRect(14, 321, 268, 56));
-        QCOMPARE(window.footLabel->parentWidget()->geometry(), QRect(14, 384, 268, 12));
+        QCOMPARE(rebootSection->geometry(), QRect(14, 155, 268, 74));
+        QCOMPARE(flashSection->geometry(), QRect(14, 239, 268, 62));
+        QCOMPARE(window.slotStack->geometry(), QRect(14, 318, 268, 56));
+        QCOMPARE(window.footLabel->parentWidget()->geometry(), QRect(14, 381, 268, 15));
 
         QVector<QPushButton *> buttons{window.executeButton, window.cmdButton,
                                        window.bootButton, window.initBootButton};
@@ -1438,7 +1438,7 @@ private slots:
         }
         QCOMPARE(window.executeButton->size(), QSize(82, 40));
         QCOMPARE(window.rebootSelectButton->geometry().size(), QSize(178, 40));
-        QCOMPARE(window.cmdButton->height(), 16);
+        QCOMPARE(window.cmdButton->height(), 28);
         QCOMPARE(window.cmdButton->font().pixelSize(), 11);
         QCOMPARE(window.executeButton->font().pixelSize(), 12);
         QCOMPARE(window.bootButton->font().pixelSize(), 12);

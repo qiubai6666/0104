@@ -5,6 +5,7 @@ TARGET = DeploymentSmoke
 SOURCES += $$PWD/deploymentsmoke.cpp
 
 RESOURCES += $$PWD/../src/ui/ouga.qrc
+RESOURCES += $$PWD/../src/ui/mascot.qrc
 
 # Match the application RCC configuration without running embedded tools.
 include($$PWD/../resources.pri)
