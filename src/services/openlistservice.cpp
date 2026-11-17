@@ -47,6 +47,14 @@ struct ValidationJob {
     std::function<void(const QString &)> completed;
     QThread *thread = nullptr;
 };
+struct CacheJob {
+    QPointer<OpenListService> owner;
+    QString writePath;
+    std::shared_ptr<std::atomic_bool> cancel = std::make_shared<std::atomic_bool>(false);
+    std::function<void()> work;
+    std::function<void()> completed;
+    QThread *thread = nullptr;
+};
 class DownloadCoordinator final : public QObject {
 public:
     explicit DownloadCoordinator(QObject *parent) : QObject(parent) {}
@@ -54,14 +62,20 @@ public:
         // Normal exit drains asynchronously. Application teardown still must not
         // destroy running threads or leave their partial files behind.
         for (const auto &job : jobs) *job->cancel = true;
+        for (const auto &job : cacheJobs) *job->cancel = true;
         for (const auto &job : jobs) {
             job->thread->wait();
             delete job->thread;
             removePartialFile(job->path);
         }
+        for (const auto &job : cacheJobs) {
+            if (!job->thread) continue;
+            job->thread->wait();
+            delete job->thread;
+        }
     }
     void notifyDrained() {
-        if (open || !jobs.isEmpty()) return;
+        if (open || !jobs.isEmpty() || !cacheJobs.isEmpty()) return;
         const auto pending = std::exchange(waiters, {});
         for (const auto &waiter : pending)
             if (waiter.first && waiter.second) QTimer::singleShot(0, waiter.first, waiter.second);
@@ -81,9 +95,43 @@ public:
         }
         notifyDrained();
     }
+    void enqueueCache(const std::shared_ptr<CacheJob> &job) {
+        // Cache commits are serialized, including different service instances.
+        // A newer snapshot can never be overwritten by an older queued writer.
+        if (!job->writePath.isEmpty()) {
+            for (const auto &pending : std::as_const(cacheJobs))
+                if (pending->writePath == job->writePath) *pending->cancel = true;
+        }
+        cacheJobs.append(job);
+        startCache();
+    }
+    void cancelCache(OpenListService *owner) {
+        for (const auto &job : std::as_const(cacheJobs))
+            if (job->owner == owner && job->writePath.isEmpty()) *job->cancel = true;
+    }
+    void startCache() {
+        if (cacheJobs.isEmpty() || cacheJobs.first()->thread) return;
+        const auto job = cacheJobs.first();
+        job->thread = QThread::create([job] {
+            // Release immutable snapshot captures on the worker as well.
+            auto work = std::move(job->work);
+            if (!*job->cancel) work();
+        });
+        connect(job->thread, &QThread::finished, this, [this, job] {
+            job->thread->wait();
+            delete job->thread;
+            job->thread = nullptr;
+            cacheJobs.removeOne(job);
+            if (open && !*job->cancel && job->owner && job->completed) job->completed();
+            startCache();
+            notifyDrained();
+        });
+        job->thread->start();
+    }
     bool open = true;
     QSet<OpenListService *> services;
     QList<std::shared_ptr<ValidationJob>> jobs;
+    QList<std::shared_ptr<CacheJob>> cacheJobs;
     QList<QPair<QPointer<QObject>, std::function<void()>>> waiters;
 };
 DownloadCoordinator *downloadCoordinator(bool create = true) {
@@ -147,6 +195,65 @@ bool parseCachedEntry(const QJsonObject &object, OpenList::Entry *entry) {
     parsed.size = static_cast<qint64>(size);
     *entry = parsed;
     return true;
+}
+struct CachedListing {
+    QList<OpenList::Entry> entries;
+    QDateTime savedAt;
+    bool valid = false;
+};
+CachedListing readListingCache(const QString &path, const std::atomic_bool &cancel) {
+    CachedListing result;
+    const QFileInfo info(path);
+    if (cancel || info.isSymLink() || !info.isFile() || info.size() <= 0 || info.size() > maxListingCacheBytes) return result;
+    QFile file(path);
+    if (!file.open(QIODevice::ReadOnly)) return result;
+    const QByteArray bytes = file.read(maxListingCacheBytes + 1);
+    if (cancel || bytes.size() > maxListingCacheBytes) return result;
+    QJsonParseError parseError;
+    const auto document = QJsonDocument::fromJson(bytes, &parseError);
+    if (cancel || parseError.error != QJsonParseError::NoError || !document.isObject()) return result;
+    const auto object = document.object();
+    if (object.value("version").toInt(-1) != listingCacheVersion || object.value("root").toString() != remoteRoot()) return result;
+    const auto values = object.value("entries");
+    if (!values.isArray() || values.toArray().size() > maxListingCacheEntries) return result;
+    QSet<QString> paths;
+    for (const auto &value : values.toArray()) {
+        if (cancel) return {};
+        if (!value.isObject()) continue;
+        OpenList::Entry entry;
+        if (!parseCachedEntry(value.toObject(), &entry) || paths.contains(entry.remotePath)) continue;
+        paths.insert(entry.remotePath); result.entries.append(entry);
+    }
+    if (!values.toArray().isEmpty() && result.entries.isEmpty()) return {};
+    const auto savedValue = object.value("savedAt");
+    if (savedValue.isDouble() && std::isfinite(savedValue.toDouble())
+        && savedValue.toDouble() > 0 && savedValue.toDouble() <= 9.0e18)
+        result.savedAt = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(savedValue.toDouble()),
+                                                      QTimeZone(QTimeZone::UTC));
+    if (!result.savedAt.isValid()) result.savedAt = info.lastModified().toUTC();
+    if (!result.savedAt.isValid()) result.savedAt = QDateTime::currentDateTimeUtc();
+    result.valid = true;
+    return result;
+}
+void writeListingCache(const QString &path, const QList<OpenList::Entry> &entries,
+                       const QDateTime &savedAt, const std::atomic_bool &cancel) {
+    QJsonArray values;
+    for (const auto &entry : entries) {
+        if (cancel) return;
+        values.append(cachedEntryJson(entry));
+    }
+    const QJsonObject object{
+        {"version", listingCacheVersion}, {"root", remoteRoot()},
+        {"savedAt", double(savedAt.toMSecsSinceEpoch())}, {"entries", values}
+    };
+    const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
+    if (cancel || bytes.size() > maxListingCacheBytes) return;
+    const QString directory = QFileInfo(path).absolutePath();
+    if (directory.isEmpty() || !QDir().mkpath(directory) || cancel) return;
+    QSaveFile file(path);
+    if (!file.open(QIODevice::WriteOnly)) return;
+    if (file.write(bytes) != bytes.size() || cancel) { file.cancelWriting(); return; }
+    file.commit();
 }
 } // namespace
 
@@ -261,7 +368,10 @@ OpenListService::OpenListService(QObject *parent, QNetworkAccessManager *network
 }
 OpenListService::~OpenListService() {
     disconnect(this, nullptr, nullptr, nullptr);
-    if (auto *state = downloadCoordinator(false)) state->services.remove(this);
+    if (auto *state = downloadCoordinator(false)) {
+        state->cancelCache(this);
+        state->services.remove(this);
+    }
     stopListing();
     cancel();
 }
@@ -271,7 +381,10 @@ void OpenListService::stopListing() {
     m_listing.pending.clear(); m_listing.active = 0; m_listing.finished = true;
     for (auto r : replies) if (r) { r->abort(); r->deleteLater(); }
 }
-bool OpenListService::hasPendingTasks() { return !downloadCoordinator()->jobs.isEmpty(); }
+bool OpenListService::hasPendingTasks() {
+    const auto *state = downloadCoordinator();
+    return !state->jobs.isEmpty() || !state->cacheJobs.isEmpty();
+}
 void OpenListService::shutdown(QObject *context, std::function<void()> completed) {
     auto *state = downloadCoordinator();
     state->open = false;
@@ -281,8 +394,13 @@ void OpenListService::shutdown(QObject *context, std::function<void()> completed
         if (!service) continue;
         service->stopListing();
         service->cancel();
+        service->m_cacheWaiters.clear();
     }
     for (const auto &job : std::as_const(state->jobs)) *job->cancel = true;
+    // Persist already-successful listings even when their window has closed;
+    // only reads need cancellation. The exit barrier waits for both kinds.
+    for (const auto &job : std::as_const(state->cacheJobs))
+        if (job->writePath.isEmpty()) *job->cancel = true;
     state->waiters.append(qMakePair(QPointer<QObject>(context), std::move(completed)));
     state->notifyDrained();
 }
@@ -329,24 +447,31 @@ void OpenListService::refresh() {
     m_listing = Listing();
     m_listing.started = true;
     m_lastResultOk = false;
-    loadCacheOnce();
-    if (generation != m_listGeneration) return;
-    m_listing.pending.enqueue({remoteRoot(), 1, 0});
-    m_listing.visited.insert(remoteRoot());
-    pump(generation);
+    loadCacheOnce([this, generation] {
+        if (generation != m_listGeneration || !downloadCoordinator()->open) return;
+        m_listing.pending.enqueue({remoteRoot(), 1, 0});
+        m_listing.visited.insert(remoteRoot());
+        pump(generation);
+    });
 }
 void OpenListService::preload() {
     if (!downloadCoordinator()->open || m_active || m_listing.started) return;
-    loadCacheOnce();
-    if (snapshotFresh()) {
-        m_listing.started = true;
-        m_listing.finished = true;
-        m_lastResult = m_cachedEntries;
-        m_lastResultTime = m_cacheTime;
-        m_lastResultOk = true;
-        return;
-    }
-    refresh();
+    const quint64 generation = ++m_listGeneration;
+    m_listing.started = true;
+    loadCacheOnce([this, generation] {
+        if (generation != m_listGeneration || !downloadCoordinator()->open) return;
+        if (snapshotFresh()) {
+            m_listing.finished = true;
+            m_lastResult = m_cachedEntries;
+            m_lastResultTime = m_cacheTime;
+            m_lastResultOk = true;
+            // A window may have opened while the cache was being read. Complete
+            // its loading state just as a finished network listing would.
+            emit listingReady(m_lastResult, {});
+            return;
+        }
+        refresh();
+    });
 }
 QList<OpenList::Entry> OpenListService::snapshotEntries() const {
     if (listingInProgress()) return mergedWithCache(m_listing.entries);
@@ -364,48 +489,40 @@ bool OpenListService::snapshotFresh(int seconds) const {
     const qint64 age = time.secsTo(QDateTime::currentDateTimeUtc());
     return age >= 0 && age <= qMax(0, seconds);
 }
-void OpenListService::loadCacheOnce() {
-    if (m_cacheLoaded) return;
-    m_cacheLoaded = true;
-    if (m_cacheFile.isEmpty()) return;
-    const QFileInfo info(m_cacheFile);
-    if (info.isSymLink() || !info.isFile() || info.size() <= 0 || info.size() > maxListingCacheBytes) return;
-    QFile file(m_cacheFile);
-    if (!file.open(QIODevice::ReadOnly)) return;
-    const QByteArray bytes = file.read(maxListingCacheBytes + 1);
-    if (bytes.size() > maxListingCacheBytes) return;
-    QJsonParseError parseError;
-    const auto document = QJsonDocument::fromJson(bytes, &parseError);
-    if (parseError.error != QJsonParseError::NoError || !document.isObject()) return;
-    const auto object = document.object();
-    if (object.value("version").toInt(-1) != listingCacheVersion) return;
-    if (object.value("root").toString() != remoteRoot()) return;
-    const auto values = object.value("entries");
-    if (!values.isArray() || values.toArray().size() > maxListingCacheEntries) return;
-    QList<OpenList::Entry> entries;
-    QSet<QString> paths;
-    for (const auto &value : values.toArray()) {
-        if (!value.isObject()) continue;
-        OpenList::Entry entry;
-        if (!parseCachedEntry(value.toObject(), &entry) || paths.contains(entry.remotePath)) continue;
-        paths.insert(entry.remotePath); entries.append(entry);
+void OpenListService::loadCacheOnce(std::function<void()> completed) {
+    if (m_cacheLoaded || m_cacheFile.isEmpty()) {
+        m_cacheLoaded = true;
+        completed();
+        return;
     }
-    // 非空数组却没有任何合法条目，说明缓存已损坏或被篡改，整份忽略。
-    if (!values.toArray().isEmpty() && entries.isEmpty()) return;
-    const auto savedValue = object.value("savedAt");
-    QDateTime savedAt;
-    if (savedValue.isDouble() && std::isfinite(savedValue.toDouble())
-        && savedValue.toDouble() > 0 && savedValue.toDouble() <= 9.0e18)
-        savedAt = QDateTime::fromMSecsSinceEpoch(static_cast<qint64>(savedValue.toDouble()),
-                                                  QTimeZone(QTimeZone::UTC));
-    if (!savedAt.isValid()) savedAt = info.lastModified().toUTC();
-    if (!savedAt.isValid()) savedAt = QDateTime::currentDateTimeUtc();
-    m_cachedEntries = entries;
-    m_cacheTime = savedAt;
-    if (!m_cacheEmitted) {
-        m_cacheEmitted = true;
-        emit listingCached(entries, savedAt);
-    }
+    m_cacheWaiters.append(std::move(completed));
+    if (m_cacheLoading) return;
+    m_cacheLoading = true;
+    const auto result = std::make_shared<CachedListing>();
+    auto job = std::make_shared<CacheJob>();
+    job->owner = this;
+    job->work = [path = m_cacheFile, result, cancel = job->cancel] {
+        *result = readListingCache(path, *cancel);
+    };
+    job->completed = [this, result] {
+        m_cacheLoading = false;
+        m_cacheLoaded = true;
+        const auto waiters = std::exchange(m_cacheWaiters, {});
+        QPointer<OpenListService> guard(this);
+        if (result->valid) {
+            m_cachedEntries = result->entries;
+            m_cacheTime = result->savedAt;
+            if (!m_cacheEmitted) {
+                m_cacheEmitted = true;
+                emit listingCached(m_cachedEntries, m_cacheTime);
+            }
+        }
+        for (const auto &waiter : waiters) {
+            if (!guard) return;
+            waiter();
+        }
+    };
+    downloadCoordinator()->enqueueCache(job);
 }
 QList<OpenList::Entry> OpenListService::mergedWithCache(const QList<OpenList::Entry> &entries) const {
     QList<OpenList::Entry> merged;
@@ -420,24 +537,15 @@ QList<OpenList::Entry> OpenListService::mergedWithCache(const QList<OpenList::En
     }
     return merged;
 }
-void OpenListService::saveCache(const QList<OpenList::Entry> &entries, const QDateTime &savedAt) const {
+void OpenListService::saveCache(const QList<OpenList::Entry> &entries, const QDateTime &savedAt) {
     if (m_cacheFile.isEmpty()) return;
-    QJsonArray values;
-    for (const auto &entry : entries) values.append(cachedEntryJson(entry));
-    const QJsonObject object{
-        {"version", listingCacheVersion},
-        {"root", remoteRoot()},
-        {"savedAt", double(savedAt.toMSecsSinceEpoch())},
-        {"entries", values}
+    auto job = std::make_shared<CacheJob>();
+    job->owner = this;
+    job->writePath = QFileInfo(m_cacheFile).absoluteFilePath();
+    job->work = [path = m_cacheFile, entries, savedAt, cancel = job->cancel] {
+        writeListingCache(path, entries, savedAt, *cancel);
     };
-    const QByteArray bytes = QJsonDocument(object).toJson(QJsonDocument::Compact);
-    if (bytes.size() > maxListingCacheBytes) return;
-    const QString directory = QFileInfo(m_cacheFile).absolutePath();
-    if (directory.isEmpty() || !QDir().mkpath(directory)) return;
-    QSaveFile file(m_cacheFile);
-    if (!file.open(QIODevice::WriteOnly)) return;
-    if (file.write(bytes) != bytes.size()) { file.cancelWriting(); return; }
-    file.commit();
+    downloadCoordinator()->enqueueCache(job);
 }
 void OpenListService::finishListing(quint64 generation) {
     if (generation != m_listGeneration) return;

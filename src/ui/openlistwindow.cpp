@@ -266,7 +266,7 @@ void OpenListWindow::beginListing() {
     showSnapshot();
     m_pending = 1; m_refresh->setEnabled(false); m_status->setText(QStringLiteral("正在读取资源…"));
     m_currentDirectory.clear(); m_listingComplete = false;
-    // 保留上一次结果与已选项：服务端缓存会在 refresh() 内同步先发，网络失败时也不闪空。
+    // 保留上一次结果与已选项；缓存异步到达后先呈现快照，网络失败时也不闪空。
     render(); m_count->setText(QStringLiteral("正在读取…"));
     m_service->refresh();
 }

@@ -1160,10 +1160,12 @@ private slots:
         QSignalSpy ready(&service, &OpenListService::listingReady);
         service.preload();
         QVERIFY(service.listingStarted());
-        QVERIFY(service.listingComplete());
+        QVERIFY(!service.listingComplete());
+        QVERIFY(ready.isEmpty());
+        QTRY_VERIFY(service.listingComplete());
         QVERIFY(service.snapshotFresh());
         QCOMPARE(requests, 0);
-        QVERIFY(ready.isEmpty());
+        QCOMPARE(ready.size(), 1);
         QCOMPARE(service.snapshotEntries().size(), 1);
         QCOMPARE(service.snapshotEntries().first().name, QStringLiteral("cached.apk"));
     }
@@ -1184,12 +1186,132 @@ private slots:
         OpenListService service(nullptr, &network, "unused", cache);
         QSignalSpy ready(&service, &OpenListService::listingReady);
         service.preload();
-        QCOMPARE(requests, 1);
+        QCOMPARE(requests, 0);
         QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(requests, 1);
         QVERIFY(service.listingComplete());
         const auto entries = qvariant_cast<QList<OpenList::Entry>>(ready[0][0]);
         QCOMPARE(entries.size(), 1);
         QCOMPARE(entries.first().name, QStringLiteral("fresh.apk"));
+    }
+    void freshCacheReadHandsOffToWindow() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        QVERIFY(writeFile(cache, cachedListing(QJsonArray{cacheEntry("cached.apk", "cached.apk")})));
+        Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, {}, 200, {}, true);
+        };
+        OpenListService service(nullptr, &network, "unused", cache);
+        service.preload();
+        QVERIFY(service.listingInProgress());
+        OpenListWindow window(nullptr, &service, nullptr);
+        auto *table = window.findChild<QTableView *>("openListFiles"); QVERIFY(table);
+        auto *refresh = window.findChild<QPushButton *>("openListRefresh"); QVERIFY(refresh);
+        // Enter the window's queued loading step before delivering the cache
+        // worker's completion to its coordinator.
+        QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
+        QVERIFY(!refresh->isEnabled());
+        QTRY_VERIFY(service.listingComplete());
+        QTRY_VERIFY(refresh->isEnabled());
+        QCOMPARE(table->model()->rowCount(), 1);
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("cached.apk"));
+        QVERIFY(network.requests.isEmpty());
+    }
+    void refreshSupersedesPendingCachePreload() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        QVERIFY(writeFile(cache, cachedListing(QJsonArray{cacheEntry("cached.apk", "cached.apk")})));
+        Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{entry("fresh.apk")}}, {"total", 1}}), 200);
+        };
+        OpenListService service(nullptr, &network, "unused", cache);
+        QSignalSpy cached(&service, &OpenListService::listingCached), ready(&service, &OpenListService::listingReady);
+        service.preload(); service.refresh(); service.refresh();
+        QVERIFY(network.requests.isEmpty());
+        QVERIFY(cached.isEmpty()); QVERIFY(ready.isEmpty());
+        QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(cached.size(), 1);
+        QCOMPARE(network.requests.size(), 1);
+        QCOMPARE(service.snapshotEntries().first().name, QStringLiteral("fresh.apk"));
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QCOMPARE(service.snapshotEntries().first().name, QStringLiteral("fresh.apk"));
+    }
+    void refreshFromCacheSignalSupersedesPreload() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        QVERIFY(writeFile(cache, cachedListing(QJsonArray{cacheEntry("cached.apk", "cached.apk")})));
+        Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{entry("fresh.apk")}}, {"total", 1}}), 200);
+        };
+        OpenListService service(nullptr, &network, "unused", cache);
+        QSignalSpy ready(&service, &OpenListService::listingReady);
+        connect(&service, &OpenListService::listingCached, &service, [&] {
+            QCOMPARE(QThread::currentThread(), service.thread());
+            service.refresh();
+        });
+        service.preload();
+        QTRY_COMPARE(ready.size(), 1);
+        QCOMPARE(network.requests.size(), 1);
+        QCOMPARE(service.snapshotEntries().first().name, QStringLiteral("fresh.apk"));
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+    }
+    void destroyingCacheReaderSuppressesContinuation() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        QVERIFY(writeFile(cache, cachedListing(QJsonArray{cacheEntry("cached.apk", "cached.apk")})));
+        Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, {}, 200, {}, true);
+        };
+        auto *service = new OpenListService(nullptr, &network, "unused", cache);
+        QSignalSpy cached(service, &OpenListService::listingCached), ready(service, &OpenListService::listingReady);
+        service->preload();
+        QVERIFY(OpenListService::hasPendingTasks());
+        delete service;
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QVERIFY(cached.isEmpty()); QVERIFY(ready.isEmpty());
+        QVERIFY(network.requests.isEmpty());
+    }
+    void destroyingServiceFromCacheSignalIsSafe() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        QVERIFY(writeFile(cache, cachedListing(QJsonArray{cacheEntry("cached.apk", "cached.apk")})));
+        Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, {}, 200, {}, true);
+        };
+        QPointer<OpenListService> service = new OpenListService(nullptr, &network, "unused", cache);
+        connect(service, &OpenListService::listingCached, this, [&] { delete service.data(); });
+        service->refresh();
+        QTRY_VERIFY(service.isNull());
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QVERIFY(network.requests.isEmpty());
+    }
+    void cacheWritesKeepLatestListing() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        Network network; int requests = 0;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &) {
+            const QString name = ++requests == 1 ? QStringLiteral("old.apk") : QStringLiteral("latest.apk");
+            return new Reply(r, api({{"content", QJsonArray{entry(name)}}, {"total", 1}}), 200);
+        };
+        OpenListService service(nullptr, &network, "unused", cache);
+        QSignalSpy ready(&service, &OpenListService::listingReady);
+        connect(&service, &OpenListService::listingReady, &service, [&] {
+            if (ready.size() == 1) service.refresh();
+        });
+        service.refresh();
+        QTRY_COMPARE(ready.size(), 2);
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QCOMPARE(requests, 2);
+        QFile file(cache); QVERIFY(file.open(QIODevice::ReadOnly));
+        const auto entries = QJsonDocument::fromJson(file.readAll()).object().value("entries").toArray();
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().toObject().value("name").toString(), QStringLiteral("latest.apk"));
+        QCOMPARE(service.snapshotEntries().first().name, QStringLiteral("latest.apk"));
     }
     void preloadInProgressHandsOffToWindow() {
         Network network; QList<Reply*> pending;
@@ -1256,6 +1378,7 @@ private slots:
             first.refresh(); QTRY_COMPARE(ready.size(), 1);
             QCOMPARE(qvariant_cast<QList<OpenList::Entry>>(ready[0][0]).size(), 3);
         }
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
         QFile file(cache); QVERIFY(file.open(QIODevice::ReadOnly));
         const QByteArray stored = file.readAll();
         QVERIFY(!stored.contains("https://")); QVERIFY(!stored.contains("token")); QVERIFY(!stored.contains("sign="));
@@ -1266,7 +1389,8 @@ private slots:
         OpenListService second(nullptr, &secondNetwork, "unused", cache);
         QSignalSpy cached(&second, &OpenListService::listingCached);
         second.refresh();
-        QCOMPARE(cached.size(), 1);
+        QVERIFY(cached.isEmpty());
+        QTRY_COMPARE(cached.size(), 1);
         QCOMPARE(qvariant_cast<QList<OpenList::Entry>>(cached[0][0]).size(), 3);
         QVERIFY(requested);
     }
@@ -1292,8 +1416,10 @@ private slots:
             requests = 0; service.refresh();
             QVERIFY(cached.isEmpty());
             QTRY_COMPARE(ready.size(), 1);
+            QVERIFY(cached.isEmpty());
             QCOMPARE(requests, 1);
             QCOMPARE(qvariant_cast<QList<OpenList::Entry>>(ready[0][0]).size(), 1);
+            QTRY_VERIFY(!OpenListService::hasPendingTasks());
         }
     }
     void listingFailureMergesCache() {
@@ -1699,6 +1825,61 @@ private slots:
         QTRY_VERIFY(!OpenListService::hasPendingTasks());
         QVERIFY(ready.isEmpty());
         QVERIFY(QDir(dir.filePath(QStringLiteral("软件"))).entryList(QDir::Files).isEmpty());
+    }
+    void shutdownDrainsCacheWork() {
+        if (!qEnvironmentVariableIsSet("OPENLIST_CACHE_SHUTDOWN_FIXTURE")) {
+            QProcess child;
+            auto environment = QProcessEnvironment::systemEnvironment();
+            environment.insert("OPENLIST_CACHE_SHUTDOWN_FIXTURE", "1");
+            child.setProcessEnvironment(environment);
+            child.start(QCoreApplication::applicationFilePath(),
+                        {"shutdownDrainsCacheWork", "-platform", QGuiApplication::platformName()});
+            QVERIFY(child.waitForFinished(15000));
+            const auto output = child.readAllStandardOutput() + child.readAllStandardError();
+            QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+            QVERIFY2(child.exitCode() == 0, output.constData());
+            return;
+        }
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        const QString cache = dir.filePath(QStringLiteral("cache/openlist.json"));
+        Network network, readerNetwork;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{entry("fresh.apk")}}, {"total", 1}}), 200);
+        };
+        readerNetwork.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, {}, 200, {}, true);
+        };
+        OpenListService service(nullptr, &network, "unused", cache);
+        bool started = false, drained = false, staleSignal = false;
+        connect(&service, &OpenListService::listingReady, this, [&] {
+            started = true;
+            auto *reader = new OpenListService(nullptr, &readerNetwork, "unused", cache);
+            connect(reader, &OpenListService::listingCached, this, [&] { staleSignal = true; });
+            reader->preload();
+            QVERIFY(OpenListService::hasPendingTasks());
+            delete reader;
+            OpenListService::shutdown(this, [&] {
+                QVERIFY(!OpenListService::hasPendingTasks());
+                drained = true;
+            });
+            QVERIFY(!drained);
+            service.refresh(); service.preload();
+        });
+        service.refresh();
+        QTRY_VERIFY(drained);
+        QVERIFY(started); QVERIFY(!staleSignal);
+        QCOMPARE(network.requests.size(), 1);
+        QVERIFY(readerNetwork.requests.isEmpty());
+        QFile file(cache);
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        const QByteArray afterDrain = file.readAll();
+        const auto entries = QJsonDocument::fromJson(afterDrain).object().value("entries").toArray();
+        QCOMPARE(entries.size(), 1);
+        QCOMPARE(entries.first().toObject().value("name").toString(), QStringLiteral("fresh.apk"));
+        file.close();
+        QTest::qWait(30);
+        const QByteArray afterWait = file.open(QIODevice::ReadOnly) ? file.readAll() : QByteArray();
+        QCOMPARE(afterWait, afterDrain);
     }
     void shutdownDrainsVerification() {
         // Shutdown permanently closes the global coordinator. Exercise it in a

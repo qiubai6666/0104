@@ -6,13 +6,16 @@
 #include "../../app/apptheme.h"
 #include "../../app/version.h"
 #include <QApplication>
+#include <QCache>
 #include <QEnterEvent>
+#include <QHideEvent>
 #include <QLinearGradient>
 #include <QMouseEvent>
 #include <QMovie>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPushButton>
+#include <QShowEvent>
 #include <functional>
 
 namespace MenuUi {
@@ -227,9 +230,53 @@ inline bool panelIsDark()
     return QApplication::palette().color(QPalette::Window).lightness() < 128;
 }
 
+class FloatingBallFrameCache
+{
+public:
+    void clear() { frames.clear(); }
+
+    QPixmap frame(int frameNumber, bool hovered, const QPixmap &source,
+                  const QSize &logicalSize, qreal ratio)
+    {
+        const QSize pixels(qRound(logicalSize.width() * ratio),
+                           qRound(logicalSize.height() * ratio));
+        if (pixels != pixelSize || !qFuzzyCompare(ratio, cachedRatio)) {
+            frames.clear();
+            pixelSize = pixels;
+            cachedRatio = ratio;
+            // At most 64 rendered frames, and at most 2 MiB at high DPI.
+            const qint64 bytes = qint64(pixels.width()) * pixels.height() * 4;
+            frames.setMaxCost(int(qMin<qint64>(2 * 1024 * 1024, bytes * 64)));
+        }
+        const QPair<int, bool> key(frameNumber, hovered);
+        if (const auto cached = frames.object(key)) return *cached;
+        QPixmap result(pixels);
+        result.setDevicePixelRatio(ratio);
+        result.fill(Qt::transparent);
+        {
+            QPainter painter(&result);
+            painter.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
+            const qreal width = hovered ? 35.0 : 34.0;
+            const qreal height = width * 87.0 / 92.0;
+            const QRectF target((logicalSize.width() - width) / 2.0,
+                                (logicalSize.height() - height) / 2.0, width, height);
+            painter.drawPixmap(target, source, QRectF(source.rect()));
+        }
+        const qint64 bytes = qint64(pixels.width()) * pixels.height() * 4;
+        if (bytes > 0 && bytes <= frames.maxCost())
+            frames.insert(key, new QPixmap(result), int(bytes));
+        return result;
+    }
+
+private:
+    QCache<QPair<int, bool>, QPixmap> frames;
+    QSize pixelSize;
+    qreal cachedRatio = 0;
+};
+
 } // namespace MenuUi
 
-// 主入口悬浮球：浅玻璃外壳内常驻播放 Gengar 动画；悬停加内圈蓝环，
+// 主入口悬浮球：浅玻璃外壳内可见时播放 Gengar 动画；悬停加内圈蓝环，
 // 投屏启动中压暗动画并叠加琥珀进度环，流式中显示绿色徽标。
 // 点击由 MenuWidget 接管面板显隐。
 // 定义在全局作用域，与 menuwidget.h 中的前置声明（成员 ball）保持同一类型。
@@ -252,9 +299,9 @@ public:
         setCursor(Qt::PointingHandCursor);
         mascot->setCacheMode(QMovie::CacheAll);
         connect(mascot, &QMovie::frameChanged, this, [this] { update(); });
-        // 旧环境缺少 qgif 插件时保持外壳与 command 回退，不显示空球。
-        if (mascot->isValid())
-            mascot->start();
+        // Decode the initial frame while hidden; playback begins on show.
+        // Missing qgif support keeps the shell and command icon fallback.
+        if (mascot->isValid()) mascot->jumpToFrame(0);
     }
 
     void setCastState(CastState value)
@@ -268,6 +315,26 @@ public:
     std::function<void()> activated;
 
 protected:
+    void showEvent(QShowEvent *event) override
+    {
+        QWidget::showEvent(event);
+        updatePlayback();
+    }
+    void hideEvent(QHideEvent *event) override
+    {
+        QWidget::hideEvent(event);
+        updatePlayback();
+    }
+    void changeEvent(QEvent *event) override
+    {
+        QWidget::changeEvent(event);
+        if (event->type() == QEvent::WindowStateChange) updatePlayback();
+        if (event->type() == QEvent::PaletteChange || event->type() == QEvent::StyleChange) {
+            shell = QPixmap();
+            frameCache.clear();
+            update();
+        }
+    }
     void enterEvent(QEnterEvent *) override
     {
         hovered = true;
@@ -296,31 +363,35 @@ protected:
         painter.setRenderHint(QPainter::Antialiasing);
         const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
         const QColor accent = dark ? QColor("#3f8cf2") : AppTheme::Accent;
-        // 预览稿：球面与面板同为半透明 surface 底 + 白色内描边。
-        QColor fill = dark ? QColor(18, 27, 37, 153) : QColor(252, 253, 255, 168);
-        painter.setPen(QPen(dark ? QColor(255, 255, 255, 23) : QColor(255, 255, 255, 128), 1.0));
-        painter.setBrush(fill);
-        painter.drawEllipse(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
-
-        // 46px 窗口不能像预览稿那样外扩光晕，改用壳内蓝环表达悬停。
-        if (hovered && castState != Loading) {
-            painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(),
-                                        dark ? 140 : 120), 1.6));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawEllipse(QRectF(rect()).adjusted(2.8, 2.8, -2.8, -2.8));
+        const qreal ratio = painter.device()->devicePixelRatioF();
+        const bool ringVisible = hovered && castState != Loading;
+        if (shell.isNull() || shellDark != dark || shellRing != ringVisible
+            || !qFuzzyCompare(shell.devicePixelRatioF(), ratio)
+            || shell.size() != QSize(qRound(width() * ratio), qRound(height() * ratio))) {
+            shell = QPixmap(qRound(width() * ratio), qRound(height() * ratio));
+            shell.setDevicePixelRatio(ratio);
+            shell.fill(Qt::transparent);
+            shellDark = dark;
+            shellRing = ringVisible;
+            QPainter shellPainter(&shell);
+            shellPainter.setRenderHint(QPainter::Antialiasing);
+            shellPainter.setPen(QPen(dark ? QColor(255, 255, 255, 23) : QColor(255, 255, 255, 128), 1.0));
+            shellPainter.setBrush(dark ? QColor(18, 27, 37, 153) : QColor(252, 253, 255, 168));
+            shellPainter.drawEllipse(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5));
+            if (ringVisible) {
+                shellPainter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(),
+                                               dark ? 140 : 120), 1.6));
+                shellPainter.setBrush(Qt::NoBrush);
+                shellPainter.drawEllipse(QRectF(rect()).adjusted(2.8, 2.8, -2.8, -2.8));
+            }
         }
-
-        // 92x87 原图等比缩至 34px，悬停只放大 1px，避免撑破外壳。
-        const qreal artWidth = hovered ? 35.0 : 34.0;
-        const qreal artHeight = artWidth * 87.0 / 92.0;
-        const QRectF artRect((width() - artWidth) / 2.0, (height() - artHeight) / 2.0,
-                             artWidth, artHeight);
+        painter.drawPixmap(QPointF(), shell);
         const QPixmap frame = mascot->currentPixmap();
         if (!frame.isNull()) {
             if (castState == Loading)
                 painter.setOpacity(0.55);
-            painter.setRenderHint(QPainter::SmoothPixmapTransform);
-            painter.drawPixmap(artRect, frame, QRectF(frame.rect()));
+            painter.drawPixmap(QPointF(), frameCache.frame(mascot->currentFrameNumber(), hovered,
+                                                          frame, size(), ratio));
             painter.setOpacity(1.0);
         } else {
             const QRectF iconRect((width() - 22) / 2.0, (height() - 22) / 2.0, 22, 22);
@@ -349,6 +420,20 @@ protected:
     }
 
 private:
+    void updatePlayback()
+    {
+        if (isVisible() && !isMinimized()) {
+            if (mascot->state() == QMovie::NotRunning && mascot->isValid()) mascot->start();
+            else if (mascot->state() == QMovie::Paused) mascot->setPaused(false);
+        } else if (mascot->state() == QMovie::Running) {
+            mascot->setPaused(true);
+        }
+    }
+
+    MenuUi::FloatingBallFrameCache frameCache;
+    QPixmap shell;
+    bool shellDark = false;
+    bool shellRing = false;
     CastState castState = Idle;
     bool pressed = false;
     bool hovered = false;

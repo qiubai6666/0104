@@ -7,6 +7,7 @@
 #include <QHash>
 #include <QProcess>
 #include <QTimer>
+#include <QElapsedTimer>
 
 class QPushButton;
 class QStackedWidget;
@@ -26,6 +27,8 @@ class OpenListService;
 class WirelessCastWindow;
 class ScaledWindowContent;
 class ImgExtractionService;
+class PageTransition;
+class QPropertyAnimation;
 
 // 控制中心面板：平时隐藏，由悬浮球（FloatingBall）唤起。
 // 主页提供投屏开关行、设备行与六个功能 tile；四个子窗口以嵌入页方式翻页展示。
@@ -64,7 +67,7 @@ private:
     QWidget *buildHomePage();
     void toggleSubmenu(MenuAction action, QWidget *window);
     void showSubmenu(MenuAction action, QWidget *window);
-    void showHome();
+    void showHome(bool animate = true);
     void collapsePanel();
     void togglePanel();
     void updateMenuSelection();
@@ -93,8 +96,13 @@ private:
     ConfigWindow *ensureConfigWindow();
     WirelessCastWindow *ensureWirelessCastWindow();
     void openWirelessCast();
+    void warmNextPage();
 
     ScaledWindowContent *contentView = nullptr;
+    PageTransition *pageTransition = nullptr;
+    QPropertyAnimation *panelReveal = nullptr;
+    QTimer pageWarmupTimer;
+    QElapsedTimer lastMenuInput;
     DeviceManager::MonitoringLease m_monitoring;
     QVBoxLayout *mainLayout = nullptr;
     QStackedWidget *pages = nullptr;

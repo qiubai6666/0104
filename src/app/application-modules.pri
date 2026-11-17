@@ -30,6 +30,7 @@ SOURCES += \
     $$PWD/../services/img-extraction-service.cpp
 HEADERS += \
     $$PWD/../ui/menuwidget.h \
+    $$PWD/../ui/page-transition.h \
     $$PWD/../ui/devicepicker.h \
     $$PWD/../ui/elidedlabel.h \
     $$PWD/../services/screencastcontroller.h \

@@ -1,5 +1,6 @@
 #include "uihelper.h"
 #include "mainmenubutton.h"
+#include "widgets/menu-widgets.h"
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QtTest>
@@ -93,11 +94,163 @@ QImage reference(const QString &name, qreal ratio)
     image.setDevicePixelRatio(ratio);
     return image;
 }
+
+QImage floatingBallReference(const QPixmap &frame, bool dark, bool hovered,
+                             FloatingBall::CastState state, int angle, qreal ratio)
+{
+    QImage image(QSize(qRound(46 * ratio), qRound(46 * ratio)), QImage::Format_ARGB32_Premultiplied);
+    image.setDevicePixelRatio(ratio);
+    image.fill(Qt::transparent);
+    QPainter painter(&image);
+    painter.setRenderHint(QPainter::Antialiasing);
+    const QColor accent = dark ? QColor("#3f8cf2") : AppTheme::Accent;
+    painter.setPen(QPen(dark ? QColor(255, 255, 255, 23) : QColor(255, 255, 255, 128), 1));
+    painter.setBrush(dark ? QColor(18, 27, 37, 153) : QColor(252, 253, 255, 168));
+    painter.drawEllipse(QRectF(0.5, 0.5, 45, 45));
+    if (hovered && state != FloatingBall::Loading) {
+        painter.setPen(QPen(QColor(accent.red(), accent.green(), accent.blue(), dark ? 140 : 120), 1.6));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QRectF(2.8, 2.8, 40.4, 40.4));
+    }
+    const qreal artWidth = hovered ? 35.0 : 34.0;
+    const qreal artHeight = artWidth * 87.0 / 92.0;
+    if (state == FloatingBall::Loading) painter.setOpacity(0.55);
+    painter.setRenderHint(QPainter::SmoothPixmapTransform);
+    painter.drawPixmap(QRectF((46 - artWidth) / 2.0, (46 - artHeight) / 2.0, artWidth, artHeight),
+                       frame, QRectF(frame.rect()));
+    painter.setOpacity(1);
+    if (state == FloatingBall::Loading) {
+        const QColor amber("#C58A2B");
+        painter.setPen(QPen(QColor(amber.red(), amber.green(), amber.blue(), 46), 2));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QRectF(3.2, 3.2, 39.6, 39.6));
+        painter.setPen(QPen(amber, 2, Qt::SolidLine, Qt::RoundCap));
+        painter.drawArc(QRectF(3.2, 3.2, 39.6, 39.6), angle * 16, 260 * 16);
+    }
+    if (state == FloatingBall::Streaming) {
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(QColor("#22c55e"));
+        painter.drawEllipse(QRectF(30, 4, 12, 12));
+        painter.setPen(QPen(dark ? QColor(20, 30, 40) : QColor(255, 255, 255), 1.5));
+        painter.setBrush(Qt::NoBrush);
+        painter.drawEllipse(QRectF(30, 4, 12, 12));
+    }
+    return image;
+}
 }
 class MenuIconTests : public QObject
 {
     Q_OBJECT
 private slots:
+    void floatingBallPlaybackFollowsVisibility()
+    {
+        FloatingBall ball;
+        auto *movie = ball.findChild<QMovie *>();
+        QVERIFY(movie);
+        QVERIFY(movie->isValid());
+        QVERIFY(!movie->currentPixmap().isNull());
+        QCOMPARE(movie->state(), QMovie::NotRunning);
+        ball.show();
+        QTRY_COMPARE(movie->state(), QMovie::Running);
+        QTRY_VERIFY(movie->currentFrameNumber() > 0);
+        ball.hide();
+        QCOMPARE(movie->state(), QMovie::Paused);
+        const int hiddenFrame = movie->currentFrameNumber();
+        QTest::qWait(150);
+        QCOMPARE(movie->currentFrameNumber(), hiddenFrame);
+        ball.show();
+        QTRY_COMPARE(movie->state(), QMovie::Running);
+        ball.showMinimized();
+        QTRY_COMPARE(movie->state(), QMovie::Paused);
+        const int minimizedFrame = movie->currentFrameNumber();
+        QTest::qWait(150);
+        QCOMPARE(movie->currentFrameNumber(), minimizedFrame);
+        ball.showNormal();
+        QTRY_COMPARE(movie->state(), QMovie::Running);
+    }
+    void floatingBallFrameCacheIsBoundedAndDpiAware()
+    {
+        MenuUi::FloatingBallFrameCache cache;
+        QMovie movie(QStringLiteral(":/mascot/gengar.gif"));
+        QVERIFY(movie.jumpToFrame(0));
+        const QPixmap source = movie.currentPixmap();
+        const QPixmap first = cache.frame(0, false, source, QSize(46, 46), 1);
+        QCOMPARE(cache.frame(0, false, source, QSize(46, 46), 1).cacheKey(), first.cacheKey());
+        const QPixmap hover = cache.frame(0, true, source, QSize(46, 46), 1);
+        QVERIFY(hover.cacheKey() != first.cacheKey());
+        QVERIFY(hover.toImage() != first.toImage());
+        for (int frame = 1; frame <= 64; ++frame)
+            cache.frame(frame, false, source, QSize(46, 46), 1);
+        QVERIFY(cache.frame(0, false, source, QSize(46, 46), 1).cacheKey() != first.cacheKey());
+        const QPixmap highDpi = cache.frame(0, false, source, QSize(46, 46), 3);
+        QCOMPARE(highDpi.size(), QSize(138, 138));
+        QCOMPARE(highDpi.devicePixelRatio(), 3.0);
+        for (int frame = 1; frame <= 28; ++frame)
+            cache.frame(frame, false, source, QSize(46, 46), 3);
+        // Each 138x138 ARGB frame uses 76,176 bytes; 28 exceeds the 2 MiB budget.
+        QVERIFY(cache.frame(0, false, source, QSize(46, 46), 3).cacheKey() != highDpi.cacheKey());
+        const QPixmap lowDpi = cache.frame(0, false, source, QSize(46, 46), 1);
+        QCOMPARE(lowDpi.size(), QSize(46, 46));
+        QCOMPARE(lowDpi.toImage(), first.toImage());
+        cache.clear();
+        QVERIFY(cache.frame(0, false, source, QSize(46, 46), 1).cacheKey() != lowDpi.cacheKey());
+    }
+    void floatingBallAppearanceMatchesPreviousRendering()
+    {
+        const QPalette original = QApplication::palette();
+        const auto restore = qScopeGuard([&] { QApplication::setPalette(original); });
+        FloatingBall ball;
+        ball.setAttribute(Qt::WA_DontShowOnScreen);
+        ball.show();
+        auto *movie = ball.findChild<QMovie *>();
+        QVERIFY(movie);
+        movie->setPaused(true);
+        const qreal ratio = ball.devicePixelRatioF();
+        QImage preview(QSize(qRound(46 * ratio) * 6, qRound(46 * ratio) * 2),
+                       QImage::Format_ARGB32_Premultiplied);
+        preview.fill(QColor("#edf4f7"));
+        QPainter previewPainter(&preview);
+        for (bool dark : {false, true}) {
+            QPalette palette = original;
+            palette.setColor(QPalette::Window, dark ? QColor(35, 42, 48) : QColor(240, 240, 240));
+            QApplication::setPalette(palette);
+            for (bool hovered : {false, true}) {
+                if (hovered) enterButton(ball);
+                else leaveButton(ball);
+                for (auto state : {FloatingBall::Idle, FloatingBall::Loading, FloatingBall::Streaming}) {
+                    ball.setCastState(state);
+                    ball.spinnerAngle = 75;
+                    for (int frame : {0, 5, 10}) {
+                        QVERIFY(movie->jumpToFrame(frame));
+                        const QImage actual = renderButton(ball, ratio);
+                        const QImage expected = floatingBallReference(movie->currentPixmap(), dark, hovered,
+                                                                     state, 75, ratio);
+                        int maxDifference = 0;
+                        for (int y = 0; y < actual.height(); ++y)
+                            for (int x = 0; x < actual.width(); ++x) {
+                                const QRgb a = actual.pixel(x, y), b = expected.pixel(x, y);
+                                maxDifference = qMax(maxDifference, qMax(qAbs(qRed(a) - qRed(b)),
+                                    qMax(qAbs(qGreen(a) - qGreen(b)), qMax(qAbs(qBlue(a) - qBlue(b)),
+                                                                                       qAbs(qAlpha(a) - qAlpha(b))))));
+                            }
+                        if (maxDifference > 3 && !qEnvironmentVariable("FLOATING_BALL_PREVIEW").isEmpty()) {
+                            actual.save(qEnvironmentVariable("FLOATING_BALL_PREVIEW") + "-actual.png");
+                            expected.save(qEnvironmentVariable("FLOATING_BALL_PREVIEW") + "-expected.png");
+                        }
+                        QVERIFY2(maxDifference <= 3, qPrintable(QString("DPR %1 dark %2 hover %3 state %4 frame %5 max channel difference %6")
+                            .arg(ratio).arg(dark).arg(hovered).arg(state).arg(frame).arg(maxDifference)));
+                        if (frame == 0) {
+                            const int column = int(hovered) * 3 + int(state);
+                            previewPainter.drawImage(QPoint(column * actual.width(), int(dark) * actual.height()), actual);
+                        }
+                    }
+                }
+            }
+        }
+        previewPainter.end();
+        const QString output = qEnvironmentVariable("FLOATING_BALL_PREVIEW");
+        if (!output.isEmpty()) QVERIFY(preview.save(output));
+    }
     void completeAtEveryDpi_data()
     {
         QTest::addColumn<QString>("name");

@@ -45,7 +45,7 @@ public:
     ~OpenListService() override;
     static constexpr int SnapshotFreshSeconds = 120;
     void refresh();
-    // 启动预热：缓存新鲜时直接完成，不发信号也不联网；否则开始一次刷新。
+    // 启动预热：异步读取缓存，新鲜时不联网，否则开始一次刷新。
     void preload();
     bool listingStarted() const { return m_listing.started; }
     bool listingInProgress() const { return m_listing.started && !m_listing.finished; }
@@ -65,8 +65,8 @@ public:
     bool downloading() const { return m_active; }
     bool verifying() const { return bool(m_validationCancel); }
     static bool hasPendingTasks();
-    // Main-thread exit barrier: permanently stop requests and join every validator
-    // before invoking completed, including jobs whose service was destroyed.
+    // Main-thread exit barrier: permanently stop requests and join background
+    // cache/validation jobs before completed, including destroyed services' jobs.
     static void shutdown(QObject *context, std::function<void()> completed);
     static bool https(const QUrl &url);
     static QString sha256(const QJsonObject &metadata);
@@ -94,9 +94,9 @@ private:
     };
     void pump(quint64 generation);
     void finishListing(quint64 generation);
-    void loadCacheOnce();
+    void loadCacheOnce(std::function<void()> completed);
     QList<OpenList::Entry> mergedWithCache(const QList<OpenList::Entry> &entries) const;
-    void saveCache(const QList<OpenList::Entry> &entries, const QDateTime &savedAt) const;
+    void saveCache(const QList<OpenList::Entry> &entries, const QDateTime &savedAt);
     QNetworkRequest request(const QUrl &url) const;
     struct Segment {
         QPointer<QNetworkReply> reply;
@@ -136,7 +136,9 @@ private:
     QList<OpenList::Entry> m_cachedEntries;
     QDateTime m_cacheTime;
     bool m_cacheLoaded = false;
+    bool m_cacheLoading = false;
     bool m_cacheEmitted = false;
+    QList<std::function<void()>> m_cacheWaiters;
     quint64 m_listGeneration = 0, m_downloadGeneration = 0;
     bool m_active = false;
     OpenList::Entry m_entry;

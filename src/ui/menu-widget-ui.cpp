@@ -5,11 +5,13 @@
 #include "screencastnavbar.h"
 #include "wirelesscastwindow.h"
 #include "scaled-window-content.h"
+#include "page-transition.h"
 #include "deviceoperationlease.h"
 #include "widgets/menu-widgets.h"
 #include <QGridLayout>
 #include <QStackedWidget>
 #include <QVBoxLayout>
+#include <QPropertyAnimation>
 
 using namespace MenuUi;
 
@@ -107,6 +109,13 @@ void MenuWidget::setupUI()
     updateDeviceRow();
     // 主页不显示返回头部，仅进入子页时展示。
     showHome();
+    pageTransition = new PageTransition(pages);
+    panelReveal = new QPropertyAnimation(this, "windowOpacity", this);
+    panelReveal->setObjectName(QStringLiteral("panelRevealAnimation"));
+    panelReveal->setDuration(120);
+    panelReveal->setStartValue(0.0);
+    panelReveal->setEndValue(1.0);
+    panelReveal->setEasingCurve(QEasingCurve::OutCubic);
 }
 
 QWidget *MenuWidget::buildHomePage()

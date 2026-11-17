@@ -29,6 +29,8 @@
 #include <cstdlib>
 #include "menuwidget.h"
 #include "scaled-window-content.h"
+#include "page-transition.h"
+#include <QPropertyAnimation>
 #include "mirrorcomparedialog.h"
 #include <QFocusEvent>
 #include <QStackedWidget>
@@ -222,6 +224,250 @@ private slots:
         child.setProperty("_q_testStyleMetadata", true);
         QCOMPARE(style.polishes, 0);
         QCOMPARE(style.unpolishes, 0);
+    }
+    void menuPageWarmupPreservesCurrentPage() {
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        QVERIFY(!menu.deviceCheckWindow);
+        menu.warmNextPage();
+        QVERIFY(!menu.deviceCheckWindow);
+        QTRY_VERIFY_WITH_TIMEOUT(menu.deviceCheckWindow, 2500);
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        QVERIFY(!menu.deviceCheckWindow->isVisible());
+        QTRY_VERIFY_WITH_TIMEOUT(menu.payloadWindow, 2500);
+        QVERIFY(!menu.payloadWindow->isVisible());
+        auto *prepared = menu.deviceCheckWindow;
+        menu.buttons[MenuWidget::DeviceCheck]->click();
+        QCOMPARE(menu.deviceCheckWindow, prepared);
+        QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(prepared));
+        menu.hide();
+        QVERIFY(!menu.pageWarmupTimer.isActive());
+    }
+    void pageTransitionKeepsInputAndClearsOnHide() {
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.show();
+        menu.panelReveal->setCurrentTime(menu.panelReveal->duration());
+        QTest::qWait(40);
+        auto *page = menu.ensurePayloadWindow();
+        menu.showSubmenu(MenuWidget::Payload, page);
+        QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(page));
+        QVERIFY(menu.pageTransition->testAttribute(Qt::WA_TransparentForMouseEvents));
+        const QPoint back = menu.contentView->viewport()->mapFrom(&menu,
+            menu.contentView->mapFromContent(menu.backButton, menu.backButton->rect().center()));
+        QTest::mouseClick(menu.contentView->viewport(), Qt::LeftButton, Qt::NoModifier, back);
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        menu.showSubmenu(MenuWidget::Payload, page);
+        menu.showHome();
+        menu.showSubmenu(MenuWidget::DeviceCheck, menu.ensureDeviceCheckWindow());
+        QTRY_VERIFY_WITH_TIMEOUT(!menu.pageTransition->isVisible(), 1000);
+        QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(menu.deviceCheckWindow));
+        menu.showHome();
+        menu.hide();
+        QVERIFY(!menu.pageTransition->isVisible());
+        QCOMPARE(menu.windowOpacity(), qreal(1.0));
+        menu.show();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.windowOpacity(), qreal(1.0), 1000);
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+    }
+    void menuPageWarmupResumesAfterMinimize() {
+        MenuWidget menu;
+        freeze(menu);
+        menu.setAttribute(Qt::WA_DontShowOnScreen);
+        menu.showMinimized();
+        QTest::qWait(1000);
+        QVERIFY(!menu.deviceCheckWindow);
+        menu.showNormal();
+        QTRY_VERIFY_WITH_TIMEOUT(menu.deviceCheckWindow, 2500);
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        QVERIFY(!menu.deviceCheckWindow->isVisible());
+    }
+    void menuColdAndIdleWarmPaintBenchmark() {
+        if (qEnvironmentVariableIntValue("ORANGE_MENU_BENCHMARK") != 1)
+            QSKIP("Enable ORANGE_MENU_BENCHMARK=1 for visible-window timing");
+        const QString output = qEnvironmentVariable("ORANGE_MENU_BENCHMARK_OUTPUT");
+        QVERIFY2(!output.isEmpty(), "Set a benchmark JSON output path inside the task TEMP directory");
+        const bool transitions = qEnvironmentVariable("ORANGE_MENU_BENCHMARK_TRANSITIONS") != "0";
+        QJsonArray records;
+        // Observe a real target-page Paint, then queue completion after the
+        // enclosing native viewport Paint has returned. Snapshot paints of the
+        // outgoing home page cannot satisfy this probe.
+        class PaintCompletion final : public QObject {
+        public:
+            std::function<bool(QObject *)> accepts;
+            QElapsedTimer *clock = nullptr;
+            bool armed = false;
+            bool queued = false;
+            double completedMs = -1;
+            bool eventFilter(QObject *object, QEvent *event) override {
+                if (armed && !queued && event->type() == QEvent::Paint && accepts(object)) {
+                    queued = true;
+                    QTimer::singleShot(0, this, [this] {
+                        completedMs = clock->nsecsElapsed() / 1e6;
+                        armed = false;
+                    });
+                }
+                return false;
+            }
+        };
+        for (int round = 0; round < 5; ++round) {
+            for (const auto action : {MenuWidget::DeviceCheck, MenuWidget::Payload}) {
+                // Alternate cold/warm order to reduce within-process ordering bias.
+                for (bool warmed : {bool(round % 2), !bool(round % 2)}) {
+                    MenuWidget menu;
+                    // Test-only comparison of the outgoing snapshot cost.
+                    if (!transitions) menu.pageTransition = nullptr;
+                    freeze(menu);
+                    menu.show();
+                    if (!warmed) menu.pageWarmupTimer.stop();
+                    QVERIFY(QTest::qWaitForWindowExposed(&menu));
+                    QTRY_COMPARE_WITH_TIMEOUT(menu.windowOpacity(), qreal(1.0), 1500);
+                    auto target = [&]() -> QWidget * {
+                        return action == MenuWidget::DeviceCheck
+                            ? static_cast<QWidget *>(menu.deviceCheckWindow)
+                            : static_cast<QWidget *>(menu.payloadWindow);
+                    };
+                    double warmupMaxHeartbeatMs = 0;
+                    if (warmed) {
+                        // Use the production idle timer; do not manufacture the
+                        // target by calling ensure* or warmNextPage directly.
+                        QElapsedTimer warmupHeartbeatClock;
+                        QTimer warmupHeartbeat;
+                        warmupHeartbeat.setInterval(5);
+                        warmupHeartbeat.setTimerType(Qt::PreciseTimer);
+                        connect(&warmupHeartbeat, &QTimer::timeout, &menu, [&] {
+                            warmupMaxHeartbeatMs = qMax(warmupMaxHeartbeatMs,
+                                warmupHeartbeatClock.nsecsElapsed() / 1e6);
+                            warmupHeartbeatClock.restart();
+                        });
+                        warmupHeartbeatClock.start();
+                        warmupHeartbeat.start();
+                        QTRY_VERIFY_WITH_TIMEOUT(target(), 4500);
+                        QTest::qWait(30);
+                        warmupHeartbeat.stop();
+                        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+                        QVERIFY(!target()->isVisible());
+                    } else {
+                        QVERIFY(!target());
+                    }
+                    menu.pageWarmupTimer.stop();
+                    QTest::qWait(60);
+                    QElapsedTimer clock, heartbeatClock;
+                    QTimer heartbeat;
+                    heartbeat.setInterval(5);
+                    heartbeat.setTimerType(Qt::PreciseTimer);
+                    double maxHeartbeatMs = 0;
+                    connect(&heartbeat, &QTimer::timeout, &menu, [&] {
+                        maxHeartbeatMs = qMax(maxHeartbeatMs, heartbeatClock.nsecsElapsed() / 1e6);
+                        heartbeatClock.restart();
+                    });
+                    PaintCompletion probe;
+                    probe.clock = &clock;
+                    probe.accepts = [&](QObject *object) {
+                        QWidget *widget = qobject_cast<QWidget *>(object);
+                        QWidget *page = target();
+                        return widget && page && menu.pages->currentWidget() == page
+                            && (widget == page || page->isAncestorOf(widget));
+                    };
+                    qApp->installEventFilter(&probe);
+                    const auto removeProbe = qScopeGuard([&] { qApp->removeEventFilter(&probe); });
+                    clock.start();
+                    heartbeatClock.start();
+                    heartbeat.start();
+                    probe.armed = true;
+                    menu.buttons[action]->click();
+                    const double synchronousMs = clock.nsecsElapsed() / 1e6;
+                    QCOMPARE(menu.pages->currentWidget(), target());
+                    QTRY_VERIFY_WITH_TIMEOUT(probe.completedMs >= 0, 2500);
+                    // Include the short page transition and post-layout tail in
+                    // the heartbeat observation, not only the synchronous slot.
+                    QTest::qWait(200);
+                    heartbeat.stop();
+                    records.append(QJsonObject{
+                        {QStringLiteral("round"), round},
+                        {QStringLiteral("page"), action == MenuWidget::DeviceCheck
+                            ? QStringLiteral("device") : QStringLiteral("payload")},
+                        {QStringLiteral("idle_warmed"), warmed},
+                        {QStringLiteral("snapshot_transition"), transitions},
+                        {QStringLiteral("dpr"), menu.devicePixelRatioF()},
+                        {QStringLiteral("click_sync_ms"), synchronousMs},
+                        {QStringLiteral("first_target_paint_ms"), probe.completedMs},
+                        {QStringLiteral("max_heartbeat_ms"), maxHeartbeatMs},
+                        {QStringLiteral("idle_warmup_max_heartbeat_ms"), warmed
+                            ? QJsonValue(warmupMaxHeartbeatMs) : QJsonValue(QJsonValue::Null)}
+                    });
+                    QVERIFY(writeFile(output, QJsonDocument(QJsonObject{
+                        {QStringLiteral("qt"), QString::fromLatin1(qVersion())},
+                        {QStringLiteral("records"), records}
+                    }).toJson()));
+                    menu.hide();
+                    freeze(menu);
+                }
+            }
+        }
+        QCOMPARE(records.size(), 20);
+    }
+    void pageTransitionKeepsSurfaceAndCornerAlpha() {
+        QWidget host;
+        host.setWindowFlags(Qt::FramelessWindowHint);
+        host.setAttribute(Qt::WA_TranslucentBackground);
+        ScaledWindowContent view(&host, 0.95);
+        QWidget *surface = view.content();
+        UIHelper::applyControlCenterSurface(surface);
+        auto *layout = new QVBoxLayout(surface);
+        layout->setContentsMargins(0, 0, 0, 0);
+        auto *pages = new QStackedWidget(surface);
+        layout->addWidget(pages);
+        for (const QString &name : {QStringLiteral("Old"), QStringLiteral("New")}) {
+            auto *page = new QWidget(pages);
+            auto *button = new QPushButton(name, page);
+            button->setGeometry(30, 40, 120, 40);
+            pages->addWidget(page);
+        }
+        view.resizeContent(QSize(420, 560));
+        host.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&host));
+        QTest::qWait(30);
+        PageTransition transition(pages);
+        auto *animation = transition.findChild<QVariantAnimation *>();
+        QVERIFY(animation);
+        const QImage before = surface->grab().toImage();
+        const QList<QPoint> points = {QPoint(0, 0), QPoint(2, 2), QPoint(20, 2),
+            QPoint(210, 290), QPoint(417, 557)};
+        auto physicalPoint = [](const QImage &image, QPoint point) {
+            return QPoint(qBound(0, qRound(point.x() * image.devicePixelRatio()), image.width() - 1),
+                          qBound(0, qRound(point.y() * image.devicePixelRatio()), image.height() - 1));
+        };
+        QCOMPARE(before.pixelColor(physicalPoint(before, QPoint(210, 290))).alpha(), 216);
+        QCOMPARE(before.pixelColor(physicalPoint(before, QPoint(0, 0))).alpha(), 0);
+        const QPixmap frame = transition.capture();
+        const QImage captured = frame.toImage();
+        QCOMPARE(captured.pixelColor(physicalPoint(captured, QPoint(210, 290))).alpha(), 0);
+        pages->setCurrentIndex(1);
+        transition.start(frame);
+        for (int time : {0, 70, 139}) {
+            animation->setCurrentTime(time);
+            const QImage during = surface->grab().toImage();
+            for (const QPoint &point : points)
+                QCOMPARE(during.pixelColor(physicalPoint(during, point)),
+                         before.pixelColor(physicalPoint(before, point)));
+        }
+        // Retargeting an active transition captures its current foreground;
+        // blank and rounded areas must still leave the fixed surface alone.
+        const QPixmap interrupted = transition.capture();
+        pages->setCurrentIndex(0);
+        transition.start(interrupted, true);
+        animation->setCurrentTime(70);
+        const QImage restarted = surface->grab().toImage();
+        for (const QPoint &point : points)
+            QCOMPARE(restarted.pixelColor(physicalPoint(restarted, point)),
+                     before.pixelColor(physicalPoint(before, point)));
+        animation->setCurrentTime(animation->duration());
+        QVERIFY(!transition.isVisible());
+        host.hide();
     }
     void statusPillRefreshesWithoutRecursivePolish() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
@@ -1821,12 +2067,12 @@ private slots:
         MenuWidget menu;
         freeze(menu);
         menu.show(); QTest::qWait(80);
-        QVERIFY(menu.grab().save(output + "/idle.png"));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("idle.png")));
         menu.buttons[MenuWidget::ScreenCast]->click(); QTest::qWait(80);
-        QVERIFY(menu.grab().save(output + "/waiting.png"));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("waiting.png")));
         DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Streaming);
-        QVERIFY(menu.grab().save(output + "/streaming.png"));
+        QVERIFY(saveSnapshot(&menu, QStringLiteral("streaming.png")));
     }
     void wirelessEntryConnectsAndStops() {
         QVERIFY(writeFile(fixturePath + "/download_config.txt", ""));
@@ -2374,6 +2620,16 @@ private:
         if (dir.isEmpty()) return true;
         if (!QDir().mkpath(dir)) return false;
         QCoreApplication::processEvents();
+        if (auto *menu = qobject_cast<MenuWidget *>(widget)) {
+            QElapsedTimer settleTimer;
+            settleTimer.start();
+            while (menu->windowOpacity() != qreal(1.0) ||
+                   (menu->pageTransition && menu->pageTransition->isVisible())) {
+                if (settleTimer.elapsed() >= 1000) return false;
+                QTest::qWait(10);
+            }
+            QCoreApplication::processEvents();
+        }
         return widget->grab().save(dir + "/" + name);
     }
     void freeze(MenuWidget &) { DeviceManager::instance()->stopMonitoring(); }

@@ -18,6 +18,7 @@
 #include "uihelper.h"
 #include "../app/apptheme.h"
 #include "scaled-window-content.h"
+#include "page-transition.h"
 #include "wirelesscastwindow.h"
 #include "version.h"
 
@@ -54,12 +55,27 @@
 #include <QMimeData>
 #include <QPointer>
 #include <QDynamicPropertyChangeEvent>
+#include <QPropertyAnimation>
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
 #include <algorithm>
 #include <functional>
 
 #include "widgets/menu-widgets.h"
 
 using namespace MenuUi;
+
+namespace {
+bool menuAnimationsEnabled()
+{
+#ifdef Q_OS_WIN
+    BOOL enabled = TRUE;
+    if (SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, &enabled, 0)) return enabled;
+#endif
+    return true;
+}
+}
 
 MenuWidget::MenuWidget(QWidget *parent)
     : QWidget(parent)
@@ -96,6 +112,11 @@ MenuWidget::MenuWidget(QWidget *parent)
         });
 
     setupUI();
+    pageWarmupTimer.setParent(this);
+    pageWarmupTimer.setObjectName(QStringLiteral("menuPageWarmupTimer"));
+    pageWarmupTimer.setSingleShot(true);
+    connect(&pageWarmupTimer, &QTimer::timeout, this, &MenuWidget::warmNextPage);
+    lastMenuInput.start();
     // Scope the application filter to our submenus, including their controls
     // and lazily-created tool windows. Unrelated windows keep their own drops.
     qApp->installEventFilter(this);
@@ -144,6 +165,8 @@ void MenuWidget::showSubmenu(MenuAction action, QWidget *window)
         showHome();
         return;
     }
+    const QPixmap outgoing = pageTransition && isVisible() && menuAnimationsEnabled()
+        ? pageTransition->capture() : QPixmap();
     closeDevicePicker();
     pages->setCurrentWidget(window);
     pageTitle->setText(pageTitles.value(window));
@@ -154,6 +177,8 @@ void MenuWidget::showSubmenu(MenuAction action, QWidget *window)
         raise();
         activateWindow();
     }
+    if (contentView->content()->layout()) contentView->content()->layout()->activate();
+    if (pageTransition) pageTransition->start(outgoing);
     Q_UNUSED(action);
     updateMenuSelection();
 }
@@ -175,18 +200,48 @@ void MenuWidget::toggleSubmenu(MenuAction action, QWidget *window)
     updateMenuSelection();
 }
 
-void MenuWidget::showHome()
+void MenuWidget::showHome(bool animate)
 {
+    const bool changed = pages->currentWidget() != homePage;
+    const QPixmap outgoing = animate && changed && pageTransition && isVisible() && menuAnimationsEnabled()
+        ? pageTransition->capture() : QPixmap();
     closeDevicePicker();
     pages->setCurrentWidget(homePage);
     header->setVisible(false);
+    if (contentView->content()->layout()) contentView->content()->layout()->activate();
+    if (pageTransition && changed) pageTransition->start(outgoing, true);
+    if (isVisible()) pageWarmupTimer.start(900);
     updateMenuSelection();
 }
 
 void MenuWidget::collapsePanel()
 {
-    showHome();
+    showHome(false);
     hide();
+}
+
+void MenuWidget::warmNextPage()
+{
+    if (!isVisible() || isMinimized() || pages->currentWidget() != homePage ||
+        ApplicationShutdown::instance()->inProgress()) return;
+    if (DeviceOperationLease::owner() || screenCastController->state() != ScreenCastController::Idle) {
+        pageWarmupTimer.start(900);
+        return;
+    }
+    const qint64 idle = lastMenuInput.elapsed();
+    if (idle < 900) {
+        pageWarmupTimer.start(int(900 - idle));
+        return;
+    }
+    // Warm one commonly used, local-only page per idle turn. Hidden device
+    // pages acquire their full monitoring lease only when actually shown.
+    QWidget *page = !deviceCheckWindow ? static_cast<QWidget *>(ensureDeviceCheckWindow())
+                    : !payloadWindow ? static_cast<QWidget *>(ensurePayloadWindow()) : nullptr;
+    if (!page) return;
+    page->ensurePolished();
+    page->resize(pages->size());
+    if (page->layout()) page->layout()->activate();
+    if (!deviceCheckWindow || !payloadWindow) pageWarmupTimer.start(900);
 }
 
 void MenuWidget::togglePanel()
@@ -330,10 +385,17 @@ bool MenuWidget::handleFileDrop(QWidget *surface, QEvent *event)
 bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
 {
     const auto type = event->type();
+    if (isVisible() && (type == QEvent::MouseMove || type == QEvent::MouseButtonPress ||
+        type == QEvent::KeyPress || type == QEvent::Wheel || type == QEvent::TouchBegin)) {
+        lastMenuInput.restart();
+        if ((!deviceCheckWindow || !payloadWindow) && !pageWarmupTimer.isActive())
+            pageWarmupTimer.start(900);
+    }
     if ((type == QEvent::PaletteChange || type == QEvent::ApplicationPaletteChange ||
          type == QEvent::StyleChange || type == QEvent::DevicePixelRatioChange) &&
         (watched == this || (contentView && watched == contentView->content()))) {
         deviceChromeRatio = castIconRatio = 0;
+        if (pageTransition) pageTransition->stop();
         scheduleDeviceRowUpdate();
     }
     if (type == QEvent::DynamicPropertyChange) {
@@ -454,17 +516,32 @@ bool MenuWidget::eventFilter(QObject *watched, QEvent *event)
 void MenuWidget::changeEvent(QEvent *event)
 {
     QWidget::changeEvent(event);
-    if (event->type() == QEvent::WindowStateChange && !isMinimized()) updateMenuSelection();
+    if (event->type() == QEvent::WindowStateChange && !isMinimized()) {
+        updateMenuSelection();
+        if (isVisible() && pages->currentWidget() == homePage && (!deviceCheckWindow || !payloadWindow))
+            pageWarmupTimer.start(900);
+    }
 }
 
 void MenuWidget::setVisible(bool visible)
 {
+    const bool reveal = visible && !isVisible();
     if (!visible) {
+        pageWarmupTimer.stop();
+        if (pageTransition) pageTransition->stop();
+        if (panelReveal) panelReveal->stop();
         closeDevicePicker();
         if (deviceToast) deviceToast->hide();
         if (deviceToastTimer) deviceToastTimer->stop();
     }
+    if (reveal && panelReveal && menuAnimationsEnabled()) setWindowOpacity(0.0);
     QWidget::setVisible(visible);
+    if (reveal) {
+        lastMenuInput.restart();
+        pageWarmupTimer.start(900);
+        if (panelReveal && menuAnimationsEnabled()) panelReveal->start();
+        else setWindowOpacity(1.0);
+    } else if (!visible) setWindowOpacity(1.0);
     updateMenuSelection();
 }
 
