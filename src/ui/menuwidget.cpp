@@ -839,7 +839,8 @@ void MenuWidget::refreshDeviceRowChrome()
                              "QPushButton#deviceRowButton:pressed { background:rgba(139,165,182,41); }");
     }
     rowStyle += QStringLiteral(
-        "QPushButton#deviceRowButton:focus:enabled { border-color:%1; }"
+        "QPushButton#deviceRowButton { outline:none; }"
+        "QPushButton#deviceRowButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:%1; }"
         "QPushButton#deviceRowButton:disabled { border-color:rgba(146,166,181,40); }")
         .arg(accent.name());
     setStyleSheetIfChanged(deviceRowButton, rowStyle);

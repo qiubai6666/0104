@@ -1,6 +1,8 @@
 #include "uihelper.h"
 #include "mainmenubutton.h"
 #include "widgets/menu-widgets.h"
+#include "widgets/device-check-widgets.h"
+#include "widgets/wireless-cast-widgets.h"
 #include <QEnterEvent>
 #include <QFocusEvent>
 #include <QtTest>
@@ -459,6 +461,7 @@ private slots:
         window.show();
         QApplication::setActiveWindow(&window);
         QCoreApplication::processEvents();
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(280, 320));
         first->setFocus(Qt::OtherFocusReason);
         QVERIFY(first->hasFocus());
         leaveButton(*first);
@@ -490,14 +493,96 @@ private slots:
         second->setFocus(Qt::OtherFocusReason);
         QCOMPARE(renderButton(*first), firstResting);
         first->setFocus(Qt::PopupFocusReason);
+        QVERIFY(renderButton(*first) != firstResting);
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(280, 320));
         QCOMPARE(renderButton(*first), firstResting);
         second->setFocus(Qt::OtherFocusReason);
+        // Hiding a focused page can synthesize TabFocusReason without a key.
         first->setFocus(Qt::TabFocusReason);
+        QCOMPARE(renderButton(*first), firstResting);
         window.hide();
         window.show();
         QApplication::setActiveWindow(&window);
         leaveButton(*first);
         QCOMPARE(renderButton(*first), firstResting);
+    }
+    void sharedButtonOutlinesFollowActualInput_data()
+    {
+        QTest::addColumn<bool>("dark");
+        QTest::addColumn<QString>("kind");
+        for (bool dark : {false, true})
+            for (const auto &kind : {"primary", "outline", "text", "close", "row", "cast", "info", "select", "option", "wireless-card", "wireless-help", "wireless-ghost"})
+                QTest::newRow(qPrintable(QStringLiteral("%1-%2").arg(dark ? "dark" : "light", kind)))
+                    << dark << QString::fromLatin1(kind);
+    }
+    void sharedButtonOutlinesFollowActualInput()
+    {
+        QFETCH(bool, dark);
+        QFETCH(QString, kind);
+        const QPalette originalPalette = QApplication::palette();
+        const auto restorePalette = qScopeGuard([&] { QApplication::setPalette(originalPalette); });
+        QPalette palette = originalPalette;
+        palette.setColor(QPalette::Window, dark ? QColor(35, 42, 48) : QColor(240, 240, 240));
+        QApplication::setPalette(palette);
+        QWidget window;
+        window.setAttribute(Qt::WA_DontShowOnScreen);
+        window.resize(240, 180);
+        QPushButton *button = nullptr;
+        if (kind == "row" || kind == "cast") {
+            button = new MenuUi::RowButton(&window);
+            button->setProperty("castCard", kind == "cast");
+        } else if (kind == "info") {
+            button = new DeviceCheckUi::InfoLinkButton(&window);
+        } else if (kind == "select") {
+            button = new DeviceCheckUi::SelectButton(UIHelper::menuIcon("power"), &window);
+        } else if (kind == "option") {
+            auto *option = new DeviceCheckUi::RebootOptionButton(QStringLiteral("重启到系统"),
+                UIHelper::menuIcon("power"), UIHelper::menuIcon("check"), &window);
+            option->setSelected(true);
+            button = option;
+        } else if (kind == "wireless-card" || kind == "wireless-help") {
+            button = WirelessCastUi::makeCardButton(&window, QStringLiteral("wirelessCard"),
+                QStringLiteral("help-circle"), QStringLiteral("操作"), QStringLiteral("说明"),
+                kind == "wireless-help");
+        } else if (kind == "wireless-ghost") {
+            button = WirelessCastUi::makeGhostButton(&window, QStringLiteral("操作"), QStringLiteral("wirelessGhost"));
+        } else {
+            button = new QPushButton(QStringLiteral("操作"), &window);
+            button->setStyleSheet(kind == "primary" ? AppTheme::primaryButtonStyle() :
+                kind == "outline" ? AppTheme::outlineButtonStyle() :
+                kind == "close" ? AppTheme::sheetCloseStyle() : AppTheme::textButtonStyle());
+        }
+        UIHelper::enableKeyboardFocusOutline(button);
+        button->setGeometry(10, 10, 180, 44);
+        QPushButton other(QStringLiteral("其他"), &window);
+        other.setGeometry(10, 70, 180, 30);
+        QWidget::setTabOrder(&other, button);
+        window.show();
+        QApplication::setActiveWindow(&window);
+        QCoreApplication::processEvents();
+        QTest::mouseClick(button, Qt::LeftButton);
+        leaveButton(*button);
+        const QImage resting = renderButton(*button);
+        other.setFocus(Qt::OtherFocusReason);
+        button->setFocus(Qt::TabFocusReason);
+        QCOMPARE(renderButton(*button), resting);
+
+        other.setFocus(Qt::OtherFocusReason);
+        QTest::keyClick(&other, Qt::Key_Tab);
+        QVERIFY(button->hasFocus());
+        QVERIFY(renderButton(*button) != resting);
+        QTest::mouseClick(button, Qt::LeftButton);
+        leaveButton(*button);
+        QCOMPARE(renderButton(*button), resting);
+
+        QTest::keyClick(button, Qt::Key_Tab);
+        QTest::keyClick(&other, Qt::Key_Tab, Qt::ShiftModifier);
+        QVERIFY(button->hasFocus());
+        QVERIFY(renderButton(*button) != resting);
+        // Clicking blank space clears a ring even if the button keeps focus.
+        QTest::mouseClick(&window, Qt::LeftButton, Qt::NoModifier, QPoint(220, 160));
+        leaveButton(*button);
+        QCOMPARE(renderButton(*button), resting);
     }
     void selectionAndHoverRemainIndependent()
     {

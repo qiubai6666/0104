@@ -193,6 +193,7 @@ public:
         setFocusPolicy(Qt::StrongFocus);
         setFont(uiFont(11, QFont::DemiBold));
         setAttribute(Qt::WA_Hover, true);
+        UIHelper::enableKeyboardFocusOutline(this);
     }
 
     QSize sizeHint() const override
@@ -205,7 +206,8 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const bool active = isEnabled() && (underMouse() || hasFocus());
+        const bool keyboardFocus = hasFocus() && property("keyboardFocusVisible").toBool();
+        const bool active = isEnabled() && (underMouse() || keyboardFocus);
         const QColor textColor = !isEnabled() ? AppTheme::DisabledText
                                              : active ? AppTheme::AccentStrong : AppTheme::Subtle;
         if (active) {
@@ -222,7 +224,7 @@ protected:
         painter.setPen(QPen(textColor, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         const QPointF chevron[] = {QPointF(x - 2.5, y - 4.5), QPointF(x + 2.5, y), QPointF(x - 2.5, y + 4.5)};
         painter.drawPolyline(chevron, 3);
-        if (hasFocus() && isEnabled()) {
+        if (keyboardFocus && isEnabled()) {
             painter.setPen(QPen(AppTheme::AccentStrong, 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 7, 7);
@@ -261,6 +263,7 @@ public:
         setFont(uiFont(12, QFont::DemiBold));
         setAttribute(Qt::WA_Hover, true);
         setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        UIHelper::enableKeyboardFocusOutline(this);
     }
 
     void setExpanded(bool expanded)
@@ -294,7 +297,7 @@ protected:
         painter.setPen(QPen(border, 1));
         painter.setBrush(fill);
         painter.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), 10, 10);
-        if (hasFocus()) {
+        if (hasFocus() && property("keyboardFocusVisible").toBool() && isEnabled()) {
             painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 133), 1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1.5, 1.5, -1.5, -1.5), 9, 9);
@@ -362,6 +365,7 @@ public:
         setFixedHeight(31);
         setAttribute(Qt::WA_Hover, true);
         setFocusPolicy(Qt::NoFocus);
+        UIHelper::enableKeyboardFocusOutline(this);
     }
 
     void setSelected(bool selected)
@@ -385,7 +389,7 @@ protected:
             painter.setBrush(AppTheme::withAlpha(AppTheme::Accent, m_selected ? 14 : 26));
             painter.drawRoundedRect(QRectF(rect()), 7, 7);
         }
-        if (hasFocus()) {
+        if (hasFocus() && property("keyboardFocusVisible").toBool() && isEnabled()) {
             painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, 102), 1.5));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(0.75, 0.75, -0.75, -0.75), 7, 7);

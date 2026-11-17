@@ -44,6 +44,8 @@ public:
     static QIcon menuIcon(const QString &name, const QColor &color, qreal devicePixelRatio = 1.0);
     // 控制中心内嵌页的统一字体；字号只在此处决定，QSS 不再写 font-family/font-size。
     static QFont uiFont(int pixelSize, QFont::Weight weight = QFont::Normal);
+    // Focus reasons alone also include automatic traversal when pages hide.
+    static void enableKeyboardFocusOutline(QPushButton *button);
     static QString textButtonStyle();
     static QVector<QPushButton *> createDrawerButtons(QWidget *parent, QVBoxLayout *layout,
         const QString &title, const QString &subtitle, const QStringList &texts,

@@ -295,6 +295,7 @@ void DevicePicker::rebuildList()
         }
 
         auto *button = new QPushButton(m_listContent);
+        UIHelper::enableKeyboardFocusOutline(button);
         button->setObjectName("devicePickerItem");
         button->setProperty("deviceSerial", entry.serial);
         button->setProperty("deviceName", name);
@@ -305,9 +306,9 @@ void DevicePicker::rebuildList()
         button->setCursor(Qt::PointingHandCursor);
         button->setFixedHeight(52);
         button->setStyleSheet(QStringLiteral(
-            "QPushButton { background:%1; border:1px solid %2; border-radius:11px; text-align:left; }"
+            "QPushButton { background:%1; border:1px solid %2; border-radius:11px; outline:none; text-align:left; }"
             "QPushButton:hover { background:%3; }"
-            "QPushButton:focus { border:1px solid %4; }")
+            "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:%4; }")
             .arg(selected ? selectedBg : QStringLiteral("transparent"),
                  selected ? selectedBorder : QStringLiteral("transparent"),
                  selected ? selectedHover : hoverBg,

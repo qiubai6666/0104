@@ -73,6 +73,8 @@ private slots:
     void xiaomiMenuAndSingleWindow();
     void repairToolsEmbeddedPage_data();
     void repairToolsEmbeddedPage();
+    void menuMouseNavigationLeavesNoFocusOutline_data();
+    void menuMouseNavigationLeavesNoFocusOutline();
     void hiddenEmbeddedPageReturnsHome();
     void visualFlashMenuAndSingleWindow();
     void visualFlashLogKeepsPartitionResultsInOrder();

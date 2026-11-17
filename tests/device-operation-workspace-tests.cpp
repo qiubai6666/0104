@@ -1,4 +1,5 @@
 #include "device-operation-tests.h"
+#include "widgets/menu-widgets.h"
 
 using namespace DeviceOperationTestSupport;
 
@@ -457,6 +458,94 @@ void DeviceOperationTests::repairToolsEmbeddedPage()
     menu.backButton->click();
     QCOMPARE(menu.pages->currentWidget(), menu.homePage);
     QCOMPARE(visiblePages(menu.pages), QList<QWidget *>{menu.homePage});
+}
+
+void DeviceOperationTests::menuMouseNavigationLeavesNoFocusOutline_data()
+{
+    QTest::addColumn<bool>("dark");
+    QTest::newRow("light") << false;
+    QTest::newRow("dark") << true;
+}
+
+void DeviceOperationTests::menuMouseNavigationLeavesNoFocusOutline()
+{
+    QFETCH(bool, dark);
+    const QPalette originalPalette = qApp->palette();
+    const auto restorePalette = qScopeGuard([originalPalette] { qApp->setPalette(originalPalette); });
+    QPalette theme = originalPalette;
+    theme.setColor(QPalette::Window, dark ? QColor("#232a30") : QColor("#ffffff"));
+    qApp->setPalette(theme);
+
+    MenuWidget menu;
+    menu.showBall();
+    menu.show();
+    QVERIFY(QTest::qWaitForWindowExposed(&menu));
+    const auto clickContent = [&menu](QWidget *widget, const QPoint &position) {
+        QCoreApplication::processEvents();
+        QTest::mouseClick(menu.contentView->viewport(), Qt::LeftButton, Qt::NoModifier,
+            menu.contentView->viewport()->mapFrom(&menu,
+                menu.contentView->mapFromContent(widget, position)));
+        QCoreApplication::processEvents();
+    };
+    const auto outlineProblem = [&menu]() -> QString {
+        QVector<QPushButton *> controls = menu.buttons;
+        controls << menu.backButton << menu.wirelessCastEntry << menu.deviceRowButton;
+        if (menu.repairWindow) controls += menu.repairWindow->buttons;
+        for (auto *button : controls) {
+            const QVariant outline = button->property("keyboardFocusVisible");
+            if (!outline.isValid()) return button->objectName() + QStringLiteral(" has no focus tracking");
+            if (outline.toBool()) return button->objectName() + QStringLiteral(" retained a mouse outline");
+        }
+        return {};
+    };
+
+    // Real viewport clicks exercise proxy focus and Qt's automatic focus move
+    // when the mouse-focused back button's header is hidden on return home.
+    for (int pass = 0; pass < 2; ++pass) {
+        clickContent(menu.buttons[MenuWidget::RepairTools],
+                     menu.buttons[MenuWidget::RepairTools]->rect().center());
+        QVERIFY(menu.repairWindow);
+        QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(menu.repairWindow));
+        QVERIFY2(outlineProblem().isEmpty(), qPrintable(outlineProblem()));
+        clickContent(menu.backButton, menu.backButton->rect().center());
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        QVERIFY(!menu.header->isVisible());
+        QVERIFY2(outlineProblem().isEmpty(), qPrintable(outlineProblem()));
+    }
+
+    clickContent(menu.buttons[MenuWidget::Minimize],
+                 menu.buttons[MenuWidget::Minimize]->rect().center());
+    QVERIFY(!menu.isVisible());
+    QVERIFY2(outlineProblem().isEmpty(), qPrintable(outlineProblem()));
+    QTest::mouseClick(menu.ball, Qt::LeftButton, Qt::NoModifier, menu.ball->rect().center());
+    QVERIFY(menu.isVisible());
+    QVERIFY(QTest::qWaitForWindowExposed(&menu));
+    QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+    QVERIFY2(outlineProblem().isEmpty(), qPrintable(outlineProblem()));
+    const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!snapshots.isEmpty()) {
+        QVERIFY(QDir().mkpath(snapshots));
+        QVERIFY(menu.grab().save(snapshots
+            + (dark ? "/home-mouse-focus-dark.png" : "/home-mouse-focus-light.png")));
+    }
+
+    // Keyboard navigation still gets a visible focus cue inside the proxy.
+    menu.buttons[MenuWidget::RepairTools]->setFocus(Qt::OtherFocusReason);
+    QTest::keyClick(menu.contentView, Qt::Key_Tab);
+    auto *keyboardButton = qobject_cast<QPushButton *>(menu.contentView->content()->focusWidget());
+    QVERIFY(keyboardButton);
+    QVERIFY(keyboardButton->hasFocus());
+    QVERIFY(keyboardButton->property("keyboardFocusVisible").toBool());
+    QTest::keyClick(menu.contentView, Qt::Key_Tab, Qt::ShiftModifier);
+    keyboardButton = qobject_cast<QPushButton *>(menu.contentView->content()->focusWidget());
+    QVERIFY(keyboardButton);
+    QVERIFY(keyboardButton->property("keyboardFocusVisible").toBool());
+
+    // A blank-area click must clear a retained keyboard cue even if no new
+    // button receives focus. No repair or device action is invoked here.
+    clickContent(menu.homePage, QPoint(2, 2));
+    QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+    QVERIFY2(outlineProblem().isEmpty(), qPrintable(outlineProblem()));
 }
 
 void DeviceOperationTests::hiddenEmbeddedPageReturnsHome()

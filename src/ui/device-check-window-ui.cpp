@@ -29,6 +29,8 @@ void DeviceCheckWindow::setupUI()
 
     buildRebootPopup();
     buildDetailsSheet();
+    for (auto *button : findChildren<QPushButton *>())
+        UIHelper::enableKeyboardFocusOutline(button);
 }
 
 void DeviceCheckWindow::buildDeviceCard(QWidget *parent)

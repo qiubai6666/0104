@@ -258,6 +258,8 @@ void PayloadWindow::setupUI()
             this, &PayloadWindow::onTaskFinished);
 
     // 连接信号
+    for (auto *button : findChildren<QPushButton *>())
+        UIHelper::enableKeyboardFocusOutline(button);
     connect(extractButton, &QPushButton::clicked, this, &PayloadWindow::onExtractClicked);
     connect(cancelButton, &QPushButton::clicked, this, &QDialog::reject);
 }

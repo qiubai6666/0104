@@ -49,8 +49,9 @@ inline QIcon toneIcon(const QString &name, const QColor &color, QWidget *referen
 inline QString ghostButtonStyle()
 {
     return AppTheme::style(QStringLiteral(
-        "QPushButton { border:0; background:transparent; color:${subtle}; }"
+        "QPushButton { border:0; background:transparent; color:${subtle}; outline:none; }"
         "QPushButton:hover { color:${accentStrong}; }"
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { color:${accentStrong}; }"
         "QPushButton:disabled { color:#8fa0ae; }"));
 }
 
@@ -115,6 +116,7 @@ inline QPushButton *makePrimaryButton(QWidget *parent, const QString &text, cons
     button->setCursor(Qt::PointingHandCursor);
     button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     button->setStyleSheet(AppTheme::primaryButtonStyle());
+    UIHelper::enableKeyboardFocusOutline(button);
     return button;
 }
 
@@ -126,6 +128,7 @@ inline QPushButton *makeOutlineButton(QWidget *parent, const QString &text, cons
     button->setCursor(Qt::PointingHandCursor);
     button->setFont(UIHelper::uiFont(kFontEmphasis, QFont::DemiBold));
     button->setStyleSheet(AppTheme::outlineButtonStyle());
+    UIHelper::enableKeyboardFocusOutline(button);
     return button;
 }
 
@@ -137,6 +140,7 @@ inline QPushButton *makeGhostButton(QWidget *parent, const QString &text, const 
     button->setCursor(Qt::PointingHandCursor);
     button->setFont(UIHelper::uiFont(kFontBody, QFont::DemiBold));
     button->setStyleSheet(ghostButtonStyle());
+    UIHelper::enableKeyboardFocusOutline(button);
     return button;
 }
 
@@ -157,16 +161,17 @@ inline QPushButton *makeCardButton(QWidget *parent, const QString &objectName,
     button->setStyleSheet(AppTheme::style(helpCard
         ? QStringLiteral(
             "QPushButton { background:${accent:12}; border:1px dashed ${accent:71};"
-            " border-radius:12px; text-align:left; }"
+            " border-radius:12px; text-align:left; outline:none; }"
             "QPushButton:hover { background:${accent:26}; border-color:${accent:117}; }"
             "QPushButton:pressed { background:${accent:38}; }"
-            "QPushButton:focus { border-color:${accent:133}; }")
+            "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:${accent:133}; }")
         : QStringLiteral(
             "QPushButton { background:rgba(255,255,255,148); border:1px solid #d7e3ec;"
-            " border-radius:12px; text-align:left; }"
+            " border-radius:12px; text-align:left; outline:none; }"
             "QPushButton:hover { background:#ffffff; border-color:${accent:92}; }"
             "QPushButton:pressed { background:${accent:26}; }"
-            "QPushButton:focus { border-color:${accent:133}; }")));
+            "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:${accent:133}; }")));
+    UIHelper::enableKeyboardFocusOutline(button);
 
     auto *layout = new QHBoxLayout(button);
     layout->setContentsMargins(9, 0, 9, 0);

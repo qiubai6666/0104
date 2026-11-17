@@ -72,11 +72,11 @@ inline QString primaryButtonStyle(bool includeFont = false)
     const QString font = includeFont ? QStringLiteral(
         " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;") : QString();
     return QStringLiteral(
-        "QPushButton { border:2px solid transparent; border-radius:10px; color:#ffffff;%1"
+        "QPushButton { border:2px solid transparent; border-radius:10px; outline:none; color:#ffffff;%1"
         " background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 #2771ce,stop:1 %2); }"
         "QPushButton:hover:enabled { background:qlineargradient(x1:0,y1:0,x2:0,y2:1,stop:0 %2,stop:1 #1955ad); }"
         "QPushButton:pressed:enabled { background:#2465b8; }"
-        "QPushButton:focus:enabled { border-color:#b9d5fc; }"
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:#b9d5fc; }"
         "QPushButton:disabled { background:#dde8f4; color:#7e93a6; }").arg(font, AccentStrong.name());
 }
 
@@ -85,11 +85,11 @@ inline QString outlineButtonStyle(bool includeFont = false)
     const QString font = includeFont ? QStringLiteral(
         " font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI'; font-size:12px; font-weight:600;") : QString();
     return style(QStringLiteral(
-        "QPushButton { border:1px solid %1; border-radius:10px;"
+        "QPushButton { border:1px solid %1; border-radius:10px; outline:none;"
         " background:rgba(255,255,255,148); color:%2;%3 padding:0 6px; }"
         "QPushButton:hover:enabled { background:${accent:26}; border-color:${accent:97}; color:%4; }"
         "QPushButton:pressed:enabled { background:${accent:44}; }"
-        "QPushButton:focus:enabled { border-color:${accentStrong}; }"
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:${accentStrong}; }"
         "QPushButton:disabled { background:%5; border-color:%6; color:%7; }")
         .arg(FieldBorder.name(), OutlineInk.name(), font, AccentStrong.name(),
              DisabledField.name(), DisabledBorder.name(), DisabledText.name()));
@@ -98,12 +98,12 @@ inline QString outlineButtonStyle(bool includeFont = false)
 inline QString textButtonStyle()
 {
     return style(QStringLiteral(
-        "QPushButton { border:1px solid transparent; border-radius:7px; background:transparent;"
+        "QPushButton { border:1px solid transparent; border-radius:7px; outline:none; background:transparent;"
         " color:${subtle}; padding:0 5px; font-family:'Microsoft YaHei UI','Microsoft YaHei','Segoe UI';"
         " font-size:11px; font-weight:600; }"
         "QPushButton:hover:enabled { background:${accent:20}; color:${accentStrong}; }"
         "QPushButton:pressed:enabled { background:${accent:36}; }"
-        "QPushButton:focus:enabled { border-color:${accentStrong}; color:${accentStrong}; }"
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:${accentStrong}; color:${accentStrong}; }"
         "QPushButton:disabled { color:#8fa0ae; }"));
 }
 
@@ -121,10 +121,10 @@ inline QString inputFieldStyle()
 inline QString sheetCloseStyle()
 {
     return style(QStringLiteral(
-        "QPushButton { border:0; border-radius:9px; background:rgba(146,166,181,36); color:%1; padding:0; }"
+        "QPushButton { border:0; border-radius:9px; outline:none; background:rgba(146,166,181,36); color:%1; padding:0; }"
         "QPushButton:hover { background:${accent:31}; color:%2; }"
         "QPushButton:pressed { background:${accent:51}; }"
-        "QPushButton:focus { background:${accent:26}; color:%2; }").arg(Subtle.name(), AccentStrong.name()));
+        "QPushButton[keyboardFocusVisible=\"true\"]:focus:enabled { background:${accent:26}; color:%2; }").arg(Subtle.name(), AccentStrong.name()));
 }
 }
 

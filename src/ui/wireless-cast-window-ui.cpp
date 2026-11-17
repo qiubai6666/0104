@@ -677,6 +677,7 @@ void WirelessCastWindow::buildPairSheet()
     close->setFixedSize(28, 28);
     close->setCursor(Qt::PointingHandCursor);
     close->setStyleSheet(AppTheme::sheetCloseStyle());
+    UIHelper::enableKeyboardFocusOutline(close);
     close->setIcon(toneIcon(QStringLiteral("x"), AppTheme::Subtle, close));
     close->setIconSize(QSize(12, 12));
     connect(close, &QPushButton::clicked, this, &WirelessCastWindow::closePairSheet);
@@ -858,6 +859,7 @@ void WirelessCastWindow::buildHelpSheet()
     close->setFixedSize(28, 28);
     close->setCursor(Qt::PointingHandCursor);
     close->setStyleSheet(AppTheme::sheetCloseStyle());
+    UIHelper::enableKeyboardFocusOutline(close);
     close->setIcon(toneIcon(QStringLiteral("x"), AppTheme::Subtle, close));
     close->setIconSize(QSize(12, 12));
     connect(close, &QPushButton::clicked, this, &WirelessCastWindow::closeHelpSheet);

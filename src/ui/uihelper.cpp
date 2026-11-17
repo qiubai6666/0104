@@ -9,6 +9,7 @@
 #include <QPainter>
 #include <QEvent>
 #include <QFocusEvent>
+#include <QPointer>
 #include <QFile>
 #include <QLabel>
 #include <QGridLayout>
@@ -20,6 +21,7 @@
 #include <QStyleOption>
 #include <QSvgRenderer>
 #include <algorithm>
+#include <utility>
 
 namespace {
 class MenuSvgIconEngine final : public QIconEngine
@@ -92,10 +94,16 @@ private:
 class KeyboardFocusOutline final : public QObject
 {
 public:
-    explicit KeyboardFocusOutline(QPushButton *button) : QObject(button)
+    KeyboardFocusOutline() : QObject(qApp)
     {
+        qApp->installEventFilter(this);
+    }
+
+    void addButton(QPushButton *button)
+    {
+        if (button->property("keyboardFocusVisible").isValid()) return;
         button->setProperty("keyboardFocusVisible", false);
-        button->installEventFilter(this);
+        buttons.append(button);
     }
 
 protected:
@@ -103,28 +111,48 @@ protected:
     {
         bool visible = false;
         switch (event->type()) {
+        case QEvent::KeyPress:
+        case QEvent::Shortcut:
+            keyboardInput = true;
+            return false;
+        case QEvent::MouseButtonPress:
+        case QEvent::MouseButtonDblClick:
+        case QEvent::TouchBegin:
+            keyboardInput = false;
+            buttons.removeIf([](const auto &button) { return button.isNull(); });
+            for (const auto &button : std::as_const(buttons))
+                setVisible(button, false);
+            return false;
         case QEvent::FocusIn: {
             const auto reason = static_cast<QFocusEvent *>(event)->reason();
-            visible = reason == Qt::TabFocusReason || reason == Qt::BacktabFocusReason ||
-                      reason == Qt::ShortcutFocusReason;
+            visible = keyboardInput && reason != Qt::MouseFocusReason;
             break;
         }
         case QEvent::FocusOut:
-        case QEvent::MouseButtonPress:
         case QEvent::Hide:
             break;
         default:
             return false;
         }
-        auto *button = static_cast<QPushButton *>(object);
+        auto *button = qobject_cast<QPushButton *>(object);
+        if (button && button->property("keyboardFocusVisible").isValid())
+            setVisible(button, visible);
+        return false;
+    }
+
+private:
+    static void setVisible(QPushButton *button, bool visible)
+    {
         if (button->property("keyboardFocusVisible").toBool() != visible) {
             button->setProperty("keyboardFocusVisible", visible);
             button->style()->unpolish(button);
             button->style()->polish(button);
             button->update();
         }
-        return false;
     }
+
+    QList<QPointer<QPushButton>> buttons;
+    bool keyboardInput = false;
 };
 
 class FloatingSurfacePainter : public QObject
@@ -237,6 +265,14 @@ QFont UIHelper::uiFont(int pixelSize, QFont::Weight weight)
     return font;
 }
 
+void UIHelper::enableKeyboardFocusOutline(QPushButton *button)
+{
+    if (!button) return;
+    static QPointer<KeyboardFocusOutline> outlines;
+    if (!outlines) outlines = new KeyboardFocusOutline;
+    outlines->addButton(button);
+}
+
 QString UIHelper::textButtonStyle()
 {
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
@@ -318,7 +354,7 @@ QVector<QPushButton *> UIHelper::createDrawerButtons(QWidget *parent, QVBoxLayou
             button->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Fixed);
             button->setToolTip(texts[index]);
             if (embedded) {
-                new KeyboardFocusOutline(button);
+                enableKeyboardFocusOutline(button);
                 button->setStyleSheet(rowStyle);
                 if (index < icons.size() && !icons[index].isEmpty()) {
                     button->setIcon(menuIcon(icons[index], inkDim, parent->devicePixelRatioF()));

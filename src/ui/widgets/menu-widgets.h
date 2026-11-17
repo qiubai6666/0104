@@ -29,7 +29,10 @@ inline void setStyleSheetIfChanged(QWidget *widget, const QString &style)
 class RowButton : public QPushButton
 {
 public:
-    using QPushButton::QPushButton;
+    explicit RowButton(QWidget *parent = nullptr) : QPushButton(parent)
+    {
+        UIHelper::enableKeyboardFocusOutline(this);
+    }
 protected:
     void paintEvent(QPaintEvent *) override
     {
@@ -40,20 +43,21 @@ protected:
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
         const bool dark = palette().color(QPalette::Window).lightness() < 128;
+        const bool keyboardFocus = hasFocus() && property("keyboardFocusVisible").toBool();
         const QColor accent = dark ? QColor(63, 140, 242) : AppTheme::Accent;
         QColor background = Qt::transparent;
         if (property("menuSelected").toBool() && isEnabled())
             background = dark ? QColor(63, 140, 242, 34) : AppTheme::withAlpha(AppTheme::Accent, 26);
         else if (isDown() && isEnabled()) background = dark ? QColor(66, 97, 110, 200) : QColor(206, 228, 238, 230);
-        else if ((underMouse() || hasFocus()) && isEnabled()) background = dark ? QColor(74, 98, 114, 128) : QColor(212, 230, 237, 128);
+        else if ((underMouse() || keyboardFocus) && isEnabled()) background = dark ? QColor(74, 98, 114, 128) : QColor(212, 230, 237, 128);
         if (background.alpha()) {
             painter.setPen(Qt::NoPen);
             painter.setBrush(background);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 14, 14);
         }
-        if ((underMouse() || hasFocus() || property("menuSelected").toBool()) && isEnabled()) {
-            painter.setPen(QPen(hasFocus() ? (dark ? QColor("#8fc0f5") : AppTheme::AccentStrong) : accent,
-                                hasFocus() ? 1.5 : 1.1));
+        if ((underMouse() || keyboardFocus || property("menuSelected").toBool()) && isEnabled()) {
+            painter.setPen(QPen(keyboardFocus ? (dark ? QColor("#8fc0f5") : AppTheme::AccentStrong) : accent,
+                                keyboardFocus ? 1.5 : 1.1));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1), 14, 14);
         }
@@ -106,7 +110,7 @@ private:
             painter.drawRect(card);
         }
         painter.restore();
-        if (hasFocus() && isEnabled()) {
+        if (hasFocus() && property("keyboardFocusVisible").toBool() && isEnabled()) {
             painter.setPen(QPen(dark ? QColor("#8fc0f5") : AppTheme::AccentStrong, 1.5));
             painter.setBrush(Qt::NoBrush);
             painter.drawRoundedRect(QRectF(rect()).adjusted(2, 2, -2, -2), 12, 12);
