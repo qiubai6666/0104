@@ -11,6 +11,7 @@
 #include <QPainterPath>
 #include <QPen>
 #include <QPushButton>
+#include <QRegion>
 #include <QScreen>
 #include <QSignalBlocker>
 #include <QVBoxLayout>
@@ -59,6 +60,17 @@ bool hasTopMostStyle(HWND hwnd)
     return (GetWindowLongPtrW(hwnd, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0;
 }
 
+bool setWindowTopMost(HWND hwnd, bool topMost)
+{
+    return SetWindowPos(hwnd, topMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+}
+
+QRect fromNativeRect(const RECT &rect)
+{
+    return QRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top);
+}
+
 // 其他虚拟桌面上的窗口仍然 IsWindowVisible，但 DWM 会将其 cloaked；
 // 不排除就会在切换桌面后只看到按钮、看不到投屏。
 bool isCloaked(HWND hwnd)
@@ -74,13 +86,73 @@ QRect extendedFrameRect(HWND hwnd)
 {
     RECT rc{};
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
-        const QRect frame(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        const QRect frame = fromNativeRect(rc);
         if (frame.width() > 0 && frame.height() > 0)
             return frame;
     }
     if (GetWindowRect(hwnd, &rc))
-        return QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
+        return fromNativeRect(rc);
     return QRect();
+}
+
+BOOL CALLBACK collectMonitorBounds(HMONITOR, HDC, LPRECT bounds, LPARAM context)
+{
+    *reinterpret_cast<QRegion *>(context) += fromNativeRect(*bounds);
+    return TRUE;
+}
+
+QRect opaqueWindowBounds(HWND window, const QRect &outer)
+{
+    const LONG_PTR style = GetWindowLongPtrW(window, GWL_EXSTYLE);
+    if (style & WS_EX_TRANSPARENT)
+        return {};
+    if (style & WS_EX_LAYERED) {
+        BYTE alpha = 0;
+        DWORD flags = 0;
+        if (!GetLayeredWindowAttributes(window, nullptr, &alpha, &flags) ||
+            (flags & LWA_COLORKEY) || ((flags & LWA_ALPHA) && alpha < 255))
+            return {};
+    }
+    QRect frame = extendedFrameRect(window);
+    RECT bounds{};
+    switch (GetWindowRgnBox(window, &bounds)) {
+    case NULLREGION:
+    case COMPLEXREGION: // The bounding box alone may contain holes.
+        return {};
+    case SIMPLEREGION:
+        frame &= fromNativeRect(bounds).translated(outer.topLeft());
+        break;
+    }
+    return frame;
+}
+
+bool isCastCovered(HWND cast, HWND nav, const QRect &frame, const QRect &monitor)
+{
+    QRegion exposed(frame);
+    if (!monitor.contains(frame)) {
+        QRegion displays;
+        if (EnumDisplayMonitors(nullptr, nullptr, collectMonitorBounds,
+                                reinterpret_cast<LPARAM>(&displays)) && !displays.isEmpty())
+            exposed &= displays;
+    }
+
+    // Only windows above the cast can cover it. Bound the walk because the desktop Z order
+    // can change during a poll. Leave the bar visible when coverage cannot be established.
+    constexpr int maxWindows = 256;
+    HWND window = GetWindow(cast, GW_HWNDPREV);
+    for (int i = 0; !exposed.isEmpty() && window && i < maxWindows;
+         ++i, window = GetWindow(window, GW_HWNDPREV)) {
+        if (window == nav || window == cast || !IsWindowVisible(window) || IsIconic(window))
+            continue;
+        RECT bounds{};
+        if (!GetWindowRect(window, &bounds))
+            continue;
+        const QRect outer = fromNativeRect(bounds);
+        if (!exposed.intersects(outer) || isCloaked(window))
+            continue;
+        exposed -= opaqueWindowBounds(window, outer);
+    }
+    return exposed.isEmpty();
 }
 
 struct EnumContext {
@@ -460,7 +532,7 @@ void ScreenCastNavBar::setTopMost(bool topMost)
         return;
     }
     m_topMostPreference = topMost;
-    raiseAboveCast(reinterpret_cast<HWND>(winId()), cast);
+    updatePlacement();
     if (hasTopMostStyle(cast) != topMost) {
         qCWarning(AppLogging::userInterface()) << "投屏窗口置顶切换失败";
     }
@@ -543,16 +615,22 @@ void ScreenCastNavBar::updatePlacement()
     const QRect workArea(info.rcWork.left, info.rcWork.top,
                          info.rcWork.right - info.rcWork.left,
                          info.rcWork.bottom - info.rcWork.top);
-    const QSize physical = physicalNavSize(cast, info);
     observeWindowGeometry();
-    const QRect placement = computePlacement(castRect, workArea, physical);
+    const bool castTopMost = syncCastTopMost(cast);
+    HWND nav = reinterpret_cast<HWND>(winId());
+    if (isCastCovered(cast, nav, castRect, fromNativeRect(info.rcMonitor))) {
+        suspendPlacement();
+        if (hasTopMostStyle(nav) != castTopMost)
+            setWindowTopMost(nav, castTopMost);
+        return;
+    }
+    const QRect placement = computePlacement(castRect, workArea, physicalNavSize(cast, info));
     // 恢复时使用本轮重新读取的工作区和 DPI 定位，再恢复连续跟随。
     // 不缓存显示器信息，跨屏移动、缩放和显示设置变更仍逐帧生效。
     if (m_pollTimer.interval() != kFollowIntervalMs)
         m_pollTimer.setInterval(kFollowIntervalMs);
 
     // 位置全部走原生 SetWindowPos（物理像素），绕开 Qt 逻辑像素换算。
-    HWND nav = reinterpret_cast<HWND>(winId());
     if (!isVisible()) {
         show();
         nav = reinterpret_cast<HWND>(winId());
@@ -567,26 +645,30 @@ void ScreenCastNavBar::updatePlacement()
                      placement.width(), placement.height(),
                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     }
-    raiseAboveCast(nav, cast);
+    raiseAboveCast(nav, cast, castTopMost);
 }
 
-void ScreenCastNavBar::raiseAboveCast(void *navWindow, void *castWindow)
+bool ScreenCastNavBar::syncCastTopMost(void *castWindow)
 {
-    const HWND nav = static_cast<HWND>(navWindow);
     const HWND cast = static_cast<HWND>(castWindow);
     bool castTopMost = hasTopMostStyle(cast);
     // 用户的本次会话选择优先于窗口重建或原生样式变化；失败时下一轮继续重试。
     if (m_topMostPreference && castTopMost != *m_topMostPreference) {
-        SetWindowPos(cast, *m_topMostPreference ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        setWindowTopMost(cast, *m_topMostPreference);
         castTopMost = hasTopMostStyle(cast);
     }
     m_pinButton->setEnabled(true);
     updatePinButton(castTopMost);
+    return castTopMost;
+}
+
+void ScreenCastNavBar::raiseAboveCast(void *navWindow, void *castWindow, bool castTopMost)
+{
+    const HWND nav = static_cast<HWND>(navWindow);
+    const HWND cast = static_cast<HWND>(castWindow);
     // 邻接的窗口仍可能分属置顶和普通层，必须先核对实际样式，不能只比较历史状态。
     if (hasTopMostStyle(nav) != castTopMost) {
-        if (!SetWindowPos(nav, castTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) ||
+        if (!setWindowTopMost(nav, castTopMost) ||
             hasTopMostStyle(nav) != castTopMost)
             return;
     }

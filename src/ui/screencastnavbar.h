@@ -68,8 +68,9 @@ private:
     void applyAutoFit(void *castWindow);
     void observeWindowGeometry();
     void setTopMost(bool topMost);
+    bool syncCastTopMost(void *castWindow);
     // 把导航条插到投屏窗口正上方：既不浮到无关应用之上，也不会被画面盖住。
-    void raiseAboveCast(void *navWindow, void *castWindow);
+    void raiseAboveCast(void *navWindow, void *castWindow, bool castTopMost);
 #endif
     QTimer m_attachTimer;
     QTimer m_pollTimer;

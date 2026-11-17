@@ -1684,23 +1684,59 @@ private slots:
         navbar.attachToSession(helper.processId());
         QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
         const HWND nav = reinterpret_cast<HWND>(navbar.winId());
-        QWidget coveringWindow(nullptr, Qt::Window);
+        QWidget coveringWindow(nullptr, Qt::Window | Qt::FramelessWindowHint);
+        coveringWindow.setAttribute(Qt::WA_ShowWithoutActivating);
         coveringWindow.setWindowTitle(QStringLiteral("Unrelated covering window"));
         coveringWindow.show();
         const HWND covering = reinterpret_cast<HWND>(coveringWindow.winId());
-        const QRect covered = nativeWindowRect(cast).united(nativeWindowRect(nav));
-        QVERIFY(SetWindowPos(covering, HWND_TOP, covered.x(), covered.y(), covered.width(), covered.height(),
-                             SWP_NOACTIVATE));
+        const QRect frame = visibleFrame(cast);
+        QVERIFY(!frame.isEmpty());
+        const auto moveCover = [covering](const QRect &rect) {
+            return SetWindowPos(covering, HWND_TOP, rect.x(), rect.y(), rect.width(), rect.height(),
+                                SWP_NOACTIVATE);
+        };
+        QRect partial = frame;
+        // Leave the side of the cast opposite the bar visible, while covering the bar itself.
+        if (nativeWindowRect(nav).center().x() > frame.center().x())
+            partial.setLeft(frame.center().x());
+        else
+            partial.setRight(frame.center().x());
+        QVERIFY(moveCover(partial.united(nativeWindowRect(nav))));
         QVERIFY(SetWindowPos(cast, covering, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
         QVERIFY((GetWindowLongPtrW(covering, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
         QTRY_VERIFY_WITH_TIMEOUT(nativeWindowIsAbove(covering, nav) &&
                                  GetWindow(cast, GW_HWNDPREV) == nav, 1000);
         QTest::qWait(200);
+        QVERIFY(navbar.isVisible());
         QVERIFY(nativeWindowIsAbove(covering, nav));
         QVERIFY(nativeWindowIsAbove(covering, cast));
         QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
         QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+
+        // Cover the entire cast without touching the bar, as when another tool sits over the video.
+        QVERIFY(moveCover(frame));
+        QVERIFY(visibleFrame(covering).contains(frame));
+        QVERIFY(!visibleFrame(covering).intersects(nativeWindowRect(nav)));
+        QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible(), 1000);
+        QVERIFY(navbar.hasCastWindow());
+        QVERIFY(IsWindowVisible(cast));
+        QVERIFY(!IsIconic(cast));
+        QVERIFY(SetWindowPos(nav, HWND_TOPMOST, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QTRY_VERIFY_WITH_TIMEOUT((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1000);
+        QVERIFY(!navbar.isVisible());
+
+        // Moving the cover away exposes the cast even though the cover is still higher in Z order.
+        QVERIFY(moveCover(frame.translated(frame.width(), 0)));
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible(), 1000);
+        QTRY_VERIFY_WITH_TIMEOUT(GetWindow(cast, GW_HWNDPREV) == nav, 1000);
+        QVERIFY(nativeWindowIsAbove(covering, nav));
+
+        QVERIFY(moveCover(frame));
+        QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible(), 1000);
+        QVERIFY(SetWindowPos(covering, cast, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible() && GetWindow(cast, GW_HWNDPREV) == nav, 1000);
+        QVERIFY(nativeWindowIsAbove(cast, covering));
         navbar.detach();
 #else
         QSKIP("Windows-only native window tracking");
@@ -1775,10 +1811,12 @@ private slots:
         navbar.detach();
         QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QTRY_VERIFY_WITH_TIMEOUT((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1000);
         navbar.attachToSession(helper.processId());
-        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && pin->isChecked() &&
-            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 &&
-            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1500);
+        QTRY_COMPARE_WITH_TIMEOUT(static_cast<HWND>(navbar.m_castHwnd), cast, 1500);
+        QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0);
+        QTRY_VERIFY_WITH_TIMEOUT(pin->isChecked(), 1500);
+        QTRY_VERIFY_WITH_TIMEOUT((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1500);
         navbar.detach();
 #else
         QSKIP("Windows-only native window tracking");
@@ -1865,7 +1903,8 @@ private slots:
         QElapsedTimer restored;
         restored.start();
         ShowWindow(cast, minimized ? SW_RESTORE : SW_SHOWNOACTIVATE);
-        QVERIFY(SetWindowPos(cast, nullptr, 80, 90, 360, 520, SWP_NOACTIVATE | SWP_NOZORDER));
+        // Expose the restored window even if a different application has focus.
+        QVERIFY(SetWindowPos(cast, HWND_TOP, 80, 90, 360, 520, SWP_NOACTIVATE));
         QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible() && navigationPlacementMatches(nav, cast), 750);
         QVERIFY2(restored.elapsed() < 750, "Restoring a cast window must promptly resume navigation");
         qInfo() << "Navigation restore latency:" << restored.elapsed() << "ms";
