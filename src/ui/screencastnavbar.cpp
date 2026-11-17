@@ -266,7 +266,7 @@ void ScreenCastNavBar::buildButtons()
     m_pinButton->setEnabled(false);
     updatePinButton(true);
 #ifdef Q_OS_WIN
-    connect(m_pinButton, &QPushButton::clicked, this, &ScreenCastNavBar::toggleTopMost);
+    connect(m_pinButton, &QPushButton::clicked, this, &ScreenCastNavBar::setTopMost);
 #endif
     layout->addWidget(m_pinButton);
 }
@@ -333,19 +333,22 @@ bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool too
     return true;
 }
 
-void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial)
+void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
+                                     std::optional<bool> topMostPreference)
 {
 #ifdef Q_OS_WIN
     detach();
     if (pid <= 0) return;
     m_targetPid = pid;
     m_deviceSerial = deviceSerial.trimmed();
+    m_topMostPreference = topMostPreference;
     m_pollTimer.setInterval(kFollowIntervalMs);
     m_attachTimer.start();
     tryAttach(); // 窗口可能已经创建，立即尝试一次
 #else
     Q_UNUSED(pid);
     Q_UNUSED(deviceSerial);
+    Q_UNUSED(topMostPreference);
 #endif
 }
 
@@ -356,12 +359,13 @@ void ScreenCastNavBar::detach()
 #endif
     persistPendingPlacement();
 #ifdef Q_OS_WIN
-    if (m_castTopMost) {
-        SetWindowPos(reinterpret_cast<HWND>(winId()), HWND_NOTOPMOST, 0, 0, 0, 0,
+    const HWND nav = reinterpret_cast<HWND>(winId());
+    if (hasTopMostStyle(nav)) {
+        SetWindowPos(nav, HWND_NOTOPMOST, 0, 0, 0, 0,
                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        m_castTopMost = false;
     }
 #endif
+    m_topMostPreference.reset();
     m_targetPid = 0;
     m_castHwnd = nullptr;
     m_autoFitHwnd = nullptr;
@@ -446,7 +450,7 @@ void ScreenCastNavBar::observeWindowGeometry()
     m_lastLandscape = landscape;
 }
 
-void ScreenCastNavBar::toggleTopMost()
+void ScreenCastNavBar::setTopMost(bool topMost)
 {
     const HWND cast = static_cast<HWND>(m_castHwnd);
     DWORD pid = 0;
@@ -455,12 +459,12 @@ void ScreenCastNavBar::toggleTopMost()
         m_pinButton->setEnabled(false);
         return;
     }
-    const bool topMost = !hasTopMostStyle(cast);
-    if (!SetWindowPos(cast, topMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+    m_topMostPreference = topMost;
+    raiseAboveCast(reinterpret_cast<HWND>(winId()), cast);
+    if (hasTopMostStyle(cast) != topMost) {
         qCWarning(AppLogging::userInterface()) << "投屏窗口置顶切换失败";
     }
-    raiseAboveCast(reinterpret_cast<HWND>(winId()), cast);
+    emit topMostRequested(topMost);
 }
 
 void ScreenCastNavBar::tryAttach()
@@ -548,9 +552,10 @@ void ScreenCastNavBar::updatePlacement()
         m_pollTimer.setInterval(kFollowIntervalMs);
 
     // 位置全部走原生 SetWindowPos（物理像素），绕开 Qt 逻辑像素换算。
-    const HWND nav = reinterpret_cast<HWND>(winId());
+    HWND nav = reinterpret_cast<HWND>(winId());
     if (!isVisible()) {
         show();
+        nav = reinterpret_cast<HWND>(winId());
         applyNoActivate(nav); // 原生窗口重建后扩展样式可能丢失
     }
     RECT current{};
@@ -569,14 +574,21 @@ void ScreenCastNavBar::raiseAboveCast(void *navWindow, void *castWindow)
 {
     const HWND nav = static_cast<HWND>(navWindow);
     const HWND cast = static_cast<HWND>(castWindow);
-    const bool castTopMost = hasTopMostStyle(cast);
+    bool castTopMost = hasTopMostStyle(cast);
+    // 用户的本次会话选择优先于窗口重建或原生样式变化；失败时下一轮继续重试。
+    if (m_topMostPreference && castTopMost != *m_topMostPreference) {
+        SetWindowPos(cast, *m_topMostPreference ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
+        castTopMost = hasTopMostStyle(cast);
+    }
     m_pinButton->setEnabled(true);
     updatePinButton(castTopMost);
-    if (castTopMost != m_castTopMost) {
-        // 投屏窗口被人为置顶时导航条也要置顶，否则 SetWindowPos 无法越过置顶层。
-        SetWindowPos(nav, castTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER);
-        m_castTopMost = castTopMost;
+    // 邻接的窗口仍可能分属置顶和普通层，必须先核对实际样式，不能只比较历史状态。
+    if (hasTopMostStyle(nav) != castTopMost) {
+        if (!SetWindowPos(nav, castTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                          SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER) ||
+            hasTopMostStyle(nav) != castTopMost)
+            return;
     }
     if (GetWindow(cast, GW_HWNDPREV) == nav)
         return;

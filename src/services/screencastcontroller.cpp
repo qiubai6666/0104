@@ -87,6 +87,7 @@ void ScreenCastController::toggle()
 {
     if (DeviceOperationLease::applicationShuttingDown()) return;
     if (m_autoCastEnabled || m_state != Idle) { stop(); return; }
+    m_topMostPreference.reset();
     m_autoCastEnabled = true;
     m_audioDisabled = false;
     m_scrcpyError.clear();
@@ -122,7 +123,7 @@ void ScreenCastController::tryStart()
     startScrcpyProcess();
 }
 
-bool ScreenCastController::startWireless(const QString &serial, QString *error)
+bool ScreenCastController::startWireless(const QString &serial, QString *error, bool resuming)
 {
     if (DeviceOperationLease::applicationShuttingDown()) {
         if (error) *error = QStringLiteral("程序正在退出，未启动投屏");
@@ -137,6 +138,7 @@ bool ScreenCastController::startWireless(const QString &serial, QString *error)
         if (error) *error = QStringLiteral("无线调试地址为空");
         return false;
     }
+    if (!resuming) m_topMostPreference.reset();
     m_autoCastEnabled = false;
     m_retryTimer.stop();
     m_startTimer.stop();
@@ -206,7 +208,8 @@ bool ScreenCastController::startScrcpyProcess()
     if (m_process != process || m_state != Starting) return false;
     m_startTimer.start();
     m_scrcpyError.clear();
-    QStringList arguments{"--always-on-top", "--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
+    QStringList arguments{"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
+    if (m_topMostPreference.value_or(true)) arguments.prepend(QStringLiteral("--always-on-top"));
     if (m_audioDisabled) arguments << "--no-audio";
     process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"), arguments);
     return true;

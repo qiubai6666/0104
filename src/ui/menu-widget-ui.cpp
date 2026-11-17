@@ -92,9 +92,12 @@ void MenuWidget::setupUI()
     screenCastNavBar = new ScreenCastNavBar;
     connect(screenCastNavBar, &ScreenCastNavBar::keyRequested,
             screenCastController, &ScreenCastController::sendNavigationKey);
+    connect(screenCastNavBar, &ScreenCastNavBar::topMostRequested,
+            screenCastController, &ScreenCastController::setTopMostPreference);
     connect(screenCastController, &ScreenCastController::sessionWindowAppeared,
             screenCastNavBar, [this](qint64 pid) {
-                screenCastNavBar->attachToSession(pid, screenCastController->currentSerial());
+                screenCastNavBar->attachToSession(pid, screenCastController->currentSerial(),
+                                                 screenCastController->topMostPreference());
             });
     connect(screenCastController, &ScreenCastController::sessionEnded,
             screenCastNavBar, &ScreenCastNavBar::detach);

@@ -5,6 +5,7 @@
 #include <QObject>
 #include <QProcess>
 #include <QTimer>
+#include <optional>
 
 // A button-owned auto-cast session: retain intent across disconnections and
 // retry scrcpy until explicitly stopped. Never stop shared ADB or unrelated tools.
@@ -20,11 +21,14 @@ public:
     QString statusText() const { return m_statusText; }
     bool isWireless() const { return m_wireless; }
     QString currentSerial() const { return m_serial; }
+    std::optional<bool> topMostPreference() const { return m_topMostPreference; }
+    void setTopMostPreference(bool topMost) { m_topMostPreference = topMost; }
     void toggle();
     void stop();
     // 无线投屏：ADB 无线串号（IP:端口）已连接后，直接启动 scrcpy。
     // 不复用 USB 自动重连，也不要求该串号成为 DeviceManager 的当前目标。
-    bool startWireless(const QString &serial, QString *error = nullptr);
+    // resuming 表示无线页自动恢复，保留本次逻辑会话的置顶选择。
+    bool startWireless(const QString &serial, QString *error = nullptr, bool resuming = false);
     // 导航条按键：向当前会话设备发送 adb input keyevent；
     // 仅在流式会话中有效，其余状态静默忽略。
     void sendNavigationKey(int keyCode);
@@ -50,6 +54,8 @@ private:
     bool m_autoCastEnabled = false;
     bool m_wireless = false;
     bool m_suspendedForOperation = false;
+    // Only an explicit new session resets the user's pin choice; process retries retain it.
+    std::optional<bool> m_topMostPreference;
     State m_state = Idle;
     QString m_statusText = QStringLiteral("点击开始投屏");
     QString m_serial;

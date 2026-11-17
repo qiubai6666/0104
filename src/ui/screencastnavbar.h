@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <QTimer>
 #include <QVariantMap>
+#include <optional>
 
 class QPushButton;
 
@@ -23,7 +24,8 @@ public:
     ~ScreenCastNavBar() override;
 
     // 跟随投屏会话：pid 为 scrcpy 进程；窗口尚未出现时持续轮询等待。
-    void attachToSession(qint64 pid, const QString &deviceSerial = QString());
+    void attachToSession(qint64 pid, const QString &deviceSerial = QString(),
+                         std::optional<bool> topMostPreference = std::nullopt);
     // 会话结束：停止跟踪并隐藏。
     void detach();
 
@@ -47,6 +49,7 @@ public:
 
 signals:
     void keyRequested(int keyCode);
+    void topMostRequested(bool topMost);
 
 protected:
     void paintEvent(QPaintEvent *event) override;
@@ -64,7 +67,7 @@ private:
     // 每个新投屏窗口只适配一次：之后用户手动拖拽缩放不再被覆盖。
     void applyAutoFit(void *castWindow);
     void observeWindowGeometry();
-    void toggleTopMost();
+    void setTopMost(bool topMost);
     // 把导航条插到投屏窗口正上方：既不浮到无关应用之上，也不会被画面盖住。
     void raiseAboveCast(void *navWindow, void *castWindow);
 #endif
@@ -74,7 +77,7 @@ private:
     QPushButton *m_pinButton = nullptr;
     qint64 m_targetPid = 0;
     void *m_castHwnd = nullptr;
-    bool m_castTopMost = false;
+    std::optional<bool> m_topMostPreference;
     void *m_autoFitHwnd = nullptr;
     QString m_deviceSerial;
     QRect m_lastWindowRect;

@@ -587,7 +587,7 @@ void WirelessCastWindow::handleConnectSuccess()
         return;
     }
     QString error;
-    if (!m_castController->startWireless(m_sessionSerial, &error)) {
+    if (!m_castController->startWireless(m_sessionSerial, &error, m_reconnecting)) {
         m_awaitingStream = false;
         m_reconnecting = false;
         m_wantsSession = false;

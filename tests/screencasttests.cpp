@@ -153,10 +153,20 @@ bool navigationPlacementMatches(HWND nav, HWND cast)
            qAbs(actual.right - actual.left - expected.width()) <= 2 &&
            qAbs(actual.bottom - actual.top - expected.height()) <= 2;
 }
+bool nativeWindowIsAbove(HWND upper, HWND lower)
+{
+    for (HWND window = GetWindow(upper, GW_HWNDNEXT); window;
+         window = GetWindow(window, GW_HWNDNEXT)) {
+        if (window == lower) return true;
+    }
+    return false;
+}
 class FakeCastWindow : public QWidget {
 public:
-    explicit FakeCastWindow(bool recreate = false) : m_recreate(recreate) {
+    explicit FakeCastWindow(bool recreate = false, bool topMost = false)
+        : m_recreate(recreate), m_topMost(topMost) {
         setAttribute(Qt::WA_DeleteOnClose);
+        setWindowFlag(Qt::WindowStaysOnTopHint, topMost);
         setWindowTitle(QStringLiteral("FakeCastWindow"));
         setGeometry(200, 120, 420, 640);
     }
@@ -166,12 +176,13 @@ protected:
         // reattachment, independently of Windows handle reuse.
         if (m_recreate) {
             m_recreate = false;
-            (new FakeCastWindow)->show();
+            (new FakeCastWindow(false, m_topMost))->show();
         }
         QWidget::closeEvent(event);
     }
 private:
     bool m_recreate;
+    bool m_topMost;
 };
 #endif
 }
@@ -1461,11 +1472,13 @@ private slots:
         QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
                              SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
         ScreenCastNavBar navbar;
-        QSignalSpy phoneKeys(&navbar, &ScreenCastNavBar::keyRequested);
-        navbar.attachToSession(helper.processId(), QStringLiteral("PIN_PHONE"));
-        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
         auto *pin = navbar.findChild<QPushButton *>(QStringLiteral("screenCastPinButton"));
         QVERIFY(pin);
+        QVERIFY(pin->isChecked());
+        QSignalSpy phoneKeys(&navbar, &ScreenCastNavBar::keyRequested);
+        QSignalSpy pinRequests(&navbar, &ScreenCastNavBar::topMostRequested);
+        navbar.attachToSession(helper.processId(), QStringLiteral("PIN_PHONE"));
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
         QVERIFY(pin->isCheckable());
         QVERIFY(!pin->icon().isNull());
         HWND nav = reinterpret_cast<HWND>(navbar.winId());
@@ -1481,6 +1494,8 @@ private slots:
         QVERIFY(!pin->isChecked());
         QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
         QCOMPARE(phoneKeys.count(), 0);
+        QCOMPARE(pinRequests.count(), 1);
+        QCOMPARE(pinRequests.first().first().toBool(), false);
         QVERIFY(saveSnapshot(&navbar, QStringLiteral("screencast-navbar-unpinned.png")));
 
         pin->click();
@@ -1488,6 +1503,218 @@ private slots:
             (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 &&
             (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1000);
         QCOMPARE(phoneKeys.count(), 0);
+        QCOMPARE(pinRequests.count(), 2);
+        QCOMPARE(pinRequests.last().first().toBool(), true);
+        navbar.detach();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void navigationBarRepairsNativeTopMostDrift_data() {
+        QTest::addColumn<bool>("castTopMost");
+        QTest::addColumn<bool>("detachWithoutPolling");
+        QTest::newRow("normal-cast-topmost-navigation") << false << false;
+        QTest::newRow("topmost-cast-normal-navigation") << true << false;
+        QTest::newRow("detach-topmost-navigation") << false << true;
+    }
+    void navigationBarRepairsNativeTopMostDrift() {
+#ifdef Q_OS_WIN
+        QFETCH(bool, castTopMost);
+        QFETCH(bool, detachWithoutPolling);
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        QVERIFY(SetWindowPos(cast, castTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
+        const HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        QTRY_COMPARE_WITH_TIMEOUT((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0,
+                                  castTopMost, 1000);
+        navbar.m_pollTimer.stop();
+
+        // Qt show/recreation and native window operations can change this
+        // window's band independently of the cast window's last known state.
+        QVERIFY(SetWindowPos(nav, castTopMost ? HWND_NOTOPMOST : HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QVERIFY(SetWindowPos(cast, castTopMost ? HWND_TOPMOST : HWND_TOP, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QCOMPARE((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, castTopMost);
+        QCOMPARE((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, !castTopMost);
+
+        if (detachWithoutPolling) {
+            navbar.detach();
+            QVERIFY(!navbar.isVisible());
+            QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+            return;
+        }
+        navbar.updatePlacement();
+        QCOMPARE((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, castTopMost);
+        QCOMPARE(reinterpret_cast<quintptr>(GetWindow(cast, GW_HWNDPREV)),
+                 reinterpret_cast<quintptr>(nav));
+        auto *pin = navbar.findChild<QPushButton *>(QStringLiteral("screenCastPinButton"));
+        QVERIFY(pin);
+        QCOMPARE(pin->isChecked(), castTopMost);
+        navbar.detach();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void menuPinChoiceReachesControllerAndReplacementWindow() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(),
+                     {QStringLiteral("--fake-cast-window"), QStringLiteral("--topmost-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        MenuWidget menu;
+        freeze(menu);
+        auto *controller = menu.screenCastController;
+        auto *navbar = menu.screenCastNavBar;
+        QVERIFY(!controller->topMostPreference().has_value());
+        controller->sessionWindowAppeared(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar->hasCastWindow() && navbar->isVisible(), 5000);
+        auto *pin = navbar->findChild<QPushButton *>(QStringLiteral("screenCastPinButton"));
+        QVERIFY(pin);
+        QVERIFY(pin->isChecked());
+        pin->click();
+        QTRY_VERIFY_WITH_TIMEOUT(controller->topMostPreference() == std::optional<bool>(false), 1000);
+        controller->sessionEnded();
+        QVERIFY(!navbar->isTracking());
+        QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        controller->sessionWindowAppeared(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar->hasCastWindow() && !pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1500);
+        controller->sessionEnded();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void unpinnedNavigationStaysBehindCoveringWindow() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        QVERIFY(SetWindowPos(cast, HWND_NOTOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
+        const HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        QWidget coveringWindow(nullptr, Qt::Window);
+        coveringWindow.setWindowTitle(QStringLiteral("Unrelated covering window"));
+        coveringWindow.show();
+        const HWND covering = reinterpret_cast<HWND>(coveringWindow.winId());
+        const QRect covered = nativeWindowRect(cast).united(nativeWindowRect(nav));
+        QVERIFY(SetWindowPos(covering, HWND_TOP, covered.x(), covered.y(), covered.width(), covered.height(),
+                             SWP_NOACTIVATE));
+        QVERIFY(SetWindowPos(cast, covering, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        QVERIFY((GetWindowLongPtrW(covering, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        QTRY_VERIFY_WITH_TIMEOUT(nativeWindowIsAbove(covering, nav) &&
+                                 GetWindow(cast, GW_HWNDPREV) == nav, 1000);
+        QTest::qWait(200);
+        QVERIFY(nativeWindowIsAbove(covering, nav));
+        QVERIFY(nativeWindowIsAbove(covering, cast));
+        QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        navbar.detach();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void unpinChoiceSurvivesCastWindowChanges_data() {
+        QTest::addColumn<bool>("recreate");
+        QTest::addColumn<bool>("restore");
+        QTest::newRow("native-topmost-drift") << false << false;
+        QTest::newRow("restored-window") << false << true;
+        QTest::newRow("same-process-replacement") << true << false;
+    }
+    void unpinChoiceSurvivesCastWindowChanges() {
+#ifdef Q_OS_WIN
+        QFETCH(bool, recreate);
+        QFETCH(bool, restore);
+        QProcess helper;
+        QStringList arguments{QStringLiteral("--fake-cast-window"), QStringLiteral("--topmost-cast-window")};
+        if (recreate) arguments.append(QStringLiteral("--recreate-cast-window"));
+        helper.start(QCoreApplication::applicationFilePath(), arguments);
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && navbar.isVisible(), 5000);
+        auto *pin = navbar.findChild<QPushButton *>(QStringLiteral("screenCastPinButton"));
+        QVERIFY(pin);
+        QVERIFY(pin->isChecked());
+        const HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        pin->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1000);
+
+        if (recreate) {
+            const HWND original = cast;
+            QVERIFY(PostMessageW(cast, WM_CLOSE, 0, 0));
+            QTRY_VERIFY_WITH_TIMEOUT(
+                (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr &&
+                cast != original && navbar.m_castHwnd == cast, 5000);
+        } else {
+            if (restore) {
+                ShowWindow(cast, SW_MINIMIZE);
+                QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible(), 1000);
+            }
+            QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+            QVERIFY(SetWindowPos(nav, HWND_TOPMOST, 0, 0, 0, 0,
+                                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+            if (restore) ShowWindow(cast, SW_RESTORE);
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible() && !pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1500);
+        QTest::qWait(250);
+        QVERIFY(!pin->isChecked());
+        QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+
+        navbar.detach();
+        QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        navbar.attachToSession(helper.processId(), QString(), false);
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && !pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1500);
+        navbar.detach();
+        QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        navbar.attachToSession(helper.processId());
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow() && pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1500);
         navbar.detach();
 #else
         QSKIP("Windows-only native window tracking");
@@ -1757,6 +1984,37 @@ private slots:
         QVERIFY(!controller->m_retryTimer.isActive());
         QTest::qWait(250);
         QCOMPARE(scrcpyCommands().size(), 1);
+    }
+    void automaticUsbRestartRetainsManualTopMostChoice() {
+        ScreenCastController controller;
+        DeviceManager::instance()->setDetectedDevice(DeviceManager::ADB, "PHONE_A");
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QVERIFY(scrcpyCommands().first().contains(QStringLiteral("--always-on-top")));
+        controller.setTopMostPreference(false);
+        QVERIFY(controller.topMostPreference().has_value());
+        QVERIFY(controller.topMostPreference() == std::optional<bool>(false));
+        QVERIFY(writeFile(fixturePath + "/close-request.txt", "close"));
+        QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 2, 1500);
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        int topMostLaunches = 0;
+        for (const auto &command : scrcpyCommands())
+            if (command.contains(QStringLiteral("--always-on-top"))) ++topMostLaunches;
+        QCOMPARE(topMostLaunches, 1);
+        QVERIFY(controller.topMostPreference() == std::optional<bool>(false));
+
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Streaming);
+        QTRY_COMPARE(scrcpyCommands().size(), 3);
+        topMostLaunches = 0;
+        for (const auto &command : scrcpyCommands())
+            if (command.contains(QStringLiteral("--always-on-top"))) ++topMostLaunches;
+        QCOMPARE(topMostLaunches, 2);
+        controller.toggle();
+        QTRY_COMPARE(controller.state(), ScreenCastController::Idle);
     }
     void leaseSuspendsCastAndDefersRestart() {
         ScreenCastController controller;
@@ -2626,12 +2884,29 @@ private slots:
         QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
                                   ScreenCastController::Streaming, 5000);
         QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 1, 2000);
+        QVERIFY(scrcpyCommands().first().contains(QStringLiteral("--always-on-top")));
+        menu.screenCastController->setTopMostPreference(false);
         QVERIFY(writeFile(fixturePath + "/close-request.txt", "yes"));
         QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 2, 7000);
         QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
                                   ScreenCastController::Streaming, 4000);
         QVERIFY(page->m_view == WirelessCastWindow::View::Streaming);
         QCOMPARE(adbCommands(QStringLiteral("connect")).size(), 2);
+        int topMostLaunches = 0;
+        for (const auto &command : scrcpyCommands())
+            if (command.contains(QStringLiteral("--always-on-top"))) ++topMostLaunches;
+        QCOMPARE(topMostLaunches, 1);
+        QVERIFY(menu.screenCastController->topMostPreference() == std::optional<bool>(false));
+        page->m_stopButton->click();
+        QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
+        page->m_connectButton->click();
+        QTRY_COMPARE_WITH_TIMEOUT(menu.screenCastController->state(),
+                                  ScreenCastController::Streaming, 5000);
+        QTRY_COMPARE_WITH_TIMEOUT(scrcpyCommands().size(), 3, 2000);
+        topMostLaunches = 0;
+        for (const auto &command : scrcpyCommands())
+            if (command.contains(QStringLiteral("--always-on-top"))) ++topMostLaunches;
+        QCOMPARE(topMostLaunches, 2);
         page->m_stopButton->click();
         QTRY_COMPARE(menu.screenCastController->state(), ScreenCastController::Idle);
     }
@@ -2989,7 +3264,8 @@ int main(int argc, char **argv) {
     // 进程里创建“投屏画面”窗口，测试 PID 跟随和 Z 序，不连接真实设备。
     if (application.arguments().contains(QStringLiteral("--fake-cast-window"))) {
         auto *cast = new FakeCastWindow(
-            application.arguments().contains(QStringLiteral("--recreate-cast-window")));
+            application.arguments().contains(QStringLiteral("--recreate-cast-window")),
+            application.arguments().contains(QStringLiteral("--topmost-cast-window")));
         cast->show();
         return application.exec();
     }
