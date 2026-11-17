@@ -120,11 +120,15 @@ QRect ScreenCastWindowState::initialRect(const QRect &windowRect, const QSize &c
     if (!bounds.isValid()) return {};
     const int frameWidth = windowRect.width() - clientSize.width();
     const int frameHeight = windowRect.height() - clientSize.height();
+    const double heightRatio = clientSize.height() > clientSize.width() ? 0.85 : 0.7;
     const QSize size = fittedOuterSize(windowRect, clientSize,
         qMin(double(bounds.width()), std::floor(workArea.width() * 0.4)) - frameWidth,
-        qMin(double(bounds.height()), std::floor(workArea.height() * 0.7)) - frameHeight);
+        qMin(double(bounds.height()), std::floor(workArea.height() * heightRatio)) - frameHeight);
     if (!size.isValid() || size.isEmpty()) return {};
-    return QRect(bounds.x() + (bounds.width() - size.width()),
+    const qint64 centeredX = qint64(workArea.x()) + (workArea.width() - size.width()) / 2;
+    const int x = int(qBound(qint64(bounds.x()), centeredX,
+                             qint64(bounds.x()) + bounds.width() - size.width()));
+    return QRect(x,
                  bounds.y() + (bounds.height() - size.height()) / 2, size.width(), size.height());
 }
 

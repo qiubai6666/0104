@@ -1215,14 +1215,15 @@ private slots:
         const QSize nav = ScreenCastNavBar::preferredSize();
         const QRect portrait(300, 200, 460, 1024);
         const QSize portraitClient(444, 985); // 左右边框各 8px，标题栏和边框合计 39px。
-        // 竖屏以工作区 70% 高度为上限，允许把过大的初始窗口缩小。
+        // 竖屏手机默认放大至工作区 85% 高度，并让画面本身居中。
         const QRect fitted = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, work, nav);
         QVERIFY(fitted.height() < portrait.height());
-        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.70)) <= 1);
+        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.85)) <= 1);
         QVERIFY(fitted.width() <= qRound(work.width() * 0.40));
         QVERIFY(work.contains(fitted));
-        QCOMPARE(fitted.right() + 1 + 8 + nav.width() + 8, work.right() + 1);
+        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 1);
         QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 1);
+        QVERIFY(work.contains(ScreenCastNavBar::computePlacement(fitted, work, nav)));
         const qreal portraitAspect = qreal(fitted.width() - 16) / (fitted.height() - 39);
         QVERIFY(qAbs(portraitAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
 
@@ -1234,7 +1235,16 @@ private slots:
         const qreal wideAspect = qreal(wide.width() - 16) / (wide.height() - 39);
         QVERIFY(qAbs(wideAspect - qreal(wideClient.width()) / wideClient.height()) < 0.01);
         QVERIFY(work.contains(wide));
-        QCOMPARE(wide.right(), fitted.right());
+        QVERIFY(qAbs(wide.center().x() - work.center().x()) <= 1);
+        QVERIFY(qAbs(wide.center().y() - work.center().y()) <= 1);
+        QVERIFY(work.contains(ScreenCastNavBar::computePlacement(wide, work, nav)));
+
+        // 正方形画面沿用横屏高度上限，不能被误判为竖屏手机。
+        const QRect square = ScreenCastNavBar::fitWindowRect(
+            QRect(0, 0, 616, 639), QSize(600, 600), work, nav);
+        QVERIFY(qAbs(square.height() - qRound(work.height() * 0.70)) <= 1);
+        QVERIFY(qAbs(square.center().x() - work.center().x()) <= 1);
+        QVERIFY(qAbs(square.center().y() - work.center().y()) <= 1);
 
         // 左侧高 DPI 副屏用物理像素计算，为放大的导航条保留空间。
         const QRect leftWork(-2560, 40, 2560, 1400);
@@ -1242,8 +1252,19 @@ private slots:
         const QRect onLeft = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, leftWork, scaledNav);
         QVERIFY(leftWork.contains(onLeft));
         QVERIFY(onLeft.left() < 0);
-        QCOMPARE(onLeft.right() + 1 + 8 + scaledNav.width() + 8, leftWork.right() + 1);
+        QVERIFY(qAbs(onLeft.center().x() - leftWork.center().x()) <= 1);
         QVERIFY(qAbs(onLeft.center().y() - leftWork.center().y()) <= 1);
+        QVERIFY(leftWork.contains(ScreenCastNavBar::computePlacement(onLeft, leftWork, scaledNav)));
+
+        // 工作区过窄时，居中位置须向左退让，为放大的导航条留出完整空间。
+        const QRect narrowWork(40, 60, 240, 600);
+        const QRect narrow = ScreenCastNavBar::fitWindowRect(
+            portrait, portraitClient, narrowWork, scaledNav);
+        QVERIFY(narrowWork.contains(narrow));
+        QVERIFY(narrow.center().x() < narrowWork.center().x());
+        QVERIFY(qAbs(narrow.center().y() - narrowWork.center().y()) <= 1);
+        QCOMPARE(narrow.right() + 1 + 8 + scaledNav.width() + 8, narrowWork.right() + 1);
+        QVERIFY(narrowWork.contains(ScreenCastNavBar::computePlacement(narrow, narrowWork, scaledNav)));
 
         // 无效输入原样返回。
         QCOMPARE(ScreenCastNavBar::fitWindowRect(QRect(10, 10, 0, 0), portraitClient, work, nav),
@@ -1363,7 +1384,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(
             (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr,
             5000);
-        // 使用真实非客户区尺寸，验证画面与导航条共同停靠在工作区右侧。
+        // 使用真实非客户区尺寸，独立验证画面外框位于工作区中央。
         QVERIFY(SetWindowPos(cast, nullptr, 120, 120, 300, 360, SWP_NOACTIVATE | SWP_NOZORDER));
 
         ScreenCastNavBar navbar;
@@ -1378,12 +1399,14 @@ private slots:
 
         const QRect fitted = nativeWindowRect(cast);
         QVERIFY(work.contains(fitted));
+        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 2);
+        QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 2);
         QVERIFY(qAbs(fitted.x() - expected.x()) <= 2);
         QVERIFY(qAbs(fitted.y() - expected.y()) <= 2);
         QVERIFY(qAbs(fitted.width() - expected.width()) <= 2);
         QVERIFY(qAbs(fitted.height() - expected.height()) <= 2);
         QVERIFY(fitted.width() <= qRound(work.width() * 0.40) + 2);
-        QVERIFY(fitted.height() <= qRound(work.height() * 0.70) + 2);
+        QVERIFY(fitted.height() <= qRound(work.height() * 0.85) + 2);
 
         // 每个会话只适配一次：用户手动拖拽缩放后不再被拉回。
         QVERIFY(SetWindowPos(cast, nullptr, 60, 60, 500, 700, SWP_NOACTIVATE | SWP_NOZORDER));
@@ -1431,7 +1454,7 @@ private slots:
         const QVariantMap saved = ScreenCastWindowState::load(serial, false);
         QVERIFY(!saved.isEmpty());
 
-        // 新会话从同一方向恢复人工尺寸与位置，不受默认 40%/70% 初始布局覆盖。
+        // 新会话从同一方向恢复人工尺寸与位置，不受默认初始布局覆盖。
         QVERIFY(SetWindowPos(cast, nullptr, work.x() + 20, work.y() + 20, 0, 0,
                              SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE));
         ScreenCastNavBar nextSession;
