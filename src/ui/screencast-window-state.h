@@ -17,6 +17,7 @@ public:
                              const QVariantMap &saved);
     static QVariantMap capture(const QRect &windowRect, const QSize &clientSize,
                                const QRect &workArea, const QString &monitorName);
+    // Layout memory lasts only for this application run and never uses disk settings.
     static QVariantMap load(const QString &deviceSerial, bool landscape);
     static void save(const QString &deviceSerial, bool landscape,
                      const QVariantMap &saved);

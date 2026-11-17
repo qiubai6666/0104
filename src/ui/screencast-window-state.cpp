@@ -1,7 +1,6 @@
 #include "screencast-window-state.h"
 
-#include <QCryptographicHash>
-#include <QSettings>
+#include <QHash>
 #include <cmath>
 #include <limits>
 
@@ -97,14 +96,18 @@ QVariantMap toMap(const SavedState &state)
             {QStringLiteral("monitor"), state.monitor}};
 }
 
-QString settingsKey(const QString &deviceSerial, bool landscape)
+QHash<QString, QVariantMap> &windowStates()
+{
+    // Layouts survive cast sessions, but are discarded when the application exits.
+    static QHash<QString, QVariantMap> states;
+    return states;
+}
+
+QString stateKey(const QString &deviceSerial, bool landscape)
 {
     const QString serial = deviceSerial.trimmed();
     if (serial.isEmpty()) return {};
-    const auto hash = QCryptographicHash::hash(serial.toUtf8(),
-                                              QCryptographicHash::Sha256).toHex();
-    return QStringLiteral("ScreenCast/window-state/v1/") +
-           QString::fromLatin1(hash) +
+    return serial +
            (landscape ? QStringLiteral("/landscape") : QStringLiteral("/portrait"));
 }
 }
@@ -170,19 +173,18 @@ QVariantMap ScreenCastWindowState::capture(const QRect &windowRect, const QSize 
 
 QVariantMap ScreenCastWindowState::load(const QString &deviceSerial, bool landscape)
 {
-    const QString key = settingsKey(deviceSerial, landscape);
+    const QString key = stateKey(deviceSerial, landscape);
     if (key.isEmpty()) return {};
     SavedState state;
-    const QVariantMap saved = QSettings().value(key).toMap();
+    const QVariantMap saved = windowStates().value(key);
     return readState(saved, state) ? toMap(state) : QVariantMap();
 }
 
 void ScreenCastWindowState::save(const QString &deviceSerial, bool landscape,
                                 const QVariantMap &saved)
 {
-    const QString key = settingsKey(deviceSerial, landscape);
+    const QString key = stateKey(deviceSerial, landscape);
     SavedState state;
     if (key.isEmpty() || !readState(saved, state)) return;
-    QSettings settings;
-    settings.setValue(key, toMap(state));
+    windowStates().insert(key, toMap(state));
 }

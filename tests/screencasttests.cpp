@@ -1288,7 +1288,7 @@ private slots:
         QCOMPARE(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099/phone"), false), landscape);
         QVERIFY(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099"), false).isEmpty());
     }
-    void rememberedCastGeometryRejectsCorruptSettings() {
+    void rememberedCastGeometryRejectsCorruptGeometry() {
         const QRect work(0, 0, 1920, 1040);
         const QRect userRect(220, 140, 640, 480);
         const QSize client(624, 441);
@@ -1307,6 +1307,46 @@ private slots:
         QVERIFY(ScreenCastWindowState::restoreRect(userRect, client, work, nav, invalid).isEmpty());
         ScreenCastWindowState::save(QString(), true, valid);
         QVERIFY(ScreenCastWindowState::load(QString(), true).isEmpty());
+    }
+    void rememberedCastGeometryIgnoresPersistentSettings() {
+        const QString serial = QStringLiteral("LEGACY_GEOMETRY_PHONE");
+        const QString key = QStringLiteral("ScreenCast/window-state/v1/") +
+            QString::fromLatin1(QCryptographicHash::hash(serial.toUtf8(), QCryptographicHash::Sha256).toHex()) +
+            QStringLiteral("/portrait");
+        const QRect work(0, 0, 1920, 1040);
+        const QVariantMap previous = ScreenCastWindowState::capture(
+            QRect(220, 140, 640, 480), QSize(624, 441), work, QStringLiteral("DISPLAY1"));
+        QSettings settings;
+        settings.setValue(key, previous);
+        settings.sync();
+        QCOMPARE(settings.status(), QSettings::NoError);
+        const QStringList originalKeys = settings.allKeys();
+        QVERIFY(ScreenCastWindowState::load(serial, false).isEmpty());
+
+        const QVariantMap current = ScreenCastWindowState::capture(
+            QRect(100, 200, 900, 600), QSize(884, 561), work, QStringLiteral("DISPLAY2"));
+        ScreenCastWindowState::save(serial, false, current);
+        ScreenCastWindowState::save(QStringLiteral("MEMORY_ONLY_GEOMETRY_PHONE"), true, current);
+        QCOMPARE(ScreenCastWindowState::load(serial, false), current);
+        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("MEMORY_ONLY_GEOMETRY_PHONE"), true), current);
+        settings.sync();
+        QCOMPARE(settings.allKeys(), originalKeys);
+        QCOMPARE(settings.value(key).toMap(), previous);
+    }
+    void rememberedCastGeometryDoesNotSurviveApplicationExit() {
+        const QString settingsPath = fixturePath + QStringLiteral("/window-state-settings");
+        const QString serial = QStringLiteral("PROCESS_GEOMETRY_PHONE");
+        // Both launches share the same settings directory and device. The first
+        // retains its layout until exit; the second must start without it.
+        for (const QString mode : {QStringLiteral("save"), QStringLiteral("check-empty")}) {
+            QProcess application;
+            application.start(QCoreApplication::applicationFilePath(),
+                              {QStringLiteral("--cast-window-state-helper"), mode, settingsPath, serial});
+            QVERIFY(application.waitForStarted(5000));
+            QVERIFY(application.waitForFinished(5000));
+            QCOMPARE(application.exitStatus(), QProcess::NormalExit);
+            QCOMPARE(application.exitCode(), 0);
+        }
     }
     void castWindowAutoFitsOncePerSession() {
 #ifdef Q_OS_WIN
@@ -1434,7 +1474,8 @@ private slots:
         HWND cast = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(
             (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
-        const QString serial = QStringLiteral("NORMAL_GEOMETRY_PHONE");
+        const QString serial = maximized ? QStringLiteral("MAXIMIZED_GEOMETRY_PHONE")
+                                         : QStringLiteral("MINIMIZED_GEOMETRY_PHONE");
         ScreenCastNavBar navbar;
         navbar.attachToSession(helper.processId(), serial);
         QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
@@ -3259,6 +3300,26 @@ int main(int argc, char **argv) {
     }
     QApplication application(argc, argv);
     application.setQuitOnLastWindowClosed(false);
+    if (application.arguments().value(1) == QStringLiteral("--cast-window-state-helper")) {
+        const QStringList arguments = application.arguments();
+        if (arguments.size() != 5) return 2;
+        QCoreApplication::setOrganizationName("OrangeToolsTests");
+        QCoreApplication::setApplicationName("ScreenCastTests");
+        QSettings::setDefaultFormat(QSettings::IniFormat);
+        QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, arguments.at(3));
+        const QString serial = arguments.at(4);
+        if (arguments.at(2) == QStringLiteral("check-empty"))
+            return ScreenCastWindowState::load(serial, false).isEmpty() &&
+                   ScreenCastWindowState::load(serial, true).isEmpty() ? 0 : 1;
+        if (arguments.at(2) != QStringLiteral("save")) return 2;
+        const QVariantMap saved = ScreenCastWindowState::capture(
+            QRect(220, 140, 640, 480), QSize(624, 441), QRect(0, 0, 1920, 1040), QStringLiteral("DISPLAY1"));
+        ScreenCastWindowState::save(serial, false, saved);
+        ScreenCastWindowState::save(serial, true, saved);
+        QSettings().sync();
+        return ScreenCastWindowState::load(serial, false) == saved &&
+               ScreenCastWindowState::load(serial, true) == saved ? 0 : 1;
+    }
 #ifdef Q_OS_WIN
     // 回归测试替身：供 navigationBarFollowsForeignCastWindow 在一个独立
     // 进程里创建“投屏画面”窗口，测试 PID 跟随和 Z 序，不连接真实设备。
