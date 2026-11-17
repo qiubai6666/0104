@@ -93,7 +93,9 @@ void MenuWidget::setupUI()
     connect(screenCastNavBar, &ScreenCastNavBar::keyRequested,
             screenCastController, &ScreenCastController::sendNavigationKey);
     connect(screenCastController, &ScreenCastController::sessionWindowAppeared,
-            screenCastNavBar, &ScreenCastNavBar::attachToSession);
+            screenCastNavBar, [this](qint64 pid) {
+                screenCastNavBar->attachToSession(pid, screenCastController->currentSerial());
+            });
     connect(screenCastController, &ScreenCastController::sessionEnded,
             screenCastNavBar, &ScreenCastNavBar::detach);
     auto *deviceManager = DeviceManager::instance();

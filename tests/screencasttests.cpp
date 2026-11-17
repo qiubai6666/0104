@@ -50,6 +50,7 @@
 #include "wirelessdiscovery.h"
 #include "screencastcontroller.h"
 #include "screencastnavbar.h"
+#include "screencast-window-state.h"
 #include "devicemanager.h"
 #include "deviceoperationlease.h"
 #include "processmanager.h"
@@ -111,6 +112,26 @@ QRect visibleFrame(HWND hwnd)
     if (GetWindowRect(hwnd, &rc))
         return QRect(rc.left, rc.top, rc.right - rc.left, rc.bottom - rc.top);
     return QRect();
+}
+QRect nativeWindowRect(HWND hwnd)
+{
+    RECT rect{};
+    return GetWindowRect(hwnd, &rect)
+        ? QRect(rect.left, rect.top, rect.right - rect.left, rect.bottom - rect.top) : QRect();
+}
+QSize nativeClientSize(HWND hwnd)
+{
+    RECT rect{};
+    return GetClientRect(hwnd, &rect)
+        ? QSize(rect.right - rect.left, rect.bottom - rect.top) : QSize();
+}
+QRect nativeWorkArea(HWND hwnd)
+{
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    return GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &info)
+        ? QRect(info.rcWork.left, info.rcWork.top,
+                info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top) : QRect();
 }
 bool navigationPlacementMatches(HWND nav, HWND cast)
 {
@@ -1142,29 +1163,29 @@ private slots:
     }
     void navigationBarPlacementMath() {
         const QSize nav = ScreenCastNavBar::preferredSize();
-        QCOMPARE(nav, QSize(48, 168));
+        QCOMPARE(nav, QSize(48, 208));
         // 右侧有空间：贴右侧、相对投屏窗口垂直居中。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(100, 100, 400, 300), QRect(0, 0, 800, 600), nav),
-                 QRect(508, 166, 48, 168));
+                 QRect(508, 146, 48, 208));
         // 右侧越界、左侧有空间：回退到左侧。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(500, 100, 280, 400), QRect(0, 0, 800, 600), nav),
-                 QRect(444, 216, 48, 168));
+                 QRect(444, 196, 48, 208));
         // 两侧都放不下（全屏）：贴工作区右缘。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(0, 0, 800, 600), QRect(0, 0, 800, 600), nav),
-                 QRect(752, 216, 48, 168));
+                 QRect(752, 196, 48, 208));
         // 垂直越出工作区下方：钳制在工作区内。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(100, 400, 400, 500), QRect(0, 0, 800, 600), nav),
-                 QRect(508, 432, 48, 168));
+                 QRect(508, 392, 48, 208));
         // 垂直越出工作区上方：钳制在工作区内。
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(100, -300, 400, 300), QRect(0, 0, 800, 600), nav),
-                 QRect(508, 0, 48, 168));
+                 QRect(508, 0, 48, 208));
         // 高 DPI 左侧副屏使用物理像素，保留负坐标和两侧回退。
-        const QSize scaled(96, 336);
+        const QSize scaled(96, 416);
         const QRect leftWork(-2560, 0, 2560, 1440);
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(-2000, 200, 800, 1200), leftWork, scaled),
-                 QRect(-1192, 632, 96, 336));
+                 QRect(-1192, 592, 96, 416));
         QCOMPARE(ScreenCastNavBar::computePlacement(QRect(-600, 100, 560, 1000), leftWork, scaled),
-                 QRect(-704, 432, 96, 336));
+                 QRect(-704, 392, 96, 416));
     }
     void navigationBarWindowCandidateFilter() {
         const QRect regular(100, 100, 400, 700);
@@ -1180,42 +1201,101 @@ private slots:
     }
     void autoFitWindowRectMath() {
         const QRect work(0, 0, 1920, 1040);
+        const QSize nav = ScreenCastNavBar::preferredSize();
         const QRect portrait(300, 200, 460, 1024);
         const QSize portraitClient(444, 985); // 左右边框各 8px，标题栏和边框合计 39px。
-        // 1080p 下 78% 会小于原窗口：以原窗口为下限，保持与改动前一致。
-        const QRect fitted = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, work, 78);
-        QCOMPARE(fitted.size(), portrait.size());
+        // 竖屏以工作区 70% 高度为上限，允许把过大的初始窗口缩小。
+        const QRect fitted = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, work, nav);
+        QVERIFY(fitted.height() < portrait.height());
+        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.70)) <= 1);
+        QVERIFY(fitted.width() <= qRound(work.width() * 0.40));
         QVERIFY(work.contains(fitted));
-        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 1);
+        QCOMPARE(fitted.right() + 1 + 8 + nav.width() + 8, work.right() + 1);
         QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 1);
+        const qreal portraitAspect = qreal(fitted.width() - 16) / (fitted.height() - 39);
+        QVERIFY(qAbs(portraitAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
 
-        // 更大的工作区：78% 大于原窗口时才放大。
-        const QRect tallWork(0, 0, 2560, 1600);
-        const QRect enlarged = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, tallWork, 78);
-        QVERIFY(qAbs(enlarged.height() - qRound(tallWork.height() * 0.78)) <= 1);
-        QVERIFY(enlarged.height() > portrait.height());
-        QVERIFY(tallWork.contains(enlarged));
-        const qreal enlargedAspect = qreal(enlarged.width() - 16) / (enlarged.height() - 39);
-        QVERIFY(qAbs(enlargedAspect - qreal(portraitClient.width()) / portraitClient.height()) < 0.01);
-
-        // 横屏窗口高度适配后宽度超出工作区：改为宽度受限，比例仍保持。
-        const QSize wideClient(1784, 561);
-        const QRect wide = ScreenCastNavBar::fitWindowRect(QRect(0, 0, 1800, 600), wideClient, work, 78);
-        QCOMPARE(wide.width(), work.width());
+        // 横屏平板先受 40% 宽度限制，不能再占满桌面。
+        const QSize wideClient(1600, 1000);
+        const QRect wide = ScreenCastNavBar::fitWindowRect(QRect(0, 0, 1616, 1039), wideClient, work, nav);
+        QVERIFY(qAbs(wide.width() - qRound(work.width() * 0.40)) <= 1);
+        QVERIFY(wide.height() <= qRound(work.height() * 0.70));
         const qreal wideAspect = qreal(wide.width() - 16) / (wide.height() - 39);
         QVERIFY(qAbs(wideAspect - qreal(wideClient.width()) / wideClient.height()) < 0.01);
         QVERIFY(work.contains(wide));
+        QCOMPARE(wide.right(), fitted.right());
 
-        // 左侧副屏的负坐标工作区：仍居中且不越界。
-        const QRect leftWork(-1920, 0, 1920, 1040);
-        const QRect onLeft = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, leftWork, 78);
+        // 左侧高 DPI 副屏用物理像素计算，为放大的导航条保留空间。
+        const QRect leftWork(-2560, 40, 2560, 1400);
+        const QSize scaledNav(96, 416);
+        const QRect onLeft = ScreenCastNavBar::fitWindowRect(portrait, portraitClient, leftWork, scaledNav);
         QVERIFY(leftWork.contains(onLeft));
-        QVERIFY(qAbs(onLeft.center().x() - leftWork.center().x()) <= 1);
+        QVERIFY(onLeft.left() < 0);
+        QCOMPARE(onLeft.right() + 1 + 8 + scaledNav.width() + 8, leftWork.right() + 1);
+        QVERIFY(qAbs(onLeft.center().y() - leftWork.center().y()) <= 1);
 
         // 无效输入原样返回。
-        QCOMPARE(ScreenCastNavBar::fitWindowRect(QRect(10, 10, 0, 0), portraitClient, work, 78),
+        QCOMPARE(ScreenCastNavBar::fitWindowRect(QRect(10, 10, 0, 0), portraitClient, work, nav),
                  QRect(10, 10, 0, 0));
-        QCOMPARE(ScreenCastNavBar::fitWindowRect(portrait, QSize(), work, 78), portrait);
+        QCOMPARE(ScreenCastNavBar::fitWindowRect(portrait, QSize(), work, nav), portrait);
+    }
+    void rememberedCastGeometryTracksWorkAreaAndDevice() {
+        const QRect work(0, 0, 1920, 1040);
+        const QRect userRect(220, 140, 640, 480);
+        const QSize client(624, 441);
+        const QSize nav = ScreenCastNavBar::preferredSize();
+        const QVariantMap portrait = ScreenCastWindowState::capture(userRect, client, work, QStringLiteral("DISPLAY1"));
+        QVERIFY(!portrait.isEmpty());
+        ScreenCastWindowState::save(QStringLiteral("PHONE_A"), false, portrait);
+        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), false), portrait);
+        QVERIFY(ScreenCastWindowState::load(QStringLiteral("PHONE_B"), false).isEmpty());
+        QVERIFY(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), true).isEmpty());
+
+        const QRect restored = ScreenCastWindowState::restoreRect(userRect, client, work, nav, portrait);
+        QVERIFY(qAbs(restored.x() - userRect.x()) <= 1);
+        QVERIFY(qAbs(restored.y() - userRect.y()) <= 1);
+        QVERIFY(qAbs(restored.width() - userRect.width()) <= 1);
+        QVERIFY(qAbs(restored.height() - userRect.height()) <= 1);
+
+        // 工作区变小、位于主屏左侧时，恢复相对位置并避免画面或按钮越界。
+        const QRect smallerWork(-1280, 40, 1280, 760);
+        const QRect smaller = ScreenCastWindowState::restoreRect(userRect, client, smallerWork, nav, portrait);
+        QVERIFY(smallerWork.contains(smaller));
+        QVERIFY(smaller.left() < 0);
+        QVERIFY(smaller.width() < userRect.width());
+        QVERIFY(smaller.right() + 1 + 8 + nav.width() + 8 <= smallerWork.right() + 1);
+        const qreal smallerAspect = qreal(smaller.width() - 16) / (smaller.height() - 39);
+        QVERIFY(qAbs(smallerAspect - qreal(client.width()) / client.height()) < 0.01);
+
+        // 同一设备的横竖屏与另一个设备各自保留记录，含特殊字符的串号也不串组。
+        const QVariantMap landscape = ScreenCastWindowState::capture(
+            QRect(100, 200, 900, 600), QSize(884, 561), work, QStringLiteral("DISPLAY2"));
+        ScreenCastWindowState::save(QStringLiteral("PHONE_A"), true, landscape);
+        ScreenCastWindowState::save(QStringLiteral("192.168.1.23:37099/phone"), false, landscape);
+        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), false), portrait);
+        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), true), landscape);
+        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099/phone"), false), landscape);
+        QVERIFY(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099"), false).isEmpty());
+    }
+    void rememberedCastGeometryRejectsCorruptSettings() {
+        const QRect work(0, 0, 1920, 1040);
+        const QRect userRect(220, 140, 640, 480);
+        const QSize client(624, 441);
+        const QSize nav = ScreenCastNavBar::preferredSize();
+        const QString serial = QStringLiteral("VALID_SAVED_PHONE");
+        const QVariantMap valid = ScreenCastWindowState::capture(userRect, client, work, QStringLiteral("DISPLAY1"));
+        ScreenCastWindowState::save(serial, true, valid);
+
+        QVariantMap invalid = valid;
+        invalid[QStringLiteral("clientWidthRatio")] = QStringLiteral("not-a-number");
+        QVERIFY(ScreenCastWindowState::restoreRect(userRect, client, work, nav, invalid).isEmpty());
+        ScreenCastWindowState::save(serial, true, invalid);
+        QCOMPARE(ScreenCastWindowState::load(serial, true), valid);
+        invalid = valid;
+        invalid[QStringLiteral("version")] = 999;
+        QVERIFY(ScreenCastWindowState::restoreRect(userRect, client, work, nav, invalid).isEmpty());
+        ScreenCastWindowState::save(QString(), true, valid);
+        QVERIFY(ScreenCastWindowState::load(QString(), true).isEmpty());
     }
     void castWindowAutoFitsOncePerSession() {
 #ifdef Q_OS_WIN
@@ -1223,34 +1303,36 @@ private slots:
         helper.setProgram(QCoreApplication::applicationFilePath());
         helper.setArguments({QStringLiteral("--fake-cast-window")});
         helper.start();
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
         QVERIFY(helper.waitForStarted(5000));
 
         HWND cast = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(
             (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr,
             5000);
-        // 先缩到明显小于工作区 78% 的尺寸，让断言不受“原窗口下限”影响。
+        // 使用真实非客户区尺寸，验证画面与导航条共同停靠在工作区右侧。
         QVERIFY(SetWindowPos(cast, nullptr, 120, 120, 300, 360, SWP_NOACTIVATE | SWP_NOZORDER));
 
         ScreenCastNavBar navbar;
+        const QRect work = nativeWorkArea(cast);
+        const qreal scale = navbar.devicePixelRatioF();
+        const QSize navSize(qRound(ScreenCastNavBar::preferredSize().width() * scale),
+                            qRound(ScreenCastNavBar::preferredSize().height() * scale));
+        const QRect expected = ScreenCastNavBar::fitWindowRect(
+            nativeWindowRect(cast), nativeClientSize(cast), work, navSize);
         navbar.attachToSession(helper.processId());
         QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
 
-        MONITORINFO info{};
-        info.cbSize = sizeof(info);
-        QVERIFY(GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info));
-        const QRect work(info.rcWork.left, info.rcWork.top,
-                         info.rcWork.right - info.rcWork.left,
-                         info.rcWork.bottom - info.rcWork.top);
-        RECT windowRect{};
-        QVERIFY(GetWindowRect(cast, &windowRect));
-        const QRect fitted(windowRect.left, windowRect.top,
-                           windowRect.right - windowRect.left,
-                           windowRect.bottom - windowRect.top);
+        const QRect fitted = nativeWindowRect(cast);
         QVERIFY(work.contains(fitted));
-        QVERIFY(qAbs(fitted.height() - qRound(work.height() * 0.78)) <= 2);
-        QVERIFY(qAbs(fitted.center().x() - work.center().x()) <= 2);
-        QVERIFY(qAbs(fitted.center().y() - work.center().y()) <= 2);
+        QVERIFY(qAbs(fitted.x() - expected.x()) <= 2);
+        QVERIFY(qAbs(fitted.y() - expected.y()) <= 2);
+        QVERIFY(qAbs(fitted.width() - expected.width()) <= 2);
+        QVERIFY(qAbs(fitted.height() - expected.height()) <= 2);
+        QVERIFY(fitted.width() <= qRound(work.width() * 0.40) + 2);
+        QVERIFY(fitted.height() <= qRound(work.height() * 0.70) + 2);
 
         // 每个会话只适配一次：用户手动拖拽缩放后不再被拉回。
         QVERIFY(SetWindowPos(cast, nullptr, 60, 60, 500, 700, SWP_NOACTIVATE | SWP_NOZORDER));
@@ -1267,12 +1349,159 @@ private slots:
         QSKIP("Windows-only native window tracking");
 #endif
     }
+    void castWindowRestoresManualGeometryForSameDevice() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        const QString serial = QStringLiteral("REMEMBERED_PHONE");
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId(), serial);
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
+        const QRect work = nativeWorkArea(cast);
+        QRect desired(work.x() + 80, work.y() + 90,
+                      qMin(420, work.width() / 3), qMin(600, work.height() * 2 / 3));
+        QVERIFY(SetWindowPos(cast, nullptr, desired.x(), desired.y(), desired.width(), desired.height(),
+                             SWP_NOACTIVATE | SWP_NOZORDER));
+        const qreal expectedWidthRatio = qreal(nativeClientSize(cast).width()) / work.width();
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(ScreenCastWindowState::load(serial, false)
+            .value(QStringLiteral("clientWidthRatio")).toDouble() - expectedWidthRatio) < 0.001, 2500);
+        // 结束前最后一次移动不等待轮询或500ms防抖，detach仍须抓住最新位置。
+        desired.translate(37, 29);
+        QVERIFY(SetWindowPos(cast, nullptr, desired.x(), desired.y(), 0, 0,
+                             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE));
+        navbar.detach();
+        const QVariantMap saved = ScreenCastWindowState::load(serial, false);
+        QVERIFY(!saved.isEmpty());
+
+        // 新会话从同一方向恢复人工尺寸与位置，不受默认 40%/70% 初始布局覆盖。
+        QVERIFY(SetWindowPos(cast, nullptr, work.x() + 20, work.y() + 20, 0, 0,
+                             SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOSIZE));
+        ScreenCastNavBar nextSession;
+        nextSession.attachToSession(helper.processId(), serial);
+        QTRY_VERIFY_WITH_TIMEOUT(nextSession.hasCastWindow(), 5000);
+        const QRect restored = nativeWindowRect(cast);
+        QVERIFY(qAbs(restored.x() - desired.x()) <= 2);
+        QVERIFY(qAbs(restored.y() - desired.y()) <= 2);
+        QVERIFY(qAbs(restored.width() - desired.width()) <= 2);
+        QVERIFY(qAbs(restored.height() - desired.height()) <= 2);
+        nextSession.detach();
+
+        // 另一个设备使用默认布局，不能继承前一设备的人工位置。
+        const QString otherSerial = QStringLiteral("ANOTHER_PHONE");
+        QVERIFY(ScreenCastWindowState::load(otherSerial, false).isEmpty());
+        ScreenCastNavBar otherDevice;
+        otherDevice.attachToSession(helper.processId(), otherSerial);
+        QTRY_VERIFY_WITH_TIMEOUT(otherDevice.hasCastWindow(), 5000);
+        QVERIFY(qAbs(nativeWindowRect(cast).x() - desired.x()) > 20);
+        QCOMPARE(ScreenCastWindowState::load(serial, false), saved);
+        otherDevice.detach();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void rememberedCastWindowIgnoresNonNormalGeometry_data() {
+        QTest::addColumn<bool>("maximized");
+        QTest::newRow("maximized") << true;
+        QTest::newRow("minimized") << false;
+    }
+    void rememberedCastWindowIgnoresNonNormalGeometry() {
+#ifdef Q_OS_WIN
+        QFETCH(bool, maximized);
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        const QString serial = QStringLiteral("NORMAL_GEOMETRY_PHONE");
+        ScreenCastNavBar navbar;
+        navbar.attachToSession(helper.processId(), serial);
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
+        const QRect work = nativeWorkArea(cast);
+        const QRect desired(work.x() + 80, work.y() + 90,
+                            qMin(420, work.width() / 3), qMin(600, work.height() * 2 / 3));
+        QVERIFY(SetWindowPos(cast, nullptr, desired.x(), desired.y(), desired.width(), desired.height(),
+                             SWP_NOACTIVATE | SWP_NOZORDER));
+        const qreal expectedWidthRatio = qreal(nativeClientSize(cast).width()) / work.width();
+        QTRY_VERIFY_WITH_TIMEOUT(qAbs(ScreenCastWindowState::load(serial, false)
+            .value(QStringLiteral("clientWidthRatio")).toDouble() - expectedWidthRatio) < 0.001, 2500);
+        const QVariantMap normal = ScreenCastWindowState::load(serial, false);
+        QVERIFY(!normal.isEmpty());
+        ShowWindow(cast, maximized ? SW_MAXIMIZE : SW_MINIMIZE);
+        QTRY_VERIFY_WITH_TIMEOUT(maximized ? IsZoomed(cast) != FALSE : IsIconic(cast) != FALSE, 1500);
+        QTest::qWait(750);
+        QCOMPARE(ScreenCastWindowState::load(serial, false), normal);
+        navbar.detach();
+        QCOMPARE(ScreenCastWindowState::load(serial, false), normal);
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void pinButtonTogglesOnlyDesktopWindows() {
+#ifdef Q_OS_WIN
+        QProcess helper;
+        helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
+        QVERIFY(helper.waitForStarted(5000));
+        HWND cast = nullptr;
+        QTRY_VERIFY_WITH_TIMEOUT(
+            (cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow")) != nullptr, 5000);
+        QVERIFY(SetWindowPos(cast, HWND_TOPMOST, 0, 0, 0, 0,
+                             SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE));
+        ScreenCastNavBar navbar;
+        QSignalSpy phoneKeys(&navbar, &ScreenCastNavBar::keyRequested);
+        navbar.attachToSession(helper.processId(), QStringLiteral("PIN_PHONE"));
+        QTRY_VERIFY_WITH_TIMEOUT(navbar.hasCastWindow(), 5000);
+        auto *pin = navbar.findChild<QPushButton *>(QStringLiteral("screenCastPinButton"));
+        QVERIFY(pin);
+        QVERIFY(pin->isCheckable());
+        QVERIFY(!pin->icon().isNull());
+        HWND nav = reinterpret_cast<HWND>(navbar.winId());
+        QTRY_VERIFY_WITH_TIMEOUT(pin->isChecked() &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1000);
+        QVERIFY(saveSnapshot(&navbar, QStringLiteral("screencast-navbar-pinned.png")));
+
+        pin->click();
+        QTRY_VERIFY_WITH_TIMEOUT(!pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0, 1000);
+        QTest::qWait(200);
+        QVERIFY(!pin->isChecked());
+        QVERIFY((GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
+        QCOMPARE(phoneKeys.count(), 0);
+        QVERIFY(saveSnapshot(&navbar, QStringLiteral("screencast-navbar-unpinned.png")));
+
+        pin->click();
+        QTRY_VERIFY_WITH_TIMEOUT(pin->isChecked() &&
+            (GetWindowLongPtrW(cast, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0 &&
+            (GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) != 0, 1000);
+        QCOMPARE(phoneKeys.count(), 0);
+        navbar.detach();
+#else
+        QSKIP("Windows-only native window tracking");
+#endif
+    }
     void navigationBarFollowsForeignCastWindow() {
 #ifdef Q_OS_WIN
         QProcess helper;
         helper.setProgram(QCoreApplication::applicationFilePath());
         helper.setArguments({QStringLiteral("--fake-cast-window")});
         helper.start();
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
         QVERIFY(helper.waitForStarted(5000));
 
         ScreenCastNavBar navbar;
@@ -1317,6 +1546,9 @@ private slots:
         QFETCH(bool, minimized);
         QProcess helper;
         helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
         QVERIFY(helper.waitForStarted(5000));
         ScreenCastNavBar navbar;
         navbar.attachToSession(helper.processId());
@@ -1366,6 +1598,9 @@ private slots:
         QProcess helper;
         helper.start(QCoreApplication::applicationFilePath(),
                      {QStringLiteral("--fake-cast-window"), QStringLiteral("--recreate-cast-window")});
+        const auto stopHelper = qScopeGuard([&] {
+            if (helper.state() != QProcess::NotRunning) { helper.kill(); helper.waitForFinished(3000); }
+        });
         QVERIFY(helper.waitForStarted(5000));
         HWND cast = nullptr;
         QTRY_VERIFY_WITH_TIMEOUT(

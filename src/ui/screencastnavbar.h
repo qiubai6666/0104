@@ -3,9 +3,13 @@
 
 #include <QWidget>
 #include <QTimer>
+#include <QVariantMap>
 
-// 投屏导航条：贴在 scrcpy 窗口右侧的竖排「返回 / 主页 / 多任务 / 亮屏·息屏」
-// 按钮，通过 adb input keyevent 驱动手机。窗口自身不抢焦点（WS_EX_NOACTIVATE），
+class QPushButton;
+
+// 投屏导航条：贴在 scrcpy 窗口右侧的导航、电源及置顶按钮。
+// 导航和电源通过 adb input keyevent 驱动设备，图钉控制电脑上的窗口。
+// 窗口自身不抢焦点（WS_EX_NOACTIVATE），
 // 生命周期完全跟随投屏会话：attachToSession 等待 scrcpy 窗口出现后先按所在显示器
 // 工作区做一次尺寸适配，再跟随定位；detach 停止跟踪并隐藏，不独立存活。
 class ScreenCastNavBar : public QWidget
@@ -16,9 +20,10 @@ public:
     Q_ENUM(NavAction)
 
     explicit ScreenCastNavBar(QWidget *parent = nullptr);
+    ~ScreenCastNavBar() override;
 
     // 跟随投屏会话：pid 为 scrcpy 进程；窗口尚未出现时持续轮询等待。
-    void attachToSession(qint64 pid);
+    void attachToSession(qint64 pid, const QString &deviceSerial = QString());
     // 会话结束：停止跟踪并隐藏。
     void detach();
 
@@ -36,10 +41,9 @@ public:
     // 窗口都不属于投屏画面，避免跟随到 scrcpy 的控制台或隐藏辅助窗口。
     static bool isCastWindowCandidate(bool visible, bool iconic, bool toolWindow,
                                       const QRect &windowRect, const QString &className);
-    // 以当前客户区宽高比为目标，把窗口放大到工作区高度的 percent%（不小于当前窗口），
-    // 宽度超出工作区时改为宽度受限；结果在工作区内居中（纯逻辑，供测试）。
+    // 初始外框限宽 40%、限高 70%，保持画面比例并给导航条留空。
     static QRect fitWindowRect(const QRect &windowRect, const QSize &clientSize,
-                               const QRect &workArea, int percent);
+                               const QRect &workArea, const QSize &navSize = QSize(0, 0));
 
 signals:
     void keyRequested(int keyCode);
@@ -50,6 +54,8 @@ protected:
 private:
     friend class ScreenCastTests;
     void buildButtons();
+    void updatePinButton(bool topMost);
+    void persistPendingPlacement();
 #ifdef Q_OS_WIN
     void *findCastWindow() const;
     void tryAttach();
@@ -57,15 +63,24 @@ private:
     void suspendPlacement();
     // 每个新投屏窗口只适配一次：之后用户手动拖拽缩放不再被覆盖。
     void applyAutoFit(void *castWindow);
+    void observeWindowGeometry();
+    void toggleTopMost();
     // 把导航条插到投屏窗口正上方：既不浮到无关应用之上，也不会被画面盖住。
     void raiseAboveCast(void *navWindow, void *castWindow);
 #endif
     QTimer m_attachTimer;
     QTimer m_pollTimer;
+    QTimer m_saveTimer;
+    QPushButton *m_pinButton = nullptr;
     qint64 m_targetPid = 0;
     void *m_castHwnd = nullptr;
     bool m_castTopMost = false;
     void *m_autoFitHwnd = nullptr;
+    QString m_deviceSerial;
+    QRect m_lastWindowRect;
+    bool m_lastLandscape = false;
+    bool m_pendingLandscape = false;
+    QVariantMap m_pendingPlacement;
 };
 
 #endif

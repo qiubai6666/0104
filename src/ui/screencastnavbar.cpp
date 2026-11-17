@@ -1,6 +1,7 @@
 #include "app-logging.h"
 #include "../app/apptheme.h"
 #include "screencastnavbar.h"
+#include "screencast-window-state.h"
 #include "uihelper.h"
 
 #include <QApplication>
@@ -11,6 +12,7 @@
 #include <QPen>
 #include <QPushButton>
 #include <QScreen>
+#include <QSignalBlocker>
 #include <QVBoxLayout>
 
 #ifdef Q_OS_WIN
@@ -19,14 +21,12 @@
 #endif
 
 namespace {
-// 紧凑竖条布局：容器 6px 边距、36px 图标按钮、间距 4，整体 48×168。
+// 紧凑竖条布局：容器 6px 边距、36px 图标按钮、间距 4，整体 48×208。
 constexpr int kMargin = 6;
 constexpr int kSpacing = 4;
 constexpr int kButtonSize = 36;
 constexpr int kPlacementGap = 8; // 与投屏窗口的间隙（物理像素）
-// 投屏窗口开窗后在「所在显示器工作区高度的 78%」与「当前窗口大小」之间取较大值：
-// 高分屏上放大，1080p 等场景保持改动前的观感。
-constexpr int kAutoFitPercent = 78;
+constexpr int kPlacementSaveDelayMs = 500;
 
 // 可见窗口保持拖动/缩放刷新率；不可见时只低频检查恢复，不做定位和 Z 序更新。
 constexpr int kFollowIntervalMs = 16;
@@ -122,6 +122,69 @@ void *largestPidWindow(DWORD pid)
     EnumWindows(collectPidWindows, reinterpret_cast<LPARAM>(&ctx));
     return ctx.best;
 }
+
+QSize physicalNavSize(HWND cast, const MONITORINFOEXW &monitor)
+{
+    const UINT dpi = GetDpiForWindow(cast);
+    qreal scale = dpi > 0 ? dpi / 96.0 : 1.0;
+    for (QScreen *screen : QGuiApplication::screens()) {
+        if (screen->geometry().topLeft() == QPoint(monitor.rcMonitor.left, monitor.rcMonitor.top)) {
+            scale = screen->devicePixelRatio();
+            break;
+        }
+    }
+    const QSize logical = ScreenCastNavBar::preferredSize();
+    return QSize(qRound(logical.width() * scale), qRound(logical.height() * scale));
+}
+
+struct CastGeometry {
+    QRect outer;
+    QSize client;
+    MONITORINFOEXW monitor{};
+    QRect workArea() const {
+        return QRect(monitor.rcWork.left, monitor.rcWork.top,
+                     monitor.rcWork.right - monitor.rcWork.left,
+                     monitor.rcWork.bottom - monitor.rcWork.top);
+    }
+};
+
+bool readCastGeometry(HWND cast, CastGeometry &geometry)
+{
+    RECT outer{}, client{};
+    geometry.monitor.cbSize = sizeof(geometry.monitor);
+    if (!GetWindowRect(cast, &outer) || !GetClientRect(cast, &client) ||
+        !GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST),
+                         reinterpret_cast<MONITORINFO *>(&geometry.monitor)))
+        return false;
+    geometry.outer = QRect(outer.left, outer.top, outer.right - outer.left, outer.bottom - outer.top);
+    geometry.client = QSize(client.right - client.left, client.bottom - client.top);
+    return !geometry.outer.isEmpty() && !geometry.client.isEmpty();
+}
+
+bool isNormalCastWindow(HWND cast)
+{
+    return IsWindow(cast) && IsWindowVisible(cast) && !IsIconic(cast) && !IsZoomed(cast)
+        && !isCloaked(cast) && (GetWindowLongPtrW(cast, GWL_STYLE) & WS_CAPTION) != 0;
+}
+
+bool restoreMonitor(const QString &name, MONITORINFOEXW &monitor)
+{
+    struct Search { QString name; MONITORINFOEXW info{}; bool found = false; } search{name};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR handle, HDC, LPRECT, LPARAM parameter) -> BOOL {
+        auto *search = reinterpret_cast<Search *>(parameter);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(handle, reinterpret_cast<MONITORINFO *>(&info)) &&
+            search->name == QString::fromWCharArray(info.szDevice)) {
+            search->info = info;
+            search->found = true;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    if (search.found) monitor = search.info;
+    return search.found;
+}
 #endif
 }
 
@@ -143,6 +206,14 @@ ScreenCastNavBar::ScreenCastNavBar(QWidget *parent)
     connect(&m_attachTimer, &QTimer::timeout, this, &ScreenCastNavBar::tryAttach);
     m_pollTimer.setInterval(kFollowIntervalMs);
     connect(&m_pollTimer, &QTimer::timeout, this, &ScreenCastNavBar::updatePlacement);
+    m_saveTimer.setSingleShot(true);
+    m_saveTimer.setInterval(kPlacementSaveDelayMs);
+    connect(&m_saveTimer, &QTimer::timeout, this, &ScreenCastNavBar::persistPendingPlacement);
+}
+
+ScreenCastNavBar::~ScreenCastNavBar()
+{
+    detach();
 }
 
 void ScreenCastNavBar::buildButtons()
@@ -150,15 +221,15 @@ void ScreenCastNavBar::buildButtons()
     const bool dark = QApplication::palette().color(QPalette::Window).lightness() < 128;
     const QColor ink(dark ? "#e9edf3" : "#1f1f1f");
     const QColor buttonBorder(dark ? "#4a5a68" : "#e0e0e0");
-    const QColor hover(dark ? QStringLiteral("#42616e") : AppTheme::qssRgba(AppTheme::Accent, 30));
-    const QColor pressed(dark ? QStringLiteral("#4c6e7d") : AppTheme::qssRgba(AppTheme::Accent, 50));
+    const QString hover = dark ? QStringLiteral("#42616e") : AppTheme::qssRgba(AppTheme::Accent, 30);
+    const QString pressed = dark ? QStringLiteral("#4c6e7d") : AppTheme::qssRgba(AppTheme::Accent, 50);
     const QString style = QStringLiteral(
         "QPushButton { background:transparent; border:1px solid %1; border-radius:9px;"
         " color:%2; }"
         "QPushButton:hover { border-color:%3; background:%4; }"
-        "QPushButton:pressed { background:%5; }")
-        .arg(buttonBorder.name(), ink.name(), ink.name(), hover.name(QColor::HexArgb),
-             pressed.name(QColor::HexArgb));
+        "QPushButton:pressed { background:%5; }"
+        "QPushButton:checked { border-color:%6; background:%4; }")
+        .arg(buttonBorder.name(), ink.name(), ink.name(), hover, pressed, AppTheme::Accent.name());
 
     auto *layout = new QVBoxLayout(this);
     layout->setContentsMargins(kMargin, kMargin, kMargin, kMargin);
@@ -184,6 +255,38 @@ void ScreenCastNavBar::buildButtons()
         });
         layout->addWidget(button);
     }
+    m_pinButton = new QPushButton(this);
+    m_pinButton->setObjectName(QStringLiteral("screenCastPinButton"));
+    m_pinButton->setCheckable(true);
+    m_pinButton->setIcon(UIHelper::menuIcon(QStringLiteral("pin"), ink, devicePixelRatioF()));
+    m_pinButton->setIconSize(QSize(16, 16));
+    m_pinButton->setFixedSize(kButtonSize, kButtonSize);
+    m_pinButton->setCursor(Qt::PointingHandCursor);
+    m_pinButton->setStyleSheet(style);
+    m_pinButton->setEnabled(false);
+    updatePinButton(true);
+#ifdef Q_OS_WIN
+    connect(m_pinButton, &QPushButton::clicked, this, &ScreenCastNavBar::toggleTopMost);
+#endif
+    layout->addWidget(m_pinButton);
+}
+
+void ScreenCastNavBar::updatePinButton(bool topMost)
+{
+    const QString label = topMost ? QStringLiteral("取消置顶") : QStringLiteral("置顶");
+    if (m_pinButton->isChecked() == topMost && m_pinButton->accessibleName() == label) return;
+    const QSignalBlocker blocker(m_pinButton);
+    m_pinButton->setChecked(topMost);
+    m_pinButton->setAccessibleName(label);
+    m_pinButton->setToolTip(topMost ? QStringLiteral("已置顶，点击取消") : QStringLiteral("点击置顶"));
+}
+
+void ScreenCastNavBar::persistPendingPlacement()
+{
+    m_saveTimer.stop();
+    if (m_pendingPlacement.isEmpty()) return;
+    ScreenCastWindowState::save(m_deviceSerial, m_pendingLandscape, m_pendingPlacement);
+    m_pendingPlacement.clear();
 }
 
 int ScreenCastNavBar::androidKeyCode(NavAction action)
@@ -194,7 +297,7 @@ int ScreenCastNavBar::androidKeyCode(NavAction action)
 QSize ScreenCastNavBar::preferredSize()
 {
     return QSize(kButtonSize + kMargin * 2,
-                 kButtonSize * 4 + kSpacing * 3 + kMargin * 2);
+                 kButtonSize * 5 + kSpacing * 4 + kMargin * 2);
 }
 
 QRect ScreenCastNavBar::computePlacement(const QRect &castRect, const QRect &workArea, const QSize &navSize)
@@ -211,36 +314,9 @@ QRect ScreenCastNavBar::computePlacement(const QRect &castRect, const QRect &wor
 }
 
 QRect ScreenCastNavBar::fitWindowRect(const QRect &windowRect, const QSize &clientSize,
-                                      const QRect &workArea, int percent)
+                                      const QRect &workArea, const QSize &navSize)
 {
-    if (windowRect.width() <= 0 || windowRect.height() <= 0 ||
-        clientSize.width() <= 0 || clientSize.height() <= 0 ||
-        workArea.width() <= 0 || workArea.height() <= 0)
-        return windowRect;
-
-    const qreal ratio = qBound(10, percent, 100) / 100.0;
-    const int frameWidth = windowRect.width() - clientSize.width();
-    const int frameHeight = windowRect.height() - clientSize.height();
-    const qreal contentAspect = qreal(clientSize.width()) / clientSize.height();
-
-    int innerHeight = qRound(workArea.height() * ratio) - frameHeight;
-    // 不小于当前窗口：1080p 等场景下与改动前一致，只在更大的屏幕上放大。
-    innerHeight = qMax(innerHeight, clientSize.height());
-    innerHeight = qMin(innerHeight, workArea.height() - frameHeight);
-    int innerWidth = qRound(innerHeight * contentAspect);
-    int outerWidth = innerWidth + frameWidth;
-    if (outerWidth > workArea.width()) {
-        outerWidth = workArea.width();
-        innerWidth = outerWidth - frameWidth;
-        innerHeight = qRound(innerWidth / contentAspect);
-    }
-    const int outerHeight = innerHeight + frameHeight;
-    if (innerWidth <= 0 || innerHeight <= 0 || outerHeight <= 0)
-        return windowRect;
-
-    const int x = workArea.x() + (workArea.width() - outerWidth) / 2;
-    const int y = workArea.y() + (workArea.height() - outerHeight) / 2;
-    return QRect(x, y, outerWidth, outerHeight);
+    return ScreenCastWindowState::initialRect(windowRect, clientSize, workArea, navSize);
 }
 
 bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool toolWindow,
@@ -257,22 +333,28 @@ bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool too
     return true;
 }
 
-void ScreenCastNavBar::attachToSession(qint64 pid)
+void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial)
 {
 #ifdef Q_OS_WIN
     detach();
     if (pid <= 0) return;
     m_targetPid = pid;
+    m_deviceSerial = deviceSerial.trimmed();
     m_pollTimer.setInterval(kFollowIntervalMs);
     m_attachTimer.start();
     tryAttach(); // 窗口可能已经创建，立即尝试一次
 #else
     Q_UNUSED(pid);
+    Q_UNUSED(deviceSerial);
 #endif
 }
 
 void ScreenCastNavBar::detach()
 {
+#ifdef Q_OS_WIN
+    observeWindowGeometry();
+#endif
+    persistPendingPlacement();
 #ifdef Q_OS_WIN
     if (m_castTopMost) {
         SetWindowPos(reinterpret_cast<HWND>(winId()), HWND_NOTOPMOST, 0, 0, 0, 0,
@@ -283,6 +365,10 @@ void ScreenCastNavBar::detach()
     m_targetPid = 0;
     m_castHwnd = nullptr;
     m_autoFitHwnd = nullptr;
+    m_lastWindowRect = QRect();
+    m_deviceSerial.clear();
+    m_pinButton->setEnabled(false);
+    updatePinButton(true);
     m_attachTimer.stop();
     m_pollTimer.stop();
     if (isVisible()) hide();
@@ -310,26 +396,71 @@ void *ScreenCastNavBar::findCastWindow() const
 void ScreenCastNavBar::applyAutoFit(void *castWindow)
 {
     HWND cast = static_cast<HWND>(castWindow);
-    if (!cast || IsIconic(cast) || IsZoomed(cast)) return;
-    RECT outer{};
-    RECT client{};
-    if (!GetWindowRect(cast, &outer) || !GetClientRect(cast, &client)) return;
-    MONITORINFO info{};
-    info.cbSize = sizeof(info);
-    if (!GetMonitorInfoW(MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST), &info)) return;
-
-    const QRect windowRect(outer.left, outer.top,
-                           outer.right - outer.left, outer.bottom - outer.top);
-    const QSize clientSize(client.right - client.left, client.bottom - client.top);
-    const QRect workArea(info.rcWork.left, info.rcWork.top,
-                         info.rcWork.right - info.rcWork.left,
-                         info.rcWork.bottom - info.rcWork.top);
-    const QRect target = fitWindowRect(windowRect, clientSize, workArea, kAutoFitPercent);
-    if (target == windowRect) return;
-    if (!SetWindowPos(cast, nullptr, target.x(), target.y(), target.width(), target.height(),
+    if (!cast || !isNormalCastWindow(cast)) return;
+    CastGeometry geometry;
+    if (!readCastGeometry(cast, geometry)) return;
+    persistPendingPlacement();
+    const bool landscape = geometry.client.width() > geometry.client.height();
+    const QVariantMap saved = ScreenCastWindowState::load(m_deviceSerial, landscape);
+    // 先选择保存的显示器；显示器移除时按当前工作区恢复并钳制。
+    if (!saved.isEmpty())
+        restoreMonitor(saved.value(QStringLiteral("monitor")).toString(), geometry.monitor);
+    QRect target = ScreenCastWindowState::restoreRect(
+        geometry.outer, geometry.client, geometry.workArea(), physicalNavSize(cast, geometry.monitor), saved);
+    if (target.isEmpty()) {
+        target = fitWindowRect(geometry.outer, geometry.client, geometry.workArea(),
+                               physicalNavSize(cast, geometry.monitor));
+    }
+    if (target.isEmpty()) return;
+    if (target != geometry.outer && !SetWindowPos(cast, nullptr, target.x(), target.y(), target.width(), target.height(),
                       SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER)) {
         qCWarning(AppLogging::userInterface()) << "投屏窗口自动适配失败";
     }
+    // 自动布局只执行一次；后续正常矩形变化才进入延迟保存流程。
+    if (readCastGeometry(cast, geometry)) {
+        m_lastWindowRect = geometry.outer;
+        m_lastLandscape = geometry.client.width() > geometry.client.height();
+    }
+}
+
+void ScreenCastNavBar::observeWindowGeometry()
+{
+    HWND cast = static_cast<HWND>(m_castHwnd);
+    if (m_deviceSerial.isEmpty() || !isNormalCastWindow(cast)) return;
+    DWORD pid = 0;
+    GetWindowThreadProcessId(cast, &pid);
+    if (pid != static_cast<DWORD>(m_targetPid)) return;
+    CastGeometry geometry;
+    if (!readCastGeometry(cast, geometry)) return;
+    const bool landscape = geometry.client.width() > geometry.client.height();
+    if (geometry.outer == m_lastWindowRect && landscape == m_lastLandscape) return;
+    if (!m_lastWindowRect.isEmpty()) {
+        if (landscape != m_lastLandscape) persistPendingPlacement();
+        m_pendingPlacement = ScreenCastWindowState::capture(
+            geometry.outer, geometry.client, geometry.workArea(),
+            QString::fromWCharArray(geometry.monitor.szDevice));
+        m_pendingLandscape = landscape;
+        m_saveTimer.start();
+    }
+    m_lastWindowRect = geometry.outer;
+    m_lastLandscape = landscape;
+}
+
+void ScreenCastNavBar::toggleTopMost()
+{
+    const HWND cast = static_cast<HWND>(m_castHwnd);
+    DWORD pid = 0;
+    if (cast) GetWindowThreadProcessId(cast, &pid);
+    if (!cast || pid != static_cast<DWORD>(m_targetPid) || !IsWindow(cast)) {
+        m_pinButton->setEnabled(false);
+        return;
+    }
+    const bool topMost = !hasTopMostStyle(cast);
+    if (!SetWindowPos(cast, topMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,
+                      SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_NOOWNERZORDER)) {
+        qCWarning(AppLogging::userInterface()) << "投屏窗口置顶切换失败";
+    }
+    raiseAboveCast(reinterpret_cast<HWND>(winId()), cast);
 }
 
 void ScreenCastNavBar::tryAttach()
@@ -398,28 +529,18 @@ void ScreenCastNavBar::updatePlacement()
         suspendPlacement();
         return;
     }
-    MONITORINFO info{};
+    MONITORINFOEXW info{};
     info.cbSize = sizeof(info);
     const HMONITOR monitor = MonitorFromWindow(cast, MONITOR_DEFAULTTONEAREST);
-    if (!monitor || !GetMonitorInfoW(monitor, &info)) {
+    if (!monitor || !GetMonitorInfoW(monitor, reinterpret_cast<MONITORINFO *>(&info))) {
         suspendPlacement();
         return;
     }
     const QRect workArea(info.rcWork.left, info.rcWork.top,
                          info.rcWork.right - info.rcWork.left,
                          info.rcWork.bottom - info.rcWork.top);
-    const UINT dpi = GetDpiForWindow(cast);
-    qreal scale = dpi > 0 ? dpi / 96.0 : 1.0;
-    // Native placement must use the same scale as Qt's contents, including our
-    // resolution-based scale when it differs from the Windows display setting.
-    for (QScreen *screen : QGuiApplication::screens()) {
-        if (screen->geometry().topLeft() == QPoint(info.rcMonitor.left, info.rcMonitor.top)) {
-            scale = screen->devicePixelRatio();
-            break;
-        }
-    }
-    const QSize physical(qRound(preferredSize().width() * scale),
-                         qRound(preferredSize().height() * scale));
+    const QSize physical = physicalNavSize(cast, info);
+    observeWindowGeometry();
     const QRect placement = computePlacement(castRect, workArea, physical);
     // 恢复时使用本轮重新读取的工作区和 DPI 定位，再恢复连续跟随。
     // 不缓存显示器信息，跨屏移动、缩放和显示设置变更仍逐帧生效。
@@ -449,6 +570,8 @@ void ScreenCastNavBar::raiseAboveCast(void *navWindow, void *castWindow)
     const HWND nav = static_cast<HWND>(navWindow);
     const HWND cast = static_cast<HWND>(castWindow);
     const bool castTopMost = hasTopMostStyle(cast);
+    m_pinButton->setEnabled(true);
+    updatePinButton(castTopMost);
     if (castTopMost != m_castTopMost) {
         // 投屏窗口被人为置顶时导航条也要置顶，否则 SetWindowPos 无法越过置顶层。
         SetWindowPos(nav, castTopMost ? HWND_TOPMOST : HWND_NOTOPMOST, 0, 0, 0, 0,

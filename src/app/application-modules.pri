@@ -14,6 +14,7 @@ SOURCES += \
     $$PWD/../ui/wirelesscastwindow.cpp \
     $$PWD/../ui/wireless-cast-window-ui.cpp \
     $$PWD/../ui/screencastnavbar.cpp \
+    $$PWD/../ui/screencast-window-state.cpp \
     $$PWD/../ui/repairwindow.cpp \
     $$PWD/../ui/tool-workspace-window.cpp \
     $$PWD/../ui/devicecheckwindow.cpp \
@@ -37,6 +38,7 @@ HEADERS += \
     $$PWD/../services/wirelessdiscovery.h \
     $$PWD/../ui/wirelesscastwindow.h \
     $$PWD/../ui/screencastnavbar.h \
+    $$PWD/../ui/screencast-window-state.h \
     $$PWD/../ui/repairwindow.h \
     $$PWD/../ui/tool-workspace-window.h \
     $$PWD/../ui/devicecheckwindow.h \
