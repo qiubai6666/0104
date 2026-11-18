@@ -1,6 +1,7 @@
 QT += core gui widgets network testlib svg
 CONFIG += c++17 testcase console
 TARGET = OpenListTests
+DEFINES += ORANGE_OPENLIST_TESTS
 INCLUDEPATH += $$PWD/../src/ui $$PWD/../src/services $$PWD/../src/app
 include($$PWD/../openlist.pri)
 SOURCES += $$PWD/openlisttests.cpp $$PWD/../src/services/processmanager.cpp \

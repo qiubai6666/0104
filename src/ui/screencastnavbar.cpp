@@ -82,7 +82,7 @@ bool isCloaked(HWND hwnd)
 
 // 可见画面边界：GetWindowRect 含不可见的缩放边框，最大化时还会超出工作区；
 // DWM 扩展边框才是用户实际看到、也真正挡住导航条的区域。
-QRect extendedFrameRect(HWND hwnd)
+QRect extendedFrameRect(HWND hwnd, const QRect *knownOuter = nullptr)
 {
     RECT rc{};
     if (SUCCEEDED(DwmGetWindowAttribute(hwnd, DWMWA_EXTENDED_FRAME_BOUNDS, &rc, sizeof(rc)))) {
@@ -90,6 +90,7 @@ QRect extendedFrameRect(HWND hwnd)
         if (frame.width() > 0 && frame.height() > 0)
             return frame;
     }
+    if (knownOuter) return *knownOuter;
     if (GetWindowRect(hwnd, &rc))
         return fromNativeRect(rc);
     return QRect();
@@ -427,7 +428,7 @@ void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
 void ScreenCastNavBar::detach()
 {
 #ifdef Q_OS_WIN
-    observeWindowGeometry();
+    captureCurrentGeometry();
 #endif
     persistPendingPlacement();
 #ifdef Q_OS_WIN
@@ -499,7 +500,7 @@ void ScreenCastNavBar::applyAutoFit(void *castWindow)
     }
 }
 
-void ScreenCastNavBar::observeWindowGeometry()
+void ScreenCastNavBar::captureCurrentGeometry()
 {
     HWND cast = static_cast<HWND>(m_castHwnd);
     if (m_deviceSerial.isEmpty() || !isNormalCastWindow(cast)) return;
@@ -507,18 +508,24 @@ void ScreenCastNavBar::observeWindowGeometry()
     GetWindowThreadProcessId(cast, &pid);
     if (pid != static_cast<DWORD>(m_targetPid)) return;
     CastGeometry geometry;
-    if (!readCastGeometry(cast, geometry)) return;
-    const bool landscape = geometry.client.width() > geometry.client.height();
-    if (geometry.outer == m_lastWindowRect && landscape == m_lastLandscape) return;
+    if (readCastGeometry(cast, geometry))
+        observeWindowGeometry(geometry.outer, geometry.client, geometry.workArea(), geometry.monitor.szDevice);
+}
+
+void ScreenCastNavBar::observeWindowGeometry(const QRect &outer, const QSize &client,
+                                            const QRect &workArea, const wchar_t *monitorName)
+{
+    if (outer.isEmpty() || client.isEmpty()) return;
+    const bool landscape = client.width() > client.height();
+    if (outer == m_lastWindowRect && landscape == m_lastLandscape) return;
     if (!m_lastWindowRect.isEmpty()) {
         if (landscape != m_lastLandscape) persistPendingPlacement();
         m_pendingPlacement = ScreenCastWindowState::capture(
-            geometry.outer, geometry.client, geometry.workArea(),
-            QString::fromWCharArray(geometry.monitor.szDevice));
+            outer, client, workArea, QString::fromWCharArray(monitorName));
         m_pendingLandscape = landscape;
         m_saveTimer.start();
     }
-    m_lastWindowRect = geometry.outer;
+    m_lastWindowRect = outer;
     m_lastLandscape = landscape;
 }
 
@@ -600,7 +607,11 @@ void ScreenCastNavBar::updatePlacement()
         suspendPlacement();
         return;
     }
-    const QRect castRect = extendedFrameRect(cast);
+    RECT outer{};
+    const bool trackGeometry = !m_deviceSerial.isEmpty() && !IsZoomed(cast)
+        && (GetWindowLongPtrW(cast, GWL_STYLE) & WS_CAPTION) != 0 && GetWindowRect(cast, &outer);
+    const QRect outerRect = fromNativeRect(outer);
+    const QRect castRect = extendedFrameRect(cast, trackGeometry ? &outerRect : nullptr);
     if (castRect.isEmpty()) {
         suspendPlacement();
         return;
@@ -615,7 +626,10 @@ void ScreenCastNavBar::updatePlacement()
     const QRect workArea(info.rcWork.left, info.rcWork.top,
                          info.rcWork.right - info.rcWork.left,
                          info.rcWork.bottom - info.rcWork.top);
-    observeWindowGeometry();
+    // The followed HWND, visibility and monitor were already checked above.
+    RECT client{};
+    if (trackGeometry && GetClientRect(cast, &client))
+        observeWindowGeometry(outerRect, fromNativeRect(client).size(), workArea, info.szDevice);
     const bool castTopMost = syncCastTopMost(cast);
     HWND nav = reinterpret_cast<HWND>(winId());
     if (isCastCovered(cast, nav, castRect, fromNativeRect(info.rcMonitor))) {

@@ -4,8 +4,6 @@
 #include <QNetworkRequest>
 #include <QNetworkAccessManager>
 #include <QPointer>
-#include <QFile>
-#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QQueue>
 #include <QSet>
@@ -15,6 +13,9 @@
 #include <atomic>
 #include <functional>
 #include <memory>
+
+class QFile;
+struct OpenListWriteJob;
 
 namespace OpenList {
 struct Entry {
@@ -67,7 +68,7 @@ public:
     bool verifying() const { return bool(m_validationCancel); }
     static bool hasPendingTasks();
     // Main-thread exit barrier: permanently stop requests and join background
-    // cache/validation jobs before completed, including destroyed services' jobs.
+    // cache, writer and validation jobs, including destroyed services' jobs.
     static void shutdown(QObject *context, std::function<void()> completed);
     static bool https(const QUrl &url);
     static QString sha256(const QJsonObject &metadata);
@@ -82,6 +83,10 @@ signals:
     void failed(const QString &message);
     void log(const QString &message);
 private:
+#ifdef ORANGE_OPENLIST_TESTS
+    friend class OpenListTests;
+    std::function<void()> m_beforeWrite;
+#endif
     struct Page { QString path; int page = 1; int depth = 0; };
     struct Listing {
         QQueue<Page> pending;
@@ -104,18 +109,23 @@ private:
         qint64 start = 0;
         qint64 end = -1;
         qint64 received = 0;
-        bool finished = false;
     };
     void getFile(const QUrl &url, int redirects, quint64 generation, bool allowParallel = true);
     void probeRange(const QUrl &url, int redirects, quint64 generation);
     void startParallel(const QUrl &url, quint64 generation);
+    void requestRanges(const QUrl &url, quint64 generation);
     void fallbackToSingleStream(const QUrl &url, quint64 generation);
     void adoptDownloadSize(qint64 total);
     void verifyDownload(quint64 generation);
     void completeDownload();
     void stopListing();
-    bool consume(QNetworkReply *reply);
-    bool consumeSegment(int index, QNetworkReply *reply);
+    void pumpRanges(const QUrl &url, quint64 generation);
+    void pumpStream(QNetworkReply *reply, int redirects, quint64 generation);
+    void queueWrite(QByteArray bytes, qint64 offset, bool hash, std::function<void()> done);
+    void submitWrite(std::function<QString(OpenListWriteJob &)> work,
+                     std::function<void()> done, bool final = false);
+    void finishWriting(quint64 generation, bool ranged);
+    void abortRanges();
     void fail(const QString &reason);
     bool prepareFile();
     QString destinationDirectory(const OpenList::Entry &entry, const QString &directory) const;
@@ -128,9 +138,11 @@ private:
     QList<QPointer<QNetworkReply>> m_lists;
     QVector<Segment> m_segments;
     qint64 m_parallelReceived = 0;
+    qint64 m_streamReceived = 0;
     qint64 m_responseSize = -1;
+    int m_nextSegment = 0;
+    bool m_writeBusy = false;
     bool m_parallel = false;
-    bool m_parallelFallback = false;
     Listing m_listing;
     QList<OpenList::Entry> m_lastResult;
     QDateTime m_lastResultTime;
@@ -145,9 +157,9 @@ private:
     quint64 m_listGeneration = 0, m_downloadGeneration = 0;
     bool m_active = false;
     OpenList::Entry m_entry;
-    QFile m_file;
+    std::unique_ptr<QFile> m_unclaimedFile;
+    std::shared_ptr<OpenListWriteJob> m_writer;
     QByteArray m_expectedHash;
-    QCryptographicHash m_hash{QCryptographicHash::Sha256};
     std::shared_ptr<std::atomic_bool> m_validationCancel;
     QElapsedTimer m_clock;
 };

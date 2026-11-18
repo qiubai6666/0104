@@ -30,6 +30,7 @@
 #include <QProgressBar>
 #include <QThread>
 #include <QScopeGuard>
+#include <QSemaphore>
 #include <cstdio>
 #include <algorithm>
 #ifdef Q_OS_WIN
@@ -812,6 +813,7 @@ private slots:
         QSignalSpy ready(&service, &MtManagerService::ready), failed(&service, &MtManagerService::failed);
         service.start(); QTRY_COMPARE(ranges, 6); service.cancel(); service.cancel();
         QCOMPARE(failed.size(), 1); QVERIFY(ready.isEmpty()); QVERIFY(!service.active());
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
         QCOMPARE(QDir(dir.filePath(QStringLiteral("软件"))).entryList(QDir::Files).size(), 0);
     }
     void mtDownloadCompletion() {
@@ -1687,6 +1689,70 @@ private slots:
         QCOMPARE(service.existingLocalFile(entry,desktop.path()),QFileInfo(flat).absoluteFilePath());
         auto mismatched=entry; mismatched.remotePath=QStringLiteral("/A秋白工作室/other.apk");
         QVERIFY(service.existingLocalFile(mismatched,desktop.path()).isEmpty());
+    }
+    void slowWriteDoesNotBlockCancel_data() {
+        QTest::addColumn<bool>("ranged");
+        QTest::newRow("single-stream") << false;
+        QTest::newRow("ranged") << true;
+    }
+    void slowWriteDoesNotBlockCancel() {
+        QFETCH(bool, ranged);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        Network network;
+        const QByteArray payload(7 * 1024 * 1024 + 1, 'W');
+        QList<QPointer<Reply>> responses;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &) {
+            if (request.url().path() == "/api/fs/get")
+                return new Reply(request, api({{"raw_url", "https://files.example.com/slow"},
+                                                {"size", double(payload.size())}}), 200);
+            const auto range = request.rawHeader("Range");
+            if (range.isEmpty()) {
+                auto *reply = new Reply(request, payload, 200);
+                responses.append(reply);
+                return reply;
+            }
+            const auto ends = range.mid(6).split('-');
+            const auto start = ends.value(0).toLongLong(), end = ends.value(1).toLongLong();
+            auto *reply = new Reply(request, payload.mid(start, end - start + 1), 206);
+            reply->setHeader("Content-Range", "bytes " + range.mid(6) + '/' + QByteArray::number(payload.size()));
+            if (range != "bytes=0-0") responses.append(reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        struct Gate { std::atomic_int writes{0}; QSemaphore release; };
+        const auto gate = std::make_shared<Gate>();
+        const auto unlock = qScopeGuard([gate] { gate->release.release(); });
+        service.m_beforeWrite = [gate] {
+            if (++gate->writes == 1) gate->release.tryAcquire(1, 5000);
+        };
+        auto entry = resourceEntry("slow.apk"); entry.size = payload.size();
+        QSignalSpy ready(&service, &OpenListService::ready), failed(&service, &OpenListService::failed);
+        QVERIFY(service.download(entry, {}, ranged));
+        QTRY_COMPARE(gate->writes.load(), 1);
+        QCOMPARE(responses.size(), ranged ? 6 : 1);
+        qint64 read = 0;
+        for (const auto &reply : responses) if (reply) read += reply->offset;
+        QVERIFY(read > 0 && read <= 512 * 1024);
+        QTimer::singleShot(0, &service, &OpenListService::cancel);
+        QTRY_COMPARE(failed.size(), 1);
+        QVERIFY(OpenListService::hasPendingTasks());
+        QCOMPARE(gate->writes.load(), 1);
+        QVERIFY(ready.isEmpty());
+
+        // The old writer is still blocked. A fresh destination must be usable
+        // immediately and cannot be removed by late cleanup of the old attempt.
+        service.m_beforeWrite = {};
+        responses.clear();
+        QVERIFY(service.download(entry, {}, ranged));
+        gate->release.release();
+        QTRY_COMPARE_WITH_TIMEOUT(ready.size(), 1, 10000);
+        QTRY_VERIFY(!OpenListService::hasPendingTasks());
+        QCOMPARE(failed.size(), 1);
+        const QDir output(dir.filePath(QStringLiteral("软件")));
+        QCOMPARE(output.entryList(QDir::Files), QStringList{"slow.apk"});
+        QFile file(ready.first()[1].toString());
+        QVERIFY(file.open(QIODevice::ReadOnly));
+        QCOMPARE(file.readAll(), payload);
     }
     void parallelDownload() {
         QTemporaryDir dir; QVERIFY(dir.isValid());
@@ -2673,10 +2739,10 @@ private slots:
         QVERIFY(!OpenList::safeDirectory(QDir(target).filePath("same.txt"), true));
         QTRY_COMPARE(downloads.size(), 2);
         downloads[1]->finishNow();
-        QCOMPARE(secondReady.size(), 1);
+        QTRY_COMPARE(secondReady.size(), 1);
         QCOMPARE(firstReady.size(), 0);
         downloads[0]->finishNow();
-        QCOMPARE(firstReady.size(), 1);
+        QTRY_COMPARE(firstReady.size(), 1);
         QFile first(QDir(target).filePath("same.txt")), second(QDir(target).filePath("same (1).txt"));
         QVERIFY(first.open(QIODevice::ReadOnly)); QVERIFY(second.open(QIODevice::ReadOnly));
         QCOMPARE(first.readAll(), QByteArray("aaa"));

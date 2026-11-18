@@ -66,7 +66,9 @@ private:
     void suspendPlacement();
     // 每个新投屏窗口只适配一次：之后用户手动拖拽缩放不再被覆盖。
     void applyAutoFit(void *castWindow);
-    void observeWindowGeometry();
+    void captureCurrentGeometry();
+    void observeWindowGeometry(const QRect &outer, const QSize &client,
+                               const QRect &workArea, const wchar_t *monitorName);
     void setTopMost(bool topMost);
     bool syncCastTopMost(void *castWindow);
     // 把导航条插到投屏窗口正上方：既不浮到无关应用之上，也不会被画面盖住。

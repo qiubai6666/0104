@@ -1,4 +1,6 @@
 #include "openlistservice.h"
+#include <QCryptographicHash>
+#include <QFile>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QJsonDocument>
@@ -22,6 +24,22 @@
 #include <windows.h>
 #endif
 
+struct OpenListWriteJob {
+    QPointer<OpenListService> owner;
+    QString path;
+    QThread *thread = nullptr;
+    QFile *file = nullptr;
+    QCryptographicHash hash{QCryptographicHash::Sha256};
+    std::atomic_bool cancelled{false};
+    QString finalError;
+    std::function<void(const QString &)> finished;
+
+    void cancel() {
+        cancelled = true;
+        thread->quit();
+    }
+};
+
 namespace {
 const QString base = QStringLiteral("http://62.234.117.45:5244");
 QString remoteRoot() { return QStringLiteral("/A秋白工作室"); }
@@ -32,6 +50,8 @@ constexpr qint64 maxJson = 4 * 1024 * 1024;
 constexpr qint64 parallelThreshold = 2 * 1024 * 1024;
 constexpr qint64 parallelChunk = 1 * 1024 * 1024;
 constexpr int maxParallelRequests = 6;
+constexpr qint64 writeBlockSize = 512 * 1024;
+constexpr qint64 replyBufferSize = 1024 * 1024;
 QString destinationKey(const QString &path) {
     const QString clean = QDir::cleanPath(path);
 #ifdef Q_OS_WIN
@@ -71,6 +91,12 @@ public:
         // destroy running threads or leave their partial files behind.
         for (const auto &job : jobs) *job->cancel = true;
         for (const auto &job : cacheJobs) *job->cancel = true;
+        for (const auto &job : writers) job->cancel();
+        for (const auto &job : writers) {
+            job->thread->wait();
+            delete job->thread;
+            removePartialFile(job->path);
+        }
         for (const auto &job : jobs) {
             job->thread->wait();
             delete job->thread;
@@ -83,10 +109,23 @@ public:
         }
     }
     void notifyDrained() {
-        if (open || !jobs.isEmpty() || !cacheJobs.isEmpty()) return;
+        if (open || !jobs.isEmpty() || !cacheJobs.isEmpty() || !writers.isEmpty()) return;
         const auto pending = std::exchange(waiters, {});
         for (const auto &waiter : pending)
             if (waiter.first && waiter.second) QTimer::singleShot(0, waiter.first, waiter.second);
+    }
+    void finishWriter(const std::shared_ptr<OpenListWriteJob> &job) {
+        job->thread->wait();
+        delete job->thread;
+        job->thread = nullptr;
+        writers.removeOne(job);
+        if (!open || job->cancelled || !job->owner) {
+            if (!removePartialFile(job->path) && job->owner)
+                emit job->owner->log(QStringLiteral("未完成文件清理失败。"));
+        } else {
+            job->finished(job->finalError);
+        }
+        notifyDrained();
     }
     void finish(const std::shared_ptr<ValidationJob> &job) {
         // finished may precede thread-local cleanup. Join before removing the
@@ -140,6 +179,7 @@ public:
     QSet<OpenListService *> services;
     QSet<QString> reservedDestinations;
     QList<std::shared_ptr<ValidationJob>> jobs;
+    QList<std::shared_ptr<OpenListWriteJob>> writers;
     QList<std::shared_ptr<CacheJob>> cacheJobs;
     QList<QPair<QPointer<QObject>, std::function<void()>>> waiters;
 };
@@ -400,7 +440,7 @@ void OpenListService::stopListing() {
 }
 bool OpenListService::hasPendingTasks() {
     const auto *state = downloadCoordinator();
-    return !state->jobs.isEmpty() || !state->cacheJobs.isEmpty();
+    return !state->jobs.isEmpty() || !state->cacheJobs.isEmpty() || !state->writers.isEmpty();
 }
 void OpenListService::shutdown(QObject *context, std::function<void()> completed) {
     auto *state = downloadCoordinator();
@@ -695,11 +735,12 @@ bool OpenListService::prepareFile() {
             (extension.isEmpty() ? QString() : '.' + extension));
     }
     m_part = m_path + '.' + QUuid::createUuid().toString(QUuid::Id128) + ".part";
-    m_file.setFileName(m_part);
-    if (!m_file.open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
+    auto file = std::make_unique<QFile>(m_part);
+    if (!file->open(QIODevice::WriteOnly | QIODevice::NewOnly)) {
         m_part.clear(); // We do not own a file that could not be exclusively created.
         return false;
     }
+    m_unclaimedFile = std::move(file);
     m_reservedPath = destinationKey(m_path);
     reserved.insert(m_reservedPath);
     return true;
@@ -713,8 +754,9 @@ bool OpenListService::download(const OpenList::Entry &entry, const QString &dire
     if (!downloadCoordinator()->open || m_active || entry.directory) return false;
     m_targetDirectory = directory;
     m_active = true; const auto generation = ++m_downloadGeneration;
-    m_parallel = false; m_parallelFallback = false; m_segments.clear(); m_parallelReceived = 0;
-    m_entry = entry; m_path.clear(); m_part.clear(); m_hash.reset(); m_expectedHash.clear(); m_responseSize = -1;
+    m_parallel = false;
+    m_entry = entry; m_path.clear(); m_part.clear(); m_expectedHash.clear(); m_responseSize = -1;
+    m_streamReceived = 0;
     if (!entry.remotePath.startsWith(remoteRoot() + '/') || entry.remotePath != remoteRoot() + '/' + entry.relativePath || !prepareFile()) {
         fail(QStringLiteral("下载目录不可用或文件路径不安全。")); return false;
     }
@@ -745,8 +787,9 @@ bool OpenListService::downloadDirect(const OpenList::Entry &entry, const QUrl &u
     m_targetDirectory.clear();
     m_active = true;
     const auto generation = ++m_downloadGeneration;
-    m_parallel = false; m_parallelFallback = false; m_segments.clear(); m_parallelReceived = 0;
-    m_entry = entry; m_path.clear(); m_part.clear(); m_hash.reset(); m_expectedHash.clear(); m_responseSize = -1;
+    m_parallel = false;
+    m_entry = entry; m_path.clear(); m_part.clear(); m_expectedHash.clear(); m_responseSize = -1;
+    m_streamReceived = 0;
     if (!prepareFile()) { fail(QStringLiteral("下载目录不可用或文件路径不安全。")); return false; }
     const QStorageInfo storage(QFileInfo(m_path).absolutePath());
     if (storage.isValid() && storage.isReady() && storage.bytesAvailable() >= 0 && storage.bytesAvailable() < entry.size) {
@@ -775,7 +818,7 @@ void OpenListService::probeRange(const QUrl &url, int redirects, quint64 generat
     const auto handle = [this, reply, url, redirects, generation] {
         if (m_reply != reply || !m_active || generation != m_downloadGeneration) return;
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (status == 0) return; // 响应头尚未完整，等待下一次信号。
+        if (!status && !reply->isFinished()) return;
         m_reply = nullptr;
         if (status >= 300 && status < 400) {
             const QUrl next = url.resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
@@ -792,9 +835,10 @@ void OpenListService::probeRange(const QUrl &url, int redirects, quint64 generat
             if (match.hasMatch()) total = match.captured(1).toLongLong();
         }
         reply->abort(); reply->deleteLater();
-        if (total > 0) {
+        if (total >= 2) {
+            QPointer<OpenListService> owner(this);
             adoptDownloadSize(total);
-            startParallel(url, generation);
+            if (owner && m_active && generation == m_downloadGeneration) startParallel(url, generation);
         } else {
             getFile(url, 0, generation, false);
         }
@@ -805,17 +849,15 @@ void OpenListService::probeRange(const QUrl &url, int redirects, quint64 generat
 }
 void OpenListService::startParallel(const QUrl &url, quint64 generation) {
     m_parallel = true;
-    m_parallelFallback = false;
     m_parallelReceived = 0;
-    m_segments.clear();
+    m_nextSegment = 0;
     m_responseSize = m_entry.size;
-    const int count = qMin(maxParallelRequests,
-                           qMax(2, int((m_entry.size + parallelChunk - 1) / parallelChunk)));
-    if (!m_file.resize(m_entry.size)) {
-        m_parallel = false;
-        fail(QStringLiteral("下载文件预分配失败，请检查磁盘空间。"));
-        return;
-    }
+    submitWrite([size = m_entry.size](OpenListWriteJob &job) {
+        return job.file->resize(size) ? QString() : QStringLiteral("下载文件预分配失败，请检查磁盘空间。");
+    }, [this, url, generation] { requestRanges(url, generation); });
+}
+void OpenListService::requestRanges(const QUrl &url, quint64 generation) {
+    const int count = int(qBound(qint64(2), (m_entry.size - 1) / parallelChunk + 1, qint64(maxParallelRequests)));
     m_segments.resize(count);
     const qint64 baseSize = m_entry.size / count;
     const qint64 remainder = m_entry.size % count;
@@ -827,47 +869,62 @@ void OpenListService::startParallel(const QUrl &url, quint64 generation) {
         req.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(segment.start) + '-' + QByteArray::number(segment.end));
         auto *reply = m_network->get(req);
         segment.reply = reply;
-        reply->setReadBufferSize(4 * 1024 * 1024);
-        connect(reply, &QNetworkReply::readyRead, this, [this, reply, i, url, generation] {
-            if (!m_active || generation != m_downloadGeneration || !m_parallel || m_parallelFallback) return;
-            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (status == 200) { fallbackToSingleStream(url, generation); return; }
-            if (status == 206) {
-                const auto expected = QByteArray("bytes ") + QByteArray::number(m_segments[i].start) + '-' + QByteArray::number(m_segments[i].end) + '/' + QByteArray::number(m_entry.size);
-                if (reply->rawHeader("Content-Range") != expected) { fallbackToSingleStream(url, generation); return; }
-                consumeSegment(i, reply);
-            }
-        });
-        connect(reply, &QNetworkReply::downloadProgress, this, [this, generation](qint64, qint64) {
-            if (m_active && generation == m_downloadGeneration && m_parallel)
-                emit progress(m_parallelReceived, m_entry.size,
-                              m_parallelReceived * 1000.0 / qMax<qint64>(1, m_clock.elapsed()));
-        });
-        connect(reply, &QNetworkReply::finished, this, [this, reply, i, url, generation] {
-            reply->deleteLater();
-            if (!m_active || generation != m_downloadGeneration || !m_parallel || m_parallelFallback) return;
-            const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-            if (status == 200 || (status >= 300 && status < 400)) { fallbackToSingleStream(url, generation); return; }
-            if (reply->error() != QNetworkReply::NoError || status != 206) {
-                fallbackToSingleStream(url, generation); return;
-            }
-            const auto expected = QByteArray("bytes ") + QByteArray::number(m_segments[i].start) + '-' + QByteArray::number(m_segments[i].end) + '/' + QByteArray::number(m_entry.size);
+        reply->setReadBufferSize(replyBufferSize);
+        const auto pump = [this, url, generation] { pumpRanges(url, generation); };
+        connect(reply, &QNetworkReply::readyRead, this, pump);
+        connect(reply, &QNetworkReply::finished, this, pump);
+    }
+}
+void OpenListService::pumpRanges(const QUrl &url, quint64 generation) {
+    if (!m_active || generation != m_downloadGeneration || !m_parallel || m_writeBusy) return;
+    const int count = int(m_segments.size());
+    bool waiting = false;
+    for (int n = 0; n < count; ++n) {
+        const int i = (m_nextSegment + n) % count;
+        auto &segment = m_segments[i];
+        auto *reply = segment.reply.data();
+        if (!reply) continue;
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        const bool finished = reply->isFinished();
+        if ((status && status != 206) || (finished && (status != 206 || reply->error() != QNetworkReply::NoError))) {
+            fallbackToSingleStream(url, generation); return;
+        }
+        if (status == 206) {
+            const auto expected = QByteArray("bytes ") + QByteArray::number(segment.start) + '-'
+                + QByteArray::number(segment.end) + '/' + QByteArray::number(m_entry.size);
             if (reply->rawHeader("Content-Range") != expected) {
                 fallbackToSingleStream(url, generation); return;
             }
-            if (!consumeSegment(i, reply)) return;
-            auto &segment = m_segments[i];
-            if (segment.received != segment.end - segment.start + 1) {
-                fallbackToSingleStream(url, generation); return;
+            if (reply->bytesAvailable() > 0) {
+                const auto bytes = reply->read(writeBlockSize);
+                if (bytes.isEmpty() || bytes.size() > segment.end - segment.start + 1 - segment.received) {
+                    fail(QStringLiteral("下载大小异常或磁盘写入失败。")); return;
+                }
+                const qint64 offset = segment.start + segment.received;
+                const qint64 size = bytes.size();
+                m_nextSegment = (i + 1) % count;
+                queueWrite(bytes, offset, false, [this, url, generation, i, size] {
+                    m_segments[i].received += size;
+                    m_parallelReceived += size;
+                    QPointer<OpenListService> owner(this);
+                    emit progress(m_parallelReceived, m_entry.size,
+                                  m_parallelReceived * 1000.0 / qMax<qint64>(1, m_clock.elapsed()));
+                    if (owner) pumpRanges(url, generation);
+                });
+                return;
             }
-            segment.finished = true;
-            for (const auto &part : std::as_const(m_segments)) if (!part.finished) return;
-            m_parallel = false;
-            if (!m_file.flush()) { fail(QStringLiteral("文件写入失败，请检查磁盘空间。")); return; }
-            m_file.close();
-            verifyDownload(generation);
-        });
+        }
+        if (!finished) { waiting = true; continue; }
+        if (segment.received != segment.end - segment.start + 1) {
+            fallbackToSingleStream(url, generation); return;
+        }
+        segment.reply = nullptr;
+        reply->deleteLater();
     }
+    if (waiting) return;
+    m_parallel = false;
+    m_segments.clear();
+    finishWriting(generation, true);
 }
 void OpenListService::verifyDownload(quint64 generation) {
     auto *state = downloadCoordinator();
@@ -930,93 +987,183 @@ void OpenListService::completeDownload() {
     emit ready(m_entry, m_path);
 }
 void OpenListService::fallbackToSingleStream(const QUrl &url, quint64 generation) {
-    if (!m_parallel || m_parallelFallback || !m_active || generation != m_downloadGeneration) return;
-    m_parallelFallback = true;
-    const auto replies = m_segments;
-    for (const auto &segment : replies) if (segment.reply) segment.reply->abort();
-    m_segments.clear();
     m_parallel = false;
-    if (!m_file.resize(0) || !m_file.seek(0)) {
-        fail(QStringLiteral("无法切换下载模式。")); return;
-    }
-    m_hash.reset();
+    abortRanges();
     m_responseSize = -1;
+    QPointer<OpenListService> owner(this);
     emit log(QStringLiteral("服务器未按分段返回数据，已切换为单线程下载。"));
-    getFile(url, 0, generation, false);
-    m_parallelFallback = false;
+    if (!owner || !m_active || generation != m_downloadGeneration) return;
+    submitWrite([](OpenListWriteJob &job) {
+        return job.file->resize(0) && job.file->seek(0)
+            ? QString() : QStringLiteral("无法切换下载模式。");
+    }, [this, url, generation] { getFile(url, 0, generation, false); });
 }
-bool OpenListService::consumeSegment(int index, QNetworkReply *reply) {
-    if (index < 0 || index >= m_segments.size()) return false;
-    auto &segment = m_segments[index];
-    const QByteArray bytes = reply->readAll();
-    const qint64 expected = segment.end - segment.start + 1;
-    if (segment.received + bytes.size() > expected || !m_file.seek(segment.start + segment.received) || m_file.write(bytes) != bytes.size()) {
-        fail(QStringLiteral("下载大小异常或磁盘写入失败。")); return false;
+void OpenListService::abortRanges() {
+    const auto segments = std::exchange(m_segments, {});
+    for (const auto &segment : segments) if (segment.reply) {
+        segment.reply->abort();
+        segment.reply->deleteLater();
     }
-    segment.received += bytes.size();
-    m_parallelReceived += bytes.size();
-    return true;
 }
 void OpenListService::getFile(const QUrl &url, int redirects, quint64 generation, bool allowParallel) {
     if (!https(url) || redirects > 5) { fail(QStringLiteral("下载重定向不安全或次数过多。")); return; }
-    if (allowParallel && m_entry.size >= parallelThreshold && redirects == 0 && !m_parallelFallback) {
+    if (allowParallel && m_entry.size >= parallelThreshold && redirects == 0) {
         probeRange(url, 0, generation);
         return;
     }
-    auto *r = m_network->get(request(url)); m_reply = r; r->setReadBufferSize(4 * 1024 * 1024);
-    connect(r,&QNetworkReply::readyRead,this,[this,r,generation] {
-        if (!m_active || generation != m_downloadGeneration || r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
-        const qint64 total = r->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+    auto *r = m_network->get(request(url)); m_reply = r; r->setReadBufferSize(replyBufferSize);
+    const auto pump = [this, r, redirects, generation] { pumpStream(r, redirects, generation); };
+    connect(r, &QNetworkReply::readyRead, this, pump);
+    connect(r, &QNetworkReply::finished, this, pump);
+    connect(r, &QNetworkReply::downloadProgress, this, [this, r, generation](qint64 received, qint64 total) {
+        if (!m_active || generation != m_downloadGeneration || m_reply != r ||
+            r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) return;
+        QPointer<OpenListService> owner(this);
         if (total > 0) adoptDownloadSize(total);
-        consume(r);
-    });
-    connect(r,&QNetworkReply::downloadProgress,this,[this,generation](qint64 received,qint64 total) {
-        if (!m_active || generation != m_downloadGeneration) return;
-        if (total > 0) adoptDownloadSize(total);
-        emit progress(received,total,received * 1000.0 / qMax<qint64>(1,m_clock.elapsed()));
-    });
-    connect(r,&QNetworkReply::finished,this,[this,r,url,redirects,generation,allowParallel] {
-        r->deleteLater(); if (!m_active || generation != m_downloadGeneration) return;
-        m_reply = nullptr;
-        const int status = r->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
-        if (status >= 300 && status < 400) {
-            if (r->error() != QNetworkReply::NoError) { fail(QStringLiteral("下载请求失败。")); return; }
-            const QUrl next = url.resolved(r->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
-            if (!https(next)) { fail(QStringLiteral("下载重定向不是安全的 HTTPS 地址。")); return; }
-            getFile(next,redirects+1,generation,allowParallel); return;
-        }
-        if (r->error() != QNetworkReply::NoError || status != 200) { fail(QStringLiteral("下载失败：网络连接或服务器响应异常。")); return; }
-        if (!consume(r)) return;
-        if (!m_file.flush()) { fail(QStringLiteral("文件写入失败，请检查磁盘空间。")); return; }
-        const auto size = m_file.size(); m_file.close();
-        const qint64 expected = m_responseSize > 0 ? m_responseSize : m_entry.size;
-        if (expected > 0 && size != expected) { fail(QStringLiteral("下载文件大小不匹配。")); return; }
-        if (m_entry.size <= 0) m_entry.size = size;
-        if (!m_expectedHash.isEmpty() && m_hash.result().toHex() != m_expectedHash) { fail(QStringLiteral("SHA-256 校验失败，禁止安装。")); return; }
-        completeDownload();
+        if (owner && m_active && generation == m_downloadGeneration)
+            emit progress(received, total, received * 1000.0 / qMax<qint64>(1, m_clock.elapsed()));
     });
 }
-bool OpenListService::consume(QNetworkReply *r) {
-    const auto bytes = r->readAll();
-    const qint64 expected = m_responseSize > 0 ? m_responseSize : m_entry.size;
-    if (expected > 0 && m_file.size() + bytes.size() > expected) {
-        fail(QStringLiteral("下载大小异常或磁盘写入失败。")); return false;
+void OpenListService::pumpStream(QNetworkReply *reply, int redirects, quint64 generation) {
+    if (!m_active || generation != m_downloadGeneration || m_reply != reply || m_writeBusy) return;
+    const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    const bool finished = reply->isFinished();
+    if ((finished || status >= 300) && reply->error() != QNetworkReply::NoError) {
+        fail(QStringLiteral("下载失败：网络连接或服务器响应异常。")); return;
     }
-    if (m_file.write(bytes) != bytes.size()) {
-        fail(QStringLiteral("下载大小异常或磁盘写入失败。")); return false;
+    if (status >= 300 && status < 400) {
+        const QUrl next = reply->url().resolved(reply->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl());
+        m_reply = nullptr;
+        reply->abort();
+        reply->deleteLater();
+        getFile(next, redirects + 1, generation, false);
+        return;
     }
-    if (m_responseSize <= 0 && m_entry.size <= 0) m_entry.size = m_file.size();
-    m_hash.addData(bytes); return true;
+    if (status >= 400) {
+        fail(QStringLiteral("下载失败：网络连接或服务器响应异常。")); return;
+    }
+    if (status == 200) {
+        const auto total = reply->header(QNetworkRequest::ContentLengthHeader).toLongLong();
+        if (total > 0 && total != m_responseSize) {
+            QPointer<OpenListService> owner(this);
+            adoptDownloadSize(total);
+            if (!owner || !m_active || generation != m_downloadGeneration) return;
+        }
+        if (reply->bytesAvailable() > 0) {
+            const auto bytes = reply->read(writeBlockSize);
+            const auto expected = m_responseSize > 0 ? m_responseSize : m_entry.size;
+            if (bytes.isEmpty() || (expected > 0 && bytes.size() > expected - m_streamReceived)) {
+                fail(QStringLiteral("下载大小异常或磁盘写入失败。")); return;
+            }
+            queueWrite(bytes, m_streamReceived, !m_expectedHash.isEmpty(),
+                       [this, reply, redirects, generation, size = bytes.size()] {
+                m_streamReceived += size;
+                pumpStream(reply, redirects, generation);
+            });
+            return;
+        }
+    }
+    if (!finished) return;
+    m_reply = nullptr;
+    reply->deleteLater();
+    if (status != 200) {
+        fail(QStringLiteral("下载失败：网络连接或服务器响应异常。"));
+    } else {
+        const auto expected = m_responseSize > 0 ? m_responseSize : m_entry.size;
+        if (expected > 0 && m_streamReceived != expected) { fail(QStringLiteral("下载文件大小不匹配。")); return; }
+        if (m_entry.size <= 0) m_entry.size = m_streamReceived;
+        finishWriting(generation, false);
+    }
+}
+void OpenListService::submitWrite(std::function<QString(OpenListWriteJob &)> work,
+                                  std::function<void()> done, bool final) {
+    Q_ASSERT(!m_writeBusy);
+    auto *state = downloadCoordinator();
+    if (!m_writer) {
+        Q_ASSERT(m_unclaimedFile);
+        m_writer = std::make_shared<OpenListWriteJob>();
+        const auto job = m_writer;
+        job->owner = this;
+        job->path = m_part;
+        job->thread = new QThread;
+        job->file = m_unclaimedFile.release();
+        job->file->moveToThread(job->thread);
+        connect(job->thread, &QThread::finished, job->file, &QObject::deleteLater);
+        connect(job->thread, &QThread::finished, state, [state, job] { state->finishWriter(job); });
+        state->writers.append(job);
+        job->thread->start();
+    }
+    m_writeBusy = true;
+    const auto job = m_writer;
+    if (final) {
+        job->finished = [this, done = std::move(done)](const QString &error) {
+            m_writeBusy = false;
+            m_writer.reset();
+            if (!error.isEmpty()) fail(error);
+            else done();
+        };
+    }
+    QMetaObject::invokeMethod(job->file, [state, job, work = std::move(work), done = std::move(done), final] {
+        if (job->cancelled) return;
+        const QString error = work(*job);
+        if (final) {
+            job->finalError = error;
+            job->thread->quit();
+        } else {
+            QMetaObject::invokeMethod(state, [job, done, error] {
+                if (job->cancelled || !job->owner) return;
+                auto *owner = job->owner.data();
+                owner->m_writeBusy = false;
+                if (!error.isEmpty()) owner->fail(error);
+                else done();
+            }, Qt::QueuedConnection);
+        }
+    }, Qt::QueuedConnection);
+}
+void OpenListService::queueWrite(QByteArray bytes, qint64 offset, bool hash, std::function<void()> done) {
+    // Acknowledge one block before draining replies again. The bounded reply
+    // buffers then apply backpressure to faster connections.
+    submitWrite([bytes = std::move(bytes), offset, hash
+#ifdef ORANGE_OPENLIST_TESTS
+                 , beforeWrite = m_beforeWrite
+#endif
+    ](OpenListWriteJob &job) {
+#ifdef ORANGE_OPENLIST_TESTS
+        if (beforeWrite) beforeWrite();
+        if (job.cancelled) return QString();
+#endif
+        if ((job.file->pos() != offset && !job.file->seek(offset)) || job.file->write(bytes) != bytes.size())
+            return QStringLiteral("下载大小异常或磁盘写入失败。");
+        if (hash) job.hash.addData(bytes);
+        return QString();
+    }, std::move(done));
+}
+void OpenListService::finishWriting(quint64 generation, bool ranged) {
+    submitWrite([size = m_entry.size, expected = ranged ? QByteArray() : m_expectedHash](OpenListWriteJob &job) {
+        if (!job.file->flush()) return QStringLiteral("文件写入失败，请检查磁盘空间。");
+        if (job.file->size() != size) return QStringLiteral("下载文件大小不匹配。");
+        if (!expected.isEmpty() && job.hash.result().toHex() != expected)
+            return QStringLiteral("SHA-256 校验失败，禁止安装。");
+        job.file->close();
+        return QString();
+    }, [this, generation, ranged] {
+        if (ranged) verifyDownload(generation);
+        else completeDownload();
+    }, true);
 }
 void OpenListService::fail(const QString &reason) {
     if (!m_active) return;
     m_active = false; ++m_downloadGeneration;
-    for (const auto &segment : std::as_const(m_segments)) if (segment.reply) segment.reply->abort();
-    m_segments.clear(); m_parallel = false; m_parallelFallback = false;
+    m_parallel = false;
+    abortRanges();
     if (m_reply) { auto r = m_reply; m_reply = nullptr; r->abort(); r->deleteLater(); }
-    m_file.close();
+    m_unclaimedFile.reset();
+    m_writeBusy = false;
     QString message = reason;
-    if (m_validationCancel) {
+    if (m_writer) {
+        m_writer->cancel();
+        m_writer.reset(); // The coordinator removes the partial file after the handle closes.
+    } else if (m_validationCancel) {
         *m_validationCancel = true;
         m_validationCancel.reset(); // The coordinator cleans up after the worker closes its handle.
     } else if (!removePartialFile(m_part)) {
