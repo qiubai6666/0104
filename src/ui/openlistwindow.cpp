@@ -74,15 +74,20 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
     m_progressTimer->setInterval(50);
     m_progressTimer->setTimerType(Qt::PreciseTimer);
     connect(m_progressTimer, &QTimer::timeout, this, &OpenListWindow::showRunProgress);
+    m_batchTimer = new QTimer(this);
+    m_batchTimer->setSingleShot(true);
+    connect(m_batchTimer, &QTimer::timeout, this, &OpenListWindow::advanceBatch);
     setupUi();
     connect(m_refresh,&QPushButton::clicked,this,&OpenListWindow::refresh);
     connect(m_cancel,&QPushButton::clicked,this,[this] {
         if (!m_busy || m_installingBatch) return;
         clearRunProgress();
+        if (m_mtTask) { m_mtService->cancel(); return; }
         m_cancelled = true;
-        if (m_downloading) m_service->cancel();
-        else if (m_mtTask) m_mtService->cancel();
-        else advanceBatch();
+        m_cancel->setEnabled(false);
+        for (auto &slot : m_downloadSlots)
+            if (slot.index >= 0) slot.service->cancel();
+        scheduleBatch();
     });
     connect(m_installSelected,&QPushButton::clicked,this,[this] { startSelection(BatchMode::Install); });
     connect(m_transferSelected,&QPushButton::clicked,this,[this] { startSelection(BatchMode::PhoneTransfer); });
@@ -150,39 +155,11 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
             m_refresh->setEnabled(true);
         }
     });
-    connect(m_service,&OpenListService::progress,this,[this](qint64 received,qint64 total,double speed) {
-        if (!m_busy || !m_downloading || m_mtTask) return;
-        if (m_batchMode == BatchMode::DesktopTransfer)
-            updateRunProgress(received, total, speed, QStringLiteral("正在下载到电脑桌面（%1/%2）：%3")
-                .arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name));
-        else
-            updateRunProgress(received, total, speed, QStringLiteral("正在下载 %1（%2/%3）")
-                .arg(m_selected.name).arg(m_queueIndex).arg(m_queue.size()));
-    });
-    connect(m_service,&OpenListService::log,this,&OpenListWindow::log);
-    connect(m_service,&OpenListService::failed,this,[this](const QString &error) {
-        if (!m_busy || !m_downloading) return;
-        clearRunProgress();
-        m_downloading = false; ++m_failed;
-        log(QStringLiteral("%1：%2").arg(m_selected.name,error));
-        QTimer::singleShot(0,this,&OpenListWindow::advanceBatch);
-    });
-    connect(m_service,&OpenListService::ready,this,[this](const OpenList::Entry &entry,const QString &file) {
-        if (!m_busy || !m_downloading) return;
-        clearRunProgress();
-        m_progress->setRange(0,100); m_progress->setValue(100);
-        m_runPercent->setText(QStringLiteral("100%"));
-        m_downloading = false;
-        m_usedLocalFiles.insert(localPathKey(file));
-        m_downloaded.append({entry,file});
-        if (m_batchMode == BatchMode::DesktopTransfer)
-            log(QStringLiteral("已传输到电脑桌面：%1").arg(QFileInfo(file).fileName()));
-        else
-            log(QStringLiteral("下载完成（%1/%2）：%3").arg(m_queueIndex).arg(m_queue.size()).arg(entry.name));
-        QTimer::singleShot(0,this,&OpenListWindow::advanceBatch);
-    });
+    m_downloadSlots[0].service = m_service;
+    connectDownloadSlot(m_downloadSlots[0]);
     connect(m_installer,&OpenListInstaller::devicesReady,this,[this](const QStringList &serials) {
         if (!m_busy || serials.isEmpty()) return;
+        if (!m_mtTask && m_cancelled) { scheduleBatch(); return; }
         if (m_mtTask) {
             bool accepted = true; m_serial = serials.size() == 1 ? serials.first() : QInputDialog::getItem(this,QStringLiteral("选择目标手机"),QStringLiteral("已连接多台设备，请选择目标手机："),serials,0,false,&accepted);
             if (!accepted || m_serial.isEmpty()) { m_mtTask=false; finish(QStringLiteral("未选择手机，未开始安装。"),false); return; }
@@ -197,7 +174,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
         m_serial = serials.size() == 1 ? serials.first() : QInputDialog::getItem(this,QStringLiteral("选择目标手机"),QStringLiteral("已连接多台设备，请选择目标手机："),serials,0,false,&accepted);
         if (!accepted || m_serial.isEmpty()) { finish(QStringLiteral("未选择手机，未开始任务。"),false); return; }
         updateDevice();
-        QTimer::singleShot(0,this,&OpenListWindow::advanceBatch);
+        scheduleBatch();
     });
     connect(m_installer,&OpenListInstaller::rootChoiceRequired,this,[this](const QStringList &managers) {
         bool accepted = false;
@@ -215,10 +192,13 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
                 result += QStringLiteral(" 安装包保留在：%1").arg(m_mtFile);
             m_mtTask=false; m_mtFile.clear(); finish(result,ok); return;
         }
-        if (!m_installingBatch) { finish(message,ok); return; }
+        if (!m_installingBatch) {
+            if (m_cancelled) scheduleBatch(); else finish(message,ok);
+            return;
+        }
         if (ok) ++m_succeeded; else ++m_failed;
         log(message);
-        QTimer::singleShot(0,this,&OpenListWindow::advanceBatch);
+        scheduleBatch();
     });
     connect(m_installer,&OpenListInstaller::log,this,&OpenListWindow::log);
     connect(DeviceManager::instance(),&DeviceManager::deviceModeChanged,this,[this] { updateDevice(); });
@@ -488,21 +468,24 @@ void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode
     if (m_busy || entries.isEmpty() || !prepareQueue(entries, mode)) return;
     if (mode == BatchMode::DesktopTransfer && !OpenList::safeDirectory(m_desktopDirectory, true)) {
         const QString message = QStringLiteral("电脑桌面目录不可用，未开始传输。");
-        log(message); m_status->setText(message); return;
+        log(message); m_status->setText(message); m_queue.clear(); return;
     }
     m_batchMode = mode;
-    m_downloaded.clear(); m_serial.clear(); m_queueIndex = 0; m_installIndex = 0;
+    m_downloadResults.resize(m_queue.size());
+    m_serial.clear(); m_queueIndex = 0; m_installIndex = 0;
+    m_processedDownloads = 0;
     m_usedLocalFiles.clear();
     m_succeeded = 0; m_failed = 0; m_installingBatch = false; m_cancelled = false;
     setBusy(true);
     m_cancel->setEnabled(true);
+    m_progress->setRange(0,100); m_progress->setValue(0);
     m_runTile->setPixmap(typeTilePixmap(m_queue.first(),35));
     m_runFileName->setText(QStringLiteral("准备中"));
     if (mode == BatchMode::DesktopTransfer) {
         m_runFileSub->setText(QStringLiteral("正在下载到电脑桌面…"));
         m_status->setText(QStringLiteral("正在准备下载到电脑桌面…（共 %1 项）").arg(m_queue.size()));
         m_cancelNote->setText(QStringLiteral("取消后，已下载完成的文件会保留在电脑桌面"));
-        QTimer::singleShot(0, this, &OpenListWindow::advanceBatch);
+        scheduleBatch();
     } else {
         m_runFileSub->setText(QStringLiteral("正在检测已授权手机…"));
         m_status->setText(QStringLiteral("正在检测已授权手机…（共 %1 项）").arg(m_queue.size()));
@@ -510,97 +493,158 @@ void OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode
         m_installer->inspectDevices();
     }
 }
+void OpenListWindow::scheduleBatch() {
+    if (!m_batchTimer->isActive()) m_batchTimer->start(0);
+}
 void OpenListWindow::advanceBatch() {
     if (DeviceOperationLease::applicationShuttingDown()) return;
-    if (!m_busy || m_downloading || m_installer->busy()) return;
-    clearRunProgress();
-    const bool desktop = m_batchMode == BatchMode::DesktopTransfer;
-    const bool phone = m_batchMode == BatchMode::PhoneTransfer;
+    if (!m_busy || m_mtTask || m_installer->busy()) return;
     if (m_cancelled) {
-        for (const auto &download : m_downloaded)
-            log(QStringLiteral("已取消，下载文件保留在：%1").arg(download.file));
+        if (m_activeDownloads != 0) return;
+        for (const auto &result : std::as_const(m_downloadResults))
+            if (!result.file.isEmpty()) log(QStringLiteral("已取消，下载文件保留在：%1").arg(result.file));
         finish(QStringLiteral("批量任务已取消；已完成的下载保留。"),false); return;
     }
-    if (!m_installingBatch && m_queueIndex < m_queue.size()) {
-        m_selected = m_queue[m_queueIndex++];
-        const QString transferPath = m_transferPaths.value(m_selected.remotePath);
-        const QString targetDirectory = desktop && !transferPath.isEmpty()
-            ? QDir(m_desktopDirectory).filePath(relativeParent(transferPath)) : desktop ? m_desktopDirectory : QString();
-        if (!transferPath.isEmpty() && !OpenList::safeRelativePath(transferPath)) {
-            ++m_failed; log(QStringLiteral("目标相对路径不安全，已跳过：%1").arg(transferPath));
-            QTimer::singleShot(0, this, &OpenListWindow::advanceBatch); return;
-        }
-        if (m_selected.directory) {
-            if (desktop && !OpenList::safeDirectory(QDir(m_desktopDirectory).filePath(transferPath), true)) {
-                ++m_failed; log(QStringLiteral("桌面文件夹创建失败：%1").arg(transferPath));
-            } else {
-                m_downloaded.append({m_selected, QString()});
-            }
-            QTimer::singleShot(0, this, &OpenListWindow::advanceBatch); return;
-        }
-        const QString existing = m_service->existingLocalFile(
-            m_selected, targetDirectory);
-        if (!existing.isEmpty() && !m_usedLocalFiles.contains(localPathKey(existing))) {
-            m_usedLocalFiles.insert(localPathKey(existing));
-            m_downloaded.append({m_selected, existing});
-            m_runTile->setPixmap(typeTilePixmap(m_selected,35));
-            m_runFileName->setText(m_selected.name);
-            m_runFileSub->setText(QStringLiteral("本地文件 · 第 %1/%2 个").arg(m_queueIndex).arg(m_queue.size()));
-            m_runPercent->setText(QStringLiteral("100%"));
-            m_runStatsLeft->setText(QStringLiteral("本地文件"));
-            m_runStatsRight->setText(QStringLiteral("第 %1/%2 个").arg(m_queueIndex).arg(m_queue.size()));
-            m_progress->setRange(0,100); m_progress->setValue(100);
-            m_status->setText((desktop ? QStringLiteral("检测到本地文件，直接传输到桌面（%1/%2）：%3")
-                                       : phone ? QStringLiteral("检测到本地文件，直接传输（%1/%2）：%3")
-                                               : QStringLiteral("检测到本地文件，直接安装（%1/%2）：%3"))
-                .arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name));
-            log(QStringLiteral("本地已存在，直接使用：%1").arg(m_selected.name));
-            rebuildQueue();
-            QTimer::singleShot(0, this, &OpenListWindow::advanceBatch);
+    if (!m_installingBatch) {
+        pumpDownloads();
+        rebuildQueue();
+        if (m_processedDownloads < m_queue.size()) {
+            if (m_queue.size() > 1) updateBatchProgress();
             return;
         }
-        m_downloading = true; m_cancel->setEnabled(true);
-        m_runTile->setPixmap(typeTilePixmap(m_selected,35));
-        m_runFileName->setText(m_selected.name);
-        m_runFileSub->setText(desktop ? QStringLiteral("下载到电脑桌面 · 第 %1/%2 个").arg(m_queueIndex).arg(m_queue.size())
-                                      : QStringLiteral("云端下载 · 第 %1/%2 个").arg(m_queueIndex).arg(m_queue.size()));
-        m_runPercent->setText(QStringLiteral("…"));
-        m_runStatsLeft->setText(QString()); m_runStatsRight->setText(QString());
-        m_progress->setRange(0,100); m_progress->setValue(0);
-        m_status->setText(desktop
-            ? QStringLiteral("正在下载到电脑桌面（%1/%2）：%3").arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name)
-            : QStringLiteral("正在准备下载（%1/%2）：%3").arg(m_queueIndex).arg(m_queue.size()).arg(m_selected.name));
-        rebuildQueue();
-        if (desktop) m_service->download(m_selected, targetDirectory);
-        else m_service->download(m_selected);
-        return;
+        clearRunProgress();
+        m_installingBatch = true;
+        m_cancel->setEnabled(false);
+        // Completion order is arbitrary; the original queue is the source of install order.
+        if (m_batchMode != BatchMode::DesktopTransfer) {
+            for (int i = 0; i < m_downloadResults.size(); ++i)
+                if (m_downloadResults[i].status == QueueStatus::Done) m_installQueue.append(i);
+        }
     }
-    if (desktop) {
-        m_installingBatch = true; m_cancel->setEnabled(false);
-        m_succeeded = m_downloaded.size();
+    if (m_batchMode == BatchMode::DesktopTransfer) {
+        m_succeeded = m_processedDownloads - m_failed;
         const QString summary = m_failed == 0
-            ? QStringLiteral("已传输 %1 项到电脑桌面。").arg(m_downloaded.size())
-            : QStringLiteral("已传输 %1 项到电脑桌面，失败 %2 项。").arg(m_downloaded.size()).arg(m_failed);
+            ? QStringLiteral("已传输 %1 项到电脑桌面。").arg(m_succeeded)
+            : QStringLiteral("已传输 %1 项到电脑桌面，失败 %2 项。").arg(m_succeeded).arg(m_failed);
         finish(summary, m_failed == 0);
         return;
     }
-    m_installingBatch = true; m_cancel->setEnabled(false);
-    if (m_installIndex < m_downloaded.size()) {
-        const auto download = m_downloaded[m_installIndex++];
+    advanceInstall();
+}
+void OpenListWindow::pumpDownloads() {
+    // Yield between chunks when a large batch contains mostly local files or directories.
+    constexpr int maxStartsPerTick = 32;
+    for (int n = 0; n < maxStartsPerTick && m_queueIndex < m_queue.size(); ++n) {
+        auto slot = std::find_if(m_downloadSlots.begin(), m_downloadSlots.end(),
+                                 [](const DownloadSlot &candidate) { return candidate.index < 0; });
+        if (slot == m_downloadSlots.end()) return;
+        startDownload(m_queueIndex++, *slot);
+    }
+    if (m_queueIndex < m_queue.size() && m_activeDownloads < MaxBatchDownloads) scheduleBatch();
+}
+void OpenListWindow::startDownload(int index, DownloadSlot &slot) {
+    const auto &entry = m_queue[index];
+    const bool desktop = m_batchMode == BatchMode::DesktopTransfer;
+    const QString transferPath = m_transferPaths.value(entry.remotePath);
+    if (!transferPath.isEmpty() && !OpenList::safeRelativePath(transferPath)) {
+        settleDownload(index, {}, QStringLiteral("目标相对路径不安全，已跳过：%1").arg(transferPath));
+        return;
+    }
+    if (entry.directory) {
+        const bool ok = !desktop || OpenList::safeDirectory(QDir(m_desktopDirectory).filePath(transferPath), true);
+        settleDownload(index, {}, ok ? QString() : QStringLiteral("桌面文件夹创建失败：%1").arg(transferPath));
+        return;
+    }
+    const QString targetDirectory = !desktop ? QString() : transferPath.isEmpty() ? m_desktopDirectory
+        : QDir(m_desktopDirectory).filePath(relativeParent(transferPath));
+    const QString existing = m_service->existingLocalFile(entry, targetDirectory);
+    if (!existing.isEmpty() && !m_usedLocalFiles.contains(localPathKey(existing))) {
+        settleDownload(index, existing);
+        log(QStringLiteral("本地已存在，直接使用：%1").arg(entry.name));
+        return;
+    }
+    if (!slot.service) {
+        slot.service = m_service->createDownloadWorker(this);
+        connectDownloadSlot(slot);
+    }
+    slot.index = index;
+    slot.fraction = slot.speed = 0;
+    ++m_activeDownloads;
+    m_downloadResults[index].status = QueueStatus::Active;
+    const bool single = m_queue.size() == 1;
+    if (single) {
+        m_runFileName->setText(entry.name);
+        m_runFileSub->setText(desktop ? QStringLiteral("下载到电脑桌面") : QStringLiteral("云端下载"));
+        m_status->setText(QStringLiteral("正在准备下载：%1").arg(entry.name));
+    }
+    // Multiple files already use parallel connections; only single-file tasks use ranged segments.
+    if (!slot.service->download(entry, targetDirectory, single) && slot.index >= 0)
+        finishDownload(slot, {}, QStringLiteral("无法开始下载。"));
+}
+void OpenListWindow::connectDownloadSlot(DownloadSlot &slot) {
+    connect(slot.service, &OpenListService::progress, this, [this, &slot](qint64 received, qint64 total, double speed) {
+        if (slot.index < 0 || m_cancelled) return;
+        if (m_queue.size() == 1) {
+            updateRunProgress(received, total, speed, QStringLiteral("正在下载：%1").arg(m_queue[slot.index].name));
+        } else {
+            slot.fraction = total > 0 ? qBound(0.0, double(received) / double(total), 1.0) : 0.0;
+            slot.speed = speed;
+            if (!m_progressTimer->isActive()) m_progressTimer->start();
+        }
+    });
+    connect(slot.service, &OpenListService::log, this, [this, &slot](const QString &message) {
+        if (slot.index >= 0) log(QStringLiteral("%1：%2").arg(m_queue[slot.index].name, message));
+    });
+    connect(slot.service, &OpenListService::ready, this, [this, &slot](const OpenList::Entry &, const QString &file) {
+        finishDownload(slot, file);
+    });
+    connect(slot.service, &OpenListService::failed, this, [this, &slot](const QString &error) {
+        finishDownload(slot, {}, error);
+    });
+}
+void OpenListWindow::settleDownload(int index, const QString &file, const QString &error) {
+    ++m_processedDownloads;
+    if (error.isEmpty()) {
+        m_downloadResults[index] = {QueueStatus::Done, file};
+        if (!file.isEmpty()) m_usedLocalFiles.insert(localPathKey(file));
+    } else {
+        m_downloadResults[index].status = QueueStatus::Failed;
+        if (!m_cancelled) ++m_failed;
+        log(QStringLiteral("%1：%2").arg(m_queue[index].name, error));
+    }
+}
+void OpenListWindow::finishDownload(DownloadSlot &slot, const QString &file, const QString &error) {
+    const int index = std::exchange(slot.index, -1);
+    if (index < 0) return;
+    --m_activeDownloads;
+    settleDownload(index, file, error);
+    if (error.isEmpty()) {
+        if (m_batchMode == BatchMode::DesktopTransfer)
+            log(QStringLiteral("已传输到电脑桌面：%1").arg(QFileInfo(file).fileName()));
+        else
+            log(QStringLiteral("下载完成（%1/%2）：%3").arg(index + 1).arg(m_queue.size()).arg(m_queue[index].name));
+    }
+    scheduleBatch();
+}
+void OpenListWindow::advanceInstall() {
+    const bool phone = m_batchMode == BatchMode::PhoneTransfer;
+    if (m_installIndex < m_installQueue.size()) {
+        const int index = m_installQueue[m_installIndex++];
+        const auto &entry = m_queue[index];
+        const QString file = m_downloadResults[index].file;
         m_progress->setRange(0,0);
-        m_runTile->setPixmap(typeTilePixmap(download.entry,35));
-        m_runFileName->setText(download.entry.name);
+        m_runTile->setPixmap(typeTilePixmap(entry,35));
+        m_runFileName->setText(entry.name);
         m_runFileSub->setText(QStringLiteral("目标手机 %1").arg(m_serial));
         m_runPercent->setText(QStringLiteral("…"));
-        const bool script = QFileInfo(download.file).suffix().compare("sh",Qt::CaseInsensitive) == 0;
+        const bool script = QFileInfo(file).suffix().compare("sh",Qt::CaseInsensitive) == 0;
         m_runStatsLeft->setText(phone ? QStringLiteral("传输中") : script ? QStringLiteral("执行脚本中") : QStringLiteral("安装中"));
-        m_runStatsRight->setText(QStringLiteral("第 %1/%2 个").arg(m_installIndex).arg(m_downloaded.size()));
+        m_runStatsRight->setText(QStringLiteral("第 %1/%2 个").arg(m_installIndex).arg(m_installQueue.size()));
         m_status->setText((phone ? QStringLiteral("正在传输（%1/%2）：%3；目标手机：%4") : (script ? QStringLiteral("正在执行脚本（%1/%2）：%3；目标手机：%4") : QStringLiteral("正在安装（%1/%2）：%3；目标手机：%4")))
-            .arg(m_installIndex).arg(m_downloaded.size()).arg(download.entry.name,m_serial));
-        rebuildQueue();
-        if (phone && download.entry.directory) m_installer->transferDirectory(m_transferPaths.value(download.entry.remotePath),m_serial);
-        else if (phone) m_installer->transfer(download.file,m_serial,m_transferPaths.value(download.entry.remotePath));
-        else m_installer->install(download.file,m_serial);
+            .arg(m_installIndex).arg(m_installQueue.size()).arg(entry.name,m_serial));
+        if (phone && entry.directory) m_installer->transferDirectory(m_transferPaths.value(entry.remotePath),m_serial);
+        else if (phone) m_installer->transfer(file,m_serial,m_transferPaths.value(entry.remotePath));
+        else m_installer->install(file,m_serial);
         return;
     }
     QString summary = QStringLiteral("批量任务完成：成功 %1，失败 %2，共 %3 项。")
@@ -611,7 +655,7 @@ void OpenListWindow::setBusy(bool busy) {
     clearRunProgress();
     m_busy = busy; m_refresh->setEnabled(!busy && m_pending == 0); m_installSelected->setEnabled(!busy); m_transferSelected->setEnabled(!busy); m_transferDesktop->setEnabled(!busy); m_installMt->setEnabled(!busy);
     updateFilesEnabled(); m_search->setEnabled(!busy); m_up->setEnabled(!busy && !m_currentDirectory.isEmpty());
-    m_cancel->setEnabled(busy && m_downloading);
+    m_cancel->setEnabled(false);
     if (busy) {
         stylePill(m_statusPill, QStringLiteral("● 执行中"), "#B27317", "#FFF8EC", "#F8E9CE");
         m_footerDot->setStyleSheet("background:#EDA838;border-radius:3px;");
@@ -629,7 +673,10 @@ void OpenListWindow::finish(const QString &message,bool ok) {
     const bool batch = m_installingBatch;
     const QString stats = batch ? QStringLiteral("成功 %1 · 失败 %2 · 共 %3 项").arg(m_succeeded).arg(m_failed).arg(m_queue.size()) : QString();
     clearSelectionState();
-    m_downloading = false; m_queue.clear(); m_downloaded.clear(); setBusy(false); m_progress->setRange(0,100); m_progress->setValue(ok ? 100 : 0);
+    m_batchTimer->stop();
+    m_queue.clear(); m_downloadResults.clear(); m_installQueue.clear();
+    m_installingBatch = false;
+    setBusy(false); m_progress->setRange(0,100); m_progress->setValue(ok ? 100 : 0);
     m_batchMode = BatchMode::Install;
     const QString safe = OpenList::redact(message);
     m_status->setText(safe);

@@ -450,6 +450,7 @@ void OpenListWindow::setupUi() {
         "QLabel[queuePart=\"state\"][queueState=\"pending\"] { border:1px solid #DDE8F2; background:#F8FBFD; border-radius:7px; }"
         "QLabel[queuePart=\"state\"][queueState=\"active\"] { border:1px solid #9CCAFB; background:#EEF7FF; border-radius:7px; }"
         "QLabel[queuePart=\"state\"][queueState=\"done\"] { border:0; background:transparent; }"
+        "QLabel[queuePart=\"state\"][queueState=\"failed\"] { border:0; background:transparent; }"
         "QLabel[queuePart=\"name\"] { font-size:9.5px; color:#8FA0B1; }"
         "QLabel[queuePart=\"name\"][queueState=\"active\"] { color:#5D738A; font-weight:600; }"));
     auto *queueLayout = new QVBoxLayout(m_queueBox); queueLayout->setContentsMargins(0,13,0,0); queueLayout->setSpacing(5);
@@ -930,7 +931,12 @@ void OpenListWindow::showTaskView(TaskView view) {
 }
 
 void OpenListWindow::showRunProgress() {
-    if (!m_hasPendingProgress || !m_busy || (!m_downloading && !m_mtTask)) return;
+    if (!m_busy || (!m_activeDownloads && !m_mtTask) || (!m_mtTask && m_cancelled)) return;
+    if (!m_mtTask && m_queue.size() > 1) {
+        updateBatchProgress();
+        return;
+    }
+    if (!m_hasPendingProgress) return;
     m_hasPendingProgress = false;
     const auto progress = m_pendingProgress;
     const qint64 received = progress.received, total = progress.total;
@@ -950,6 +956,25 @@ void OpenListWindow::showRunProgress() {
         right += QStringLiteral(" · 剩余 %1s").arg(qMax<qint64>(1, qint64((total - received) / speed)));
     m_runStatsRight->setText(right);
     m_status->setText(progress.footer);
+}
+
+void OpenListWindow::updateBatchProgress() {
+    double progress = m_processedDownloads, speed = 0;
+    for (const auto &slot : m_downloadSlots) {
+        if (slot.index < 0) continue;
+        progress += slot.fraction;
+        speed += slot.speed;
+    }
+    const int percent = qMin(99, int(progress * 100 / m_queue.size()));
+    const QString activity = QStringLiteral("%1 项下载中").arg(m_activeDownloads);
+    m_runFileName->setText(m_batchMode == BatchMode::DesktopTransfer ? QStringLiteral("下载到电脑桌面")
+                                                                  : QStringLiteral("批量下载"));
+    m_runFileSub->setText(activity);
+    m_progress->setValue(percent);
+    m_runPercent->setText(QStringLiteral("%1%").arg(percent));
+    m_runStatsLeft->setText(QStringLiteral("已处理 %1/%2 项").arg(m_processedDownloads).arg(m_queue.size()));
+    m_runStatsRight->setText(QStringLiteral("%1/s").arg(QLocale().formattedDataSize(qint64(speed))));
+    m_status->setText(QStringLiteral("%1 · 已处理 %2/%3 项").arg(activity).arg(m_processedDownloads).arg(m_queue.size()));
 }
 
 void OpenListWindow::rebuildQueue() {
@@ -975,8 +1000,7 @@ void OpenListWindow::rebuildQueue() {
     constexpr int QueueRowHeight = 18;
     QPointer<QWidget> activeRow;
     for (int i = 0; i < m_queue.size(); ++i) {
-        const bool done = i < m_queueIndex - 1 || m_installingBatch;
-        const bool active = !done && i == m_queueIndex - 1 && !m_installingBatch;
+        const QueueStatus status = m_downloadResults.at(i).status;
         if (i >= m_queueRows.size()) {
             auto *row = new QWidget(m_queueBox);
             row->setFixedHeight(QueueRowHeight);
@@ -1000,16 +1024,18 @@ void OpenListWindow::rebuildQueue() {
             queueRow.bytes = m_queue[i].size;
             queueRow.size->setText(queueRow.bytes >= 0 ? QLocale().formattedDataSize(queueRow.bytes) : QStringLiteral("—"));
         }
-        if (active) activeRow = queueRow.widget;
-        const QueueStatus status = done ? QueueStatus::Done : active ? QueueStatus::Active : QueueStatus::Pending;
+        if (!activeRow && status == QueueStatus::Active) activeRow = queueRow.widget;
         if (queueRow.status == status) continue;
         queueRow.status = status;
         auto *state = queueRow.state;
         state->clear();
-        if (done) {
+        if (status == QueueStatus::Done) {
             state->setPixmap(tilePixmap("check", QColor("#FFFFFF"), QColor("#25B970"), QColor(), 14, 7));
+        } else if (status == QueueStatus::Failed) {
+            state->setPixmap(tilePixmap("x", QColor("#FFFFFF"), QColor("#DA4B4B"), QColor(), 14, 7));
         }
-        const char *stateName = done ? "done" : active ? "active" : "pending";
+        const char *stateName = status == QueueStatus::Done ? "done" : status == QueueStatus::Failed ? "failed"
+            : status == QueueStatus::Active ? "active" : "pending";
         for (QLabel *label : {state, queueRow.name}) {
             label->setProperty("queueState", stateName);
             label->style()->unpolish(label);

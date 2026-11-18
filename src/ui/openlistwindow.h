@@ -3,6 +3,7 @@
 #include <QWidget>
 #include <QHash>
 #include <QPixmap>
+#include <array>
 #include "openlistservice.h"
 #include "devicemanager.h"
 #include "../services/mtmanagerservice.h"
@@ -43,18 +44,28 @@ private:
     QHash<QString, int> m_entryIndex; // remotePath -> m_entries 下标。
     QHash<QString, QList<int>> m_childrenByParent; // 父相对路径 -> 直接子条目下标。
     QSet<QString> m_selectedPaths; // 跨目录保留的选中项（remotePath）。
-    QList<QString> m_selectionOrder; // 勾选顺序；批量下载与安装按此顺序执行。
+    QList<QString> m_selectionOrder; // 勾选顺序决定队列和安装顺序，不受下载完成顺序影响。
     qint64 m_selectedBytes = 0;
     int m_selectedUnknownSizes = 0;
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
     QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
-    OpenList::Entry m_selected;
-    struct Downloaded { OpenList::Entry entry; QString file; };
+    enum class QueueStatus { Unset, Pending, Active, Done, Failed };
+    struct DownloadResult { QueueStatus status = QueueStatus::Pending; QString file; };
+    static constexpr int MaxBatchDownloads = 8;
+    struct DownloadSlot {
+        OpenListService *service = nullptr;
+        int index = -1;
+        double fraction = 0, speed = 0;
+    };
     QList<OpenList::Entry> m_queue;
-    QList<Downloaded> m_downloaded;
+    QList<DownloadResult> m_downloadResults;
+    QList<int> m_installQueue;
+    std::array<DownloadSlot, MaxBatchDownloads> m_downloadSlots{};
+    int m_activeDownloads = 0, m_processedDownloads = 0;
+    QTimer *m_batchTimer = nullptr;
     QString m_serial;
     QString m_desktopDirectory;
-    bool m_busy = false, m_downloading = false, m_mtTask = false;
+    bool m_busy = false, m_mtTask = false;
     bool m_listingComplete = false, m_hasCachedSnapshot = false;
     QString m_mtFile;
     int m_queueIndex = 0, m_installIndex = 0, m_pending = 0, m_succeeded = 0, m_failed = 0;
@@ -84,7 +95,6 @@ private:
     enum class TaskView { Selection, Running, Result };
     enum class LogLevel { Info, Ok, Warning };
     enum class LogFilter { All, Info, Ok, Warning };
-    enum class QueueStatus { Unset, Pending, Active, Done };
     struct LogEntry { QString time; QString text; LogLevel level; };
     static LogLevel classifyLog(const QString &text);
     bool acceptsLog(const LogEntry &entry) const;
@@ -113,7 +123,15 @@ private:
     void resetSelectionState();
     void rebuildSelectionSummary();
     void clearSelectionState();
+    void scheduleBatch();
     void advanceBatch();
+    void pumpDownloads();
+    void startDownload(int index, DownloadSlot &slot);
+    void connectDownloadSlot(DownloadSlot &slot);
+    void settleDownload(int index, const QString &file, const QString &error = QString());
+    void finishDownload(DownloadSlot &slot, const QString &file, const QString &error = QString());
+    void updateBatchProgress();
+    void advanceInstall();
     void setBusy(bool busy);
     void finish(const QString &message, bool ok = false);
     void log(const QString &text);

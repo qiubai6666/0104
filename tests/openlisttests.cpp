@@ -595,8 +595,8 @@ private slots:
             if (r.url().path() == "/api/fs/list")
                 return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
             if (r.url().path() == "/api/fs/get")
-                return new Reply(r, api({{"raw_url", "https://files.example.com/" + body.value("path").toString().section('/', -1)}, {"size", 3}}), 200);
-            auto *reply = new Reply(r, QByteArray("abc"), 200, {}, true);
+                return new Reply(r, api({{"raw_url", "https://files.example.com/" + body.value("path").toString().section('/', -1)}, {"size", 100}}), 200);
+            auto *reply = new Reply(r, QByteArray(100, 'a'), 200, {}, true);
             downloads.append(reply);
             return reply;
         };
@@ -611,26 +611,22 @@ private slots:
         auto *queue = window.findChild<QScrollArea *>("openListQueueScroll");
         QVERIFY(table && transfer && progress && queue);
         table->selectAll(); transfer->click();
-        QTRY_COMPARE(downloads.size(), 1);
+        QTRY_COMPARE(downloads.size(), 2);
         const auto rows = queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
         QCOMPARE(rows.size(), 2);
         QPointer<QWidget> firstRow(rows.first());
         QSignalSpy changes(progress, &QProgressBar::valueChanged);
-        for (int i = 1; i < 90; ++i) emit service.progress(i, 100, 1000);
+        for (int i = 1; i <= 80; ++i) emit downloads[0]->downloadProgress(i, 100);
         QCOMPARE(progress->value(), 0);
-        QTRY_COMPARE(progress->value(), 89);
+        QTRY_COMPARE(progress->value(), 40);
         QCOMPARE(changes.size(), 1);
-        emit service.progress(99, 100, 1000);
+        emit downloads[0]->downloadProgress(99, 100);
         downloads[0]->finishNow();
-        QTRY_COMPARE(downloads.size(), 2);
-        QTest::qWait(80);
+        QTRY_COMPARE(progress->value(), 50); // Finished slot contributes only one file, with no stale progress.
         QVERIFY(firstRow);
         QCOMPARE(queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).first(), firstRow.data());
-        QCOMPARE(progress->value(), 0); // First file's pending 99% must not reach the second.
-        emit service.progress(1, -1, 1000);
-        QTRY_COMPARE(progress->maximum(), 0);
-        emit service.progress(50, 100, 1000);
-        QTRY_COMPARE(progress->value(), 50);
+        emit downloads[1]->downloadProgress(50, 100);
+        QTRY_COMPARE(progress->value(), 75);
         downloads[1]->finishNow();
         QTRY_VERIFY(!window.isBusy());
         QCOMPARE(progress->value(), 100);
@@ -2274,7 +2270,7 @@ private slots:
                 if (mode==2 && downloads==1) return new Reply(r,"bad",500);
                 return new Reply(r,api({{"raw_url","https://files.example.com/"+body.value("path").toString().section('/',-1)},{"size",body.value("path").toString().endsWith(".zip") ? 4 : 3}}),200);
             }
-            return new Reply(r,r.url().path().endsWith(".zip") ? QByteArray("PK\x03\x04",4) : QByteArray("abc"),200,{},mode==3 && downloads==2);
+            return new Reply(r,r.url().path().endsWith(".zip") ? QByteArray("PK\x03\x04",4) : QByteArray("abc"),200,{},mode==3 && r.url().path()=="/second.apk");
         };
         OpenListService service(nullptr,&network,dir.path()); Runner runner;
         OpenListInstaller installer(nullptr,&runner,"fake-adb","fake-7z");
@@ -2302,6 +2298,7 @@ private slots:
         const QString firstFile=dir.filePath(QStringLiteral("软件/first.apk"));
         const QString secondFile=dir.filePath(mode==6 ? QStringLiteral("软件/module.zip") : QStringLiteral("软件/second.apk"));
         if (mode==3) {
+            QTRY_VERIFY(QFileInfo::exists(firstFile));
             auto *cancel=window.findChild<QPushButton*>();
             for (auto *candidate : window.findChildren<QPushButton*>()) if (candidate->text()==QStringLiteral("取消下载")) cancel=candidate;
             QVERIFY(cancel->isEnabled()); cancel->click(); QTRY_VERIFY(!window.isBusy());
@@ -2556,15 +2553,21 @@ private slots:
         QCOMPARE(downloads,0);
         QVERIFY(QFileInfo::exists(local));
     }
-    void installOrderFollowsSelectionOrder() {
-        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network; int downloads=0;
+    void parallelDownloadsFinishBeforeInstallingInSelectionOrder() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QStringList requested;
+        QHash<QString, QPointer<Reply>> downloads;
         network.handler=[&](const QNetworkRequest &r,const QJsonObject &body){
             if (r.url().path()=="/api/fs/list") return new Reply(r,api({{"content",QJsonArray{}},{"total",0}}),200);
             if (r.url().path()=="/api/fs/get") {
-                ++downloads;
-                return new Reply(r,api({{"raw_url","https://files.example.com/"+body.value("path").toString().section('/',-1)},{"size",3}}),200);
+                const QString name = body.value("path").toString().section('/',-1);
+                requested.append(name);
+                return new Reply(r,api({{"raw_url","https://files.example.com/"+name},{"size",3}}),200);
             }
-            return new Reply(r,QByteArray("abc"),200);
+            const QString name = r.url().fileName();
+            auto *reply = new Reply(r, QByteArray("abc"), name == "second.apk" ? 500 : 200, {}, true);
+            downloads.insert(name, reply);
+            return reply;
         };
         OpenListService service(nullptr,&network,dir.path()); Runner runner;
         OpenListInstaller installer(nullptr,&runner,"fake-adb","fake-7z");
@@ -2581,18 +2584,21 @@ private slots:
         auto selectRow=[&](int row) {
             table->selectionModel()->select(table->model()->index(row,0),QItemSelectionModel::Select|QItemSelectionModel::Rows);
         };
-        // 与列表顺序相反：先勾选 third，再勾选 first。
-        selectRow(2); selectRow(0);
-        QCOMPARE(table->selectionModel()->selectedIndexes().size(),8);
+        // Download completion order is reversed; the middle item fails.
+        selectRow(2); selectRow(1); selectRow(0);
+        QCOMPARE(table->selectionModel()->selectedIndexes().size(),12);
         auto *button=window.findChild<QPushButton*>("openListInstallSelected"); QVERIFY(button);
         button->click(); QVERIFY(window.isBusy());
         runner.respond("phone\tdevice");
-        QTRY_COMPARE(downloads,2);
-        QStringList requested;
-        for (int i=0;i<network.requests.size() && i<network.bodies.size();++i)
-            if (network.requests[i].url().path()=="/api/fs/get")
-                requested.append(network.bodies[i].value("path").toString().section('/',-1));
-        QCOMPARE(requested,QStringList({QStringLiteral("third.apk"),QStringLiteral("first.apk")}));
+        QTRY_COMPARE(downloads.size(),3);
+        QCOMPARE(requested,QStringList({"third.apk","second.apk","first.apk"}));
+        downloads.value("first.apk")->finishNow();
+        downloads.value("second.apk")->finishNow();
+        QTest::qWait(30);
+        QVERIFY(window.isBusy());
+        QCOMPARE(runner.calls.size(), 1); // Only initial discovery; no installer call yet.
+        downloads.value("third.apk")->finishNow();
+        QTRY_VERIFY(runner.active);
         QStringList installed;
         for (int i=0;i<2;++i) {
             runner.respond("phone\tdevice");
@@ -2604,6 +2610,77 @@ private slots:
         }
         QTRY_VERIFY(!window.isBusy());
         QCOMPARE(installed,QStringList({QStringLiteral("third.apk"),QStringLiteral("first.apk")}));
+    }
+    void parallelDownloadLimitRefillsAndCancelsAllActiveFiles() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QList<QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/list")
+                return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (r.url().path() == "/api/fs/get")
+                return new Reply(r, api({{"raw_url", "https://files.example.com/" + body.value("path").toString().section('/', -1)}, {"size", 3}}), 200);
+            auto *reply = new Reply(r, QByteArray("abc"), 200, {}, true);
+            downloads.append(reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        QList<OpenList::Entry> entries;
+        for (int i = 0; i < 10; ++i) entries.append(resourceEntry(QStringLiteral("file-%1.apk").arg(i)));
+        emit service.listingReady(entries, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *install = window.findChild<QPushButton *>("openListInstallSelected");
+        auto *cancel = window.findChild<QPushButton *>("openListCancel");
+        QVERIFY(table && install && cancel);
+        table->selectAll(); install->click();
+        runner.respond("phone\tdevice");
+        QTRY_COMPARE(downloads.size(), 8);
+        QCOMPARE(runner.calls.size(), 1);
+        QDir destination(dir.filePath(QStringLiteral("downloads/软件")));
+        QCOMPARE(destination.entryList({"*.part"}, QDir::Files).size(), 8);
+        downloads.first()->finishNow();
+        QTRY_COMPARE(downloads.size(), 9);
+        QCOMPARE(destination.entryList({"*.part"}, QDir::Files).size(), 8);
+        QVERIFY(cancel->isEnabled());
+        cancel->click();
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(downloads.size(), 9); // The tenth never starts.
+        QCOMPARE(runner.calls.size(), 1); // Cancellation never installs even the completed file.
+        QCOMPARE(destination.entryList(QDir::Files), QStringList({"file-0.apk"}));
+    }
+    void parallelDownloadsReserveDistinctSameNameTargets() {
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QList<QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
+            if (r.url().path() == "/api/fs/get") {
+                const QString folder = body.value("path").toString().section('/', -2, -2);
+                return new Reply(r, api({{"raw_url", "https://files.example.com/" + folder}, {"size", 3}}), 200);
+            }
+            auto *reply = new Reply(r, r.url().path() == "/a" ? QByteArray("aaa") : QByteArray("bbb"), 200, {}, true);
+            downloads.append(reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        const std::unique_ptr<OpenListService> other(service.createDownloadWorker(nullptr));
+        QSignalSpy firstReady(&service, &OpenListService::ready), secondReady(other.get(), &OpenListService::ready);
+        const QString target = dir.filePath("desktop");
+        QVERIFY(service.download(resourceEntry("a/same.txt"), target));
+        QVERIFY(other->download(resourceEntry("b/same.txt"), target));
+        QVERIFY(!OpenList::safeDirectory(QDir(target).filePath("same.txt"), true));
+        QTRY_COMPARE(downloads.size(), 2);
+        downloads[1]->finishNow();
+        QCOMPARE(secondReady.size(), 1);
+        QCOMPARE(firstReady.size(), 0);
+        downloads[0]->finishNow();
+        QCOMPARE(firstReady.size(), 1);
+        QFile first(QDir(target).filePath("same.txt")), second(QDir(target).filePath("same (1).txt"));
+        QVERIFY(first.open(QIODevice::ReadOnly)); QVERIFY(second.open(QIODevice::ReadOnly));
+        QCOMPARE(first.readAll(), QByteArray("aaa"));
+        QCOMPARE(second.readAll(), QByteArray("bbb"));
     }
     void folderTransfers_data() {
         QTest::addColumn<bool>("desktop");
@@ -2728,9 +2805,12 @@ private slots:
         window.findChild<QTableView*>("openListFiles")->selectAll();
         window.findChild<QPushButton*>("openListTransferDesktop")->click();
         QTRY_COMPARE(downloads, 2);
-        if (cancel) window.findChild<QPushButton*>("openListCancel")->click();
-        QTRY_VERIFY(!window.isBusy());
         const QString root = dir.filePath("desktop/Tools Folder/folder");
+        if (cancel) {
+            QTRY_VERIFY(QFileInfo::exists(root + "/good.txt"));
+            window.findChild<QPushButton*>("openListCancel")->click();
+        }
+        QTRY_VERIFY(!window.isBusy());
         QVERIFY(QFileInfo::exists(root + "/good.txt")); QVERIFY(QFileInfo(root + "/empty").isDir());
         QCOMPARE(QDir(root).entryList(QDir::Files), QStringList({"good.txt"}));
         QVERIFY(runner.calls.isEmpty());
@@ -2742,7 +2822,7 @@ private slots:
             environment.insert("OPENLIST_DESKTOP_SHUTDOWN_FIXTURE", "1");
             child.setProcessEnvironment(environment);
             child.start(QCoreApplication::applicationFilePath(),
-                        {"desktopBatchStopsWhenApplicationExits", "-platform", QGuiApplication::platformName()});
+                        {"desktopBatchStopsWhenApplicationExits", "-platform", QGuiApplication::platformName(), "-o", "-,txt"});
             QVERIFY(child.waitForFinished(15000));
             const auto output = child.readAllStandardOutput() + child.readAllStandardError();
             QCOMPARE(child.exitStatus(), QProcess::NormalExit);
@@ -2750,12 +2830,13 @@ private slots:
             return;
         }
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
-        QPointer<Reply> pendingDownload;
+        QList<QPointer<Reply>> pendingDownloads;
         network.handler = [&](const QNetworkRequest &request, const QJsonObject &) {
             if (request.url().path() == "/api/fs/list")
                 return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
-            pendingDownload = new Reply(request, {}, 200, {}, true);
-            return pendingDownload.data();
+            auto *reply = new Reply(request, {}, 200, {}, true);
+            pendingDownloads.append(reply);
+            return reply;
         };
         OpenListService activeService(nullptr, &network, dir.filePath("downloads"));
         OpenListService lateService(nullptr, &network, dir.filePath("late-downloads"));
@@ -2767,16 +2848,18 @@ private slots:
         QSignalSpy activeListed(&activeService, &OpenListService::listingReady);
         QSignalSpy lateListed(&lateService, &OpenListService::listingReady);
         QTRY_COMPARE(activeListed.size(), 1); QTRY_COMPARE(lateListed.size(), 1);
-        // The selected folder expands to a real download followed by an empty
-        // directory. Cancelling that download queues the next batch operation.
-        emit activeService.listingReady({resourceEntry("folder", true), resourceEntry("folder/pending.txt"),
-                                         resourceEntry("folder/empty", true)}, {});
+        // Fill all download slots, leaving the last directory queued at shutdown.
+        QList<OpenList::Entry> entries{resourceEntry("folder", true)};
+        for (int i = 0; i < 8; ++i) entries.append(resourceEntry(QStringLiteral("folder/pending-%1.txt").arg(i)));
+        entries.append(resourceEntry("folder/empty", true));
+        emit activeService.listingReady(entries, {});
         emit lateService.listingReady({resourceEntry("late-folder", true)}, {});
         activeWindow.findChild<QTableView *>("openListFiles")->selectAll();
         lateWindow.findChild<QTableView *>("openListFiles")->selectAll();
         activeWindow.findChild<QPushButton *>("openListTransferDesktop")->click();
-        QTRY_VERIFY(pendingDownload && activeService.downloading());
-        QVERIFY(activeWindow.isBusy()); QVERIFY(!pendingDownload->done);
+        QTRY_COMPARE(pendingDownloads.size(), 8);
+        QVERIFY(activeWindow.isBusy()); QVERIFY(activeService.downloading());
+        for (const auto &reply : pendingDownloads) QVERIFY(reply && !reply->done);
         const QString toolsFolder = dir.filePath("desktop/Tools Folder");
         QVERIFY(QFileInfo(toolsFolder + "/folder").isDir());
         QVERIFY(!QFileInfo::exists(toolsFolder + "/folder/empty"));
@@ -2787,7 +2870,8 @@ private slots:
         OpenListInstaller::prepareForApplicationShutdown();
         bool drained = false;
         OpenListService::shutdown(this, [&] { drained = true; });
-        QCOMPARE(failed.size(), 1); QVERIFY(pendingDownload->done);
+        QCOMPARE(failed.size(), 1);
+        for (const auto &reply : pendingDownloads) QVERIFY(reply && reply->done);
         QVERIFY(!activeService.downloading());
         // Model cleanup removing the already-created directory before the
         // queued advanceBatch runs. It must never recreate the deleted tree.
@@ -3187,12 +3271,17 @@ private slots:
         w.close();
     }
 
-    void uiSnapshot(){OpenListWindow w;w.show();QTest::qWait(30);auto *files=w.findChild<QTableView*>("openListFiles");QVERIFY(files);for(auto*label:w.findChildren<QLabel*>())QVERIFY(!label->text().contains("pan.xn--ucy"));OpenList::Entry e; e.name=QStringLiteral("很长的中文软件名称用于检查缩放和省略显示.apk"); e.relativePath=e.name; e.size=12345678;
-        auto *service=w.findChild<OpenListService*>(); QVERIFY(service);
+    void uiSnapshot(){
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        network.handler = [](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow w(nullptr, &service);w.show();QTest::qWait(30);auto *files=w.findChild<QTableView*>("openListFiles");QVERIFY(files);for(auto*label:w.findChildren<QLabel*>())QVERIFY(!label->text().contains("pan.xn--ucy"));OpenList::Entry e; e.name=QStringLiteral("很长的中文软件名称用于检查缩放和省略显示.apk"); e.relativePath=e.name; e.size=12345678;
         auto tool=e; tool.name=QStringLiteral("中文工具脚本.sh"); tool.relativePath=tool.name;
         auto text=tool; text.name="README.txt"; text.relativePath=text.name;
         auto module=tool; module.name="module.zip"; module.relativePath=module.name;
-        emit service->listingReady({e,tool,text,module},{});
+        emit service.listingReady({e,tool,text,module},{});
         QTest::qWait(20); auto img=w.grab();if (!qEnvironmentVariable("OPENLIST_SCREENSHOT").isEmpty()) QVERIFY(img.save(qEnvironmentVariable("OPENLIST_SCREENSHOT")));w.close();}
 };
 int main(int argc,char **argv) {

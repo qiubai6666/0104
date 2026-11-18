@@ -32,6 +32,14 @@ constexpr qint64 maxJson = 4 * 1024 * 1024;
 constexpr qint64 parallelThreshold = 2 * 1024 * 1024;
 constexpr qint64 parallelChunk = 1 * 1024 * 1024;
 constexpr int maxParallelRequests = 6;
+QString destinationKey(const QString &path) {
+    const QString clean = QDir::cleanPath(path);
+#ifdef Q_OS_WIN
+    return clean.toCaseFolded();
+#else
+    return clean;
+#endif
+}
 bool removePartialFile(const QString &path) {
     if (path.isEmpty()) return true;
     return OpenList::safeDirectory(QFileInfo(path).absolutePath(), false)
@@ -130,6 +138,7 @@ public:
     }
     bool open = true;
     QSet<OpenListService *> services;
+    QSet<QString> reservedDestinations;
     QList<std::shared_ptr<ValidationJob>> jobs;
     QList<std::shared_ptr<CacheJob>> cacheJobs;
     QList<QPair<QPointer<QObject>, std::function<void()>>> waiters;
@@ -311,6 +320,7 @@ bool OpenList::safeDirectory(const QString &path, bool create) {
     if (path.isEmpty() || !QDir::isAbsolutePath(path)) return false;
     QString p = QDir::cleanPath(path);
     QStringList missing;
+    const auto *state = create ? downloadCoordinator(false) : nullptr;
     for (;;) {
         QFileInfo info(p);
         if (info.isSymLink()) return false;
@@ -319,7 +329,10 @@ bool OpenList::safeDirectory(const QString &path, bool create) {
         if (attr != INVALID_FILE_ATTRIBUTES && (attr & FILE_ATTRIBUTE_REPARSE_POINT)) return false;
 #endif
         if (info.exists() && !info.isDir()) return false;
-        if (!info.exists()) missing.prepend(p);
+        if (!info.exists()) {
+            if (state && state->reservedDestinations.contains(destinationKey(p))) return false;
+            missing.prepend(p);
+        }
         QString parent = info.absolutePath();
         if (parent == p) break;
         p = parent;
@@ -362,9 +375,13 @@ QString OpenList::defaultListingCacheFile() {
 OpenListService::OpenListService(QObject *parent, QNetworkAccessManager *network, const QString &root,
                                  const QString &cacheFile)
     : QObject(parent), m_root(root.isEmpty() ? OpenList::defaultDownloadRoot() : root),
-      m_network(network ? network : new QNetworkAccessManager(this)), m_cacheFile(cacheFile) {
+      m_network(network ? network : new QNetworkAccessManager(this)), m_injectedNetwork(network), m_cacheFile(cacheFile) {
     qRegisterMetaType<OpenList::Entry>(); qRegisterMetaType<QList<OpenList::Entry>>();
     downloadCoordinator()->services.insert(this);
+}
+OpenListService *OpenListService::createDownloadWorker(QObject *parent) const {
+    // Each real worker gets its own connection pool; an injected network is shared for tests.
+    return new OpenListService(parent, m_injectedNetwork, m_root);
 }
 OpenListService::~OpenListService() {
     disconnect(this, nullptr, nullptr, nullptr);
@@ -668,12 +685,13 @@ bool OpenListService::prepareFile() {
     const QString dir = destinationDirectory(m_entry, m_targetDirectory);
     if (dir.isEmpty() || !OpenList::safeDirectory(dir, true)) return false;
     const QString name = parts.last();
-    m_path = QDir(dir).filePath(name);
+    m_path = QDir(dir).absoluteFilePath(name);
+    auto &reserved = downloadCoordinator()->reservedDestinations;
     int suffix = 1;
-    while (QFileInfo::exists(m_path) || QFileInfo(m_path).isSymLink()) {
+    while (reserved.contains(destinationKey(m_path)) || QFileInfo::exists(m_path) || QFileInfo(m_path).isSymLink()) {
         if (suffix > 10000) return false;
         const QString extension = QFileInfo(name).suffix();
-        m_path = QDir(dir).filePath(QFileInfo(name).completeBaseName() + QString(" (%1)").arg(suffix++) +
+        m_path = QDir(dir).absoluteFilePath(QFileInfo(name).completeBaseName() + QString(" (%1)").arg(suffix++) +
             (extension.isEmpty() ? QString() : '.' + extension));
     }
     m_part = m_path + '.' + QUuid::createUuid().toString(QUuid::Id128) + ".part";
@@ -682,9 +700,16 @@ bool OpenListService::prepareFile() {
         m_part.clear(); // We do not own a file that could not be exclusively created.
         return false;
     }
+    m_reservedPath = destinationKey(m_path);
+    reserved.insert(m_reservedPath);
     return true;
 }
-bool OpenListService::download(const OpenList::Entry &entry, const QString &directory) {
+void OpenListService::releaseDestination() {
+    if (m_reservedPath.isEmpty()) return;
+    if (auto *state = downloadCoordinator(false)) state->reservedDestinations.remove(m_reservedPath);
+    m_reservedPath.clear();
+}
+bool OpenListService::download(const OpenList::Entry &entry, const QString &directory, bool allowRanges) {
     if (!downloadCoordinator()->open || m_active || entry.directory) return false;
     m_targetDirectory = directory;
     m_active = true; const auto generation = ++m_downloadGeneration;
@@ -697,7 +722,7 @@ bool OpenListService::download(const OpenList::Entry &entry, const QString &dire
     auto *r = m_network->post(req, QJsonDocument(QJsonObject{{"path",entry.remotePath},{"password",""}}).toJson(QJsonDocument::Compact));
     m_reply = r; r->setReadBufferSize(maxJson + 1);
     connect(r, &QNetworkReply::readyRead, this, [r]{ if (r->bytesAvailable() > maxJson) r->abort(); });
-    connect(r, &QNetworkReply::finished, this, [this,r,generation] {
+    connect(r, &QNetworkReply::finished, this, [this,r,generation,allowRanges] {
         r->deleteLater(); if (!m_active || generation != m_downloadGeneration) return;
         m_reply = nullptr; QJsonObject data;
         if (!apiObject(r,&data) || data.value("is_dir").toBool()) { fail(QStringLiteral("无法读取下载信息。")); return; }
@@ -711,7 +736,7 @@ bool OpenListService::download(const OpenList::Entry &entry, const QString &dire
         }
         m_expectedHash = sha256(data).toLatin1();
         if (!m_expectedHash.isEmpty()) emit log(QStringLiteral("下载后将校验发布方 SHA-256。"));
-        m_clock.start(); getFile(url,0,generation);
+        m_clock.start(); getFile(url,0,generation,allowRanges);
     });
     return true;
 }
@@ -900,6 +925,7 @@ void OpenListService::completeDownload() {
         || QFileInfo::exists(m_path) || QFileInfo(m_path).isSymLink() || !QFile::rename(m_part, m_path)) {
         fail(QStringLiteral("下载文件保存失败，未覆盖既有文件。")); return;
     }
+    releaseDestination();
     m_part.clear(); m_targetDirectory.clear(); m_active = false;
     emit ready(m_entry, m_path);
 }
@@ -996,6 +1022,7 @@ void OpenListService::fail(const QString &reason) {
     } else if (!removePartialFile(m_part)) {
         message += QStringLiteral(" 未完成文件清理失败。");
     }
+    releaseDestination();
     m_part.clear(); m_targetDirectory.clear();
     emit failed(message);
 }
