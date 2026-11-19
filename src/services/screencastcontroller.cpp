@@ -4,6 +4,7 @@
 #include "processmanager.h"
 #include "asyncprocess.h"
 #include "resourceextractor.h"
+#include "screencast-window-state.h"
 #include <QDir>
 
 namespace {
@@ -211,6 +212,16 @@ bool ScreenCastController::startScrcpyProcess()
     QStringList arguments{"--max-size", "1024", "--video-bit-rate", "4M", "--serial", m_serial};
     if (m_topMostPreference.value_or(true)) arguments.prepend(QStringLiteral("--always-on-top"));
     if (m_audioDisabled) arguments << "--no-audio";
+    const QStringList placement = ScreenCastWindowState::launchArguments(m_serial);
+    m_hasLaunchPlacement = !placement.isEmpty();
+    arguments += placement;
+#ifdef Q_OS_WIN
+    if (m_hasLaunchPlacement) {
+        auto environment = QProcessEnvironment::systemEnvironment();
+        environment.insert(QStringLiteral("SDL_WINDOWS_DPI_AWARENESS"), QStringLiteral("permonitorv2"));
+        process->setProcessEnvironment(environment);
+    }
+#endif
     process->start(QDir(ResourceExtractor::getResourcePath()).filePath("scrcpy.exe"), arguments);
     return true;
 }

@@ -1272,16 +1272,17 @@ private slots:
         QCOMPARE(ScreenCastNavBar::fitWindowRect(portrait, QSize(), work, nav), portrait);
     }
     void rememberedCastGeometryTracksWorkAreaAndDevice() {
+        const QString serial = QStringLiteral("GEOMETRY_WORK_AREA_PHONE");
         const QRect work(0, 0, 1920, 1040);
         const QRect userRect(220, 140, 640, 480);
         const QSize client(624, 441);
         const QSize nav = ScreenCastNavBar::preferredSize();
         const QVariantMap portrait = ScreenCastWindowState::capture(userRect, client, work, QStringLiteral("DISPLAY1"));
         QVERIFY(!portrait.isEmpty());
-        ScreenCastWindowState::save(QStringLiteral("PHONE_A"), false, portrait);
-        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), false), portrait);
-        QVERIFY(ScreenCastWindowState::load(QStringLiteral("PHONE_B"), false).isEmpty());
-        QVERIFY(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), true).isEmpty());
+        ScreenCastWindowState::save(serial, false, portrait);
+        QCOMPARE(ScreenCastWindowState::load(serial, false), portrait);
+        QVERIFY(ScreenCastWindowState::load(QStringLiteral("GEOMETRY_OTHER_PHONE"), false).isEmpty());
+        QVERIFY(ScreenCastWindowState::load(serial, true).isEmpty());
 
         const QRect restored = ScreenCastWindowState::restoreRect(userRect, client, work, nav, portrait);
         QVERIFY(qAbs(restored.x() - userRect.x()) <= 1);
@@ -1302,10 +1303,10 @@ private slots:
         // 同一设备的横竖屏与另一个设备各自保留记录，含特殊字符的串号也不串组。
         const QVariantMap landscape = ScreenCastWindowState::capture(
             QRect(100, 200, 900, 600), QSize(884, 561), work, QStringLiteral("DISPLAY2"));
-        ScreenCastWindowState::save(QStringLiteral("PHONE_A"), true, landscape);
+        ScreenCastWindowState::save(serial, true, landscape);
         ScreenCastWindowState::save(QStringLiteral("192.168.1.23:37099/phone"), false, landscape);
-        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), false), portrait);
-        QCOMPARE(ScreenCastWindowState::load(QStringLiteral("PHONE_A"), true), landscape);
+        QCOMPARE(ScreenCastWindowState::load(serial, false), portrait);
+        QCOMPARE(ScreenCastWindowState::load(serial, true), landscape);
         QCOMPARE(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099/phone"), false), landscape);
         QVERIFY(ScreenCastWindowState::load(QStringLiteral("192.168.1.23:37099"), false).isEmpty());
     }
@@ -1476,8 +1477,53 @@ private slots:
         QVERIFY(qAbs(nativeWindowRect(cast).x() - desired.x()) > 20);
         QCOMPARE(ScreenCastWindowState::load(serial, false), saved);
         otherDevice.detach();
+
+        // Simulate a first window already placed by scrcpy. Its true frame can differ
+        // from the saved one (for example, if the phone rotated before reconnecting).
+        const QRect launchRect = desired.translated(65, 28);
+        QVERIFY(SetWindowPos(cast, HWND_TOP, launchRect.x(), launchRect.y(), launchRect.width(), launchRect.height(),
+                             SWP_NOACTIVATE));
+        ScreenCastNavBar positionedSession;
+        positionedSession.attachToSession(helper.processId(), serial, std::nullopt, true);
+        QTRY_VERIFY_WITH_TIMEOUT(positionedSession.isVisible(), 1000);
+        QCOMPARE(nativeWindowRect(cast), launchRect);
+        QVERIFY(navigationPlacementMatches(reinterpret_cast<HWND>(positionedSession.winId()), cast));
+        positionedSession.detach();
 #else
         QSKIP("Windows-only native window tracking");
+#endif
+    }
+    void rememberedLayoutIsPassedToScrcpyAtLaunch() {
+#ifdef Q_OS_WIN
+        const QString serial = QStringLiteral("LAUNCH_LAYOUT_PHONE");
+        const QRect work = nativeWorkArea(GetDesktopWindow());
+        QVERIFY(work.width() > 640 && work.height() > 480);
+        RECT frame{};
+        QVERIFY(AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, GetDpiForSystem()));
+        const QSize border(frame.right - frame.left, frame.bottom - frame.top);
+        const QPoint position = work.topLeft() + QPoint(91, 78);
+        const QSize portrait(240, 320);
+        const QSize landscape(444, 224);
+        ScreenCastWindowState::save(serial, false, ScreenCastWindowState::capture(
+            QRect(position, portrait + border), portrait, work, {}));
+        ScreenCastWindowState::save(serial, true, ScreenCastWindowState::capture(
+            QRect(position, landscape + border), landscape, work, {}));
+
+        MenuWidget menu;
+        freeze(menu);
+        auto *controller = menu.screenCastController;
+        QVERIFY(controller->startWireless(serial));
+        QTRY_COMPARE(controller->state(), ScreenCastController::Streaming);
+        QVERIFY(controller->hasLaunchPlacement());
+        QTRY_COMPARE(scrcpyCommands().size(), 1);
+        QCOMPARE(scrcpyCommands().first(), QJsonArray({"scrcpy", "--always-on-top", "--max-size", "1024",
+            "--video-bit-rate", "4M", "--serial", serial,
+            "--window-x", QString::number(position.x() - frame.left),
+            "--window-y", QString::number(position.y() - frame.top), "--window-height", "224"}));
+        controller->stop();
+        QTRY_COMPARE(controller->state(), ScreenCastController::Idle);
+#else
+        QSKIP("Windows-only native window placement");
 #endif
     }
     void rememberedCastWindowIgnoresNonNormalGeometry_data() {

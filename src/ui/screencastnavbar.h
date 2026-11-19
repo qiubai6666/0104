@@ -25,7 +25,8 @@ public:
 
     // 跟随投屏会话：pid 为 scrcpy 进程；窗口尚未出现时持续轮询等待。
     void attachToSession(qint64 pid, const QString &deviceSerial = QString(),
-                         std::optional<bool> topMostPreference = std::nullopt);
+                         std::optional<bool> topMostPreference = std::nullopt,
+                         bool hasLaunchPlacement = false);
     // 会话结束：停止跟踪并隐藏。
     void detach();
 
@@ -82,6 +83,7 @@ private:
     void *m_castHwnd = nullptr;
     std::optional<bool> m_topMostPreference;
     void *m_autoFitHwnd = nullptr;
+    bool m_hasLaunchPlacement = false;
     QString m_deviceSerial;
     QRect m_lastWindowRect;
     bool m_lastLandscape = false;

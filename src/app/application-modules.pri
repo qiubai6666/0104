@@ -4,7 +4,7 @@ isEmpty(ORANGE_APPLICATION_MODULES_INCLUDED) {
 ORANGE_APPLICATION_MODULES_INCLUDED = 1
 QT += core gui widgets network concurrent
 INCLUDEPATH += $$PWD $$PWD/../ui $$PWD/../services
-win32: LIBS += -ldwmapi -lshell32 -lole32
+win32: LIBS += -ldwmapi -lshell32 -lole32 -lshcore
 
 SOURCES += \
     $$PWD/../ui/menuwidget.cpp \

@@ -4,6 +4,11 @@
 #include <cmath>
 #include <limits>
 
+#ifdef Q_OS_WIN
+#include <windows.h>
+#include <shellscalingapi.h>
+#endif
+
 namespace {
 constexpr int kVersion = 1;
 constexpr int kEdgeMargin = 8;
@@ -96,20 +101,19 @@ QVariantMap toMap(const SavedState &state)
             {QStringLiteral("monitor"), state.monitor}};
 }
 
-QHash<QString, QVariantMap> &windowStates()
+struct DeviceLayouts {
+    QVariantMap portrait;
+    QVariantMap landscape;
+    bool latestLandscape = false;
+};
+
+QHash<QString, DeviceLayouts> &windowStates()
 {
     // Layouts survive cast sessions, but are discarded when the application exits.
-    static QHash<QString, QVariantMap> states;
+    static QHash<QString, DeviceLayouts> states;
     return states;
 }
 
-QString stateKey(const QString &deviceSerial, bool landscape)
-{
-    const QString serial = deviceSerial.trimmed();
-    if (serial.isEmpty()) return {};
-    return serial +
-           (landscape ? QStringLiteral("/landscape") : QStringLiteral("/portrait"));
-}
 }
 
 QRect ScreenCastWindowState::initialRect(const QRect &windowRect, const QSize &clientSize,
@@ -177,18 +181,71 @@ QVariantMap ScreenCastWindowState::capture(const QRect &windowRect, const QSize 
 
 QVariantMap ScreenCastWindowState::load(const QString &deviceSerial, bool landscape)
 {
-    const QString key = stateKey(deviceSerial, landscape);
-    if (key.isEmpty()) return {};
+    const auto it = windowStates().constFind(deviceSerial.trimmed());
+    if (it == windowStates().cend()) return {};
+    return landscape ? it->landscape : it->portrait;
+}
+
+QStringList ScreenCastWindowState::launchArguments(const QString &deviceSerial)
+{
+#ifdef Q_OS_WIN
+    const auto it = windowStates().constFind(deviceSerial.trimmed());
+    if (it == windowStates().cend()) return {};
+    const bool landscape = it->latestLandscape;
+    const QVariantMap &saved = landscape ? it->landscape : it->portrait;
     SavedState state;
-    const QVariantMap saved = windowStates().value(key);
-    return readState(saved, state) ? toMap(state) : QVariantMap();
+    if (!readState(saved, state)) return {};
+
+    struct MonitorSearch { QString name; HMONITOR found = nullptr; } search{state.monitor};
+    EnumDisplayMonitors(nullptr, nullptr, [](HMONITOR handle, HDC, LPRECT, LPARAM context) -> BOOL {
+        auto *search = reinterpret_cast<MonitorSearch *>(context);
+        MONITORINFOEXW info{};
+        info.cbSize = sizeof(info);
+        if (GetMonitorInfoW(handle, reinterpret_cast<MONITORINFO *>(&info)) &&
+            search->name == QString::fromWCharArray(info.szDevice)) {
+            search->found = handle;
+            return FALSE;
+        }
+        return TRUE;
+    }, reinterpret_cast<LPARAM>(&search));
+    const HMONITOR monitor = search.found ? search.found : MonitorFromPoint({0, 0}, MONITOR_DEFAULTTOPRIMARY);
+    MONITORINFO info{};
+    info.cbSize = sizeof(info);
+    UINT dpi = 0, dpiY = 0;
+    RECT frame{};
+    if (!GetMonitorInfoW(monitor, &info) || FAILED(GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &dpi, &dpiY)) ||
+        !AdjustWindowRectExForDpi(&frame, WS_OVERLAPPEDWINDOW, FALSE, 0, dpi))
+        return {};
+    const QRect work(info.rcWork.left, info.rcWork.top,
+                     info.rcWork.right - info.rcWork.left, info.rcWork.bottom - info.rcWork.top);
+    const QSize client(qBound(1, qRound(qMin(65535.0, state.clientWidthRatio * work.width())), 65535),
+                       qBound(1, qRound(qMin(65535.0, state.clientHeightRatio * work.height())), 65535));
+    const QSize border(frame.right - frame.left, frame.bottom - frame.top);
+    const QRect outer = restoreRect(QRect(QPoint(), client + border), client, work, QSize(0, 0), saved);
+    if (outer.isEmpty()) return {};
+    // SDL's Windows coordinates are for the client origin. Pass only the shorter axis
+    // so scrcpy sizes the other one from the actual first frame, even after rotation.
+    const QPoint origin = outer.topLeft() - QPoint(frame.left, frame.top);
+    if (origin.x() < -32767 || origin.x() > 32767 || origin.y() < -32767 || origin.y() > 32767)
+        return {};
+    const QSize size = outer.size() - border;
+    return {QStringLiteral("--window-x"), QString::number(origin.x()),
+            QStringLiteral("--window-y"), QString::number(origin.y()),
+            landscape ? QStringLiteral("--window-height") : QStringLiteral("--window-width"),
+            QString::number(landscape ? size.height() : size.width())};
+#else
+    Q_UNUSED(deviceSerial);
+    return {};
+#endif
 }
 
 void ScreenCastWindowState::save(const QString &deviceSerial, bool landscape,
                                 const QVariantMap &saved)
 {
-    const QString key = stateKey(deviceSerial, landscape);
+    const QString key = deviceSerial.trimmed();
     SavedState state;
     if (key.isEmpty() || !readState(saved, state)) return;
-    windowStates().insert(key, toMap(state));
+    auto &layouts = windowStates()[key];
+    (landscape ? layouts.landscape : layouts.portrait) = toMap(state);
+    layouts.latestLandscape = landscape;
 }

@@ -407,7 +407,7 @@ bool ScreenCastNavBar::isCastWindowCandidate(bool visible, bool iconic, bool too
 }
 
 void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
-                                     std::optional<bool> topMostPreference)
+                                     std::optional<bool> topMostPreference, bool hasLaunchPlacement)
 {
 #ifdef Q_OS_WIN
     detach();
@@ -415,6 +415,7 @@ void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
     m_targetPid = pid;
     m_deviceSerial = deviceSerial.trimmed();
     m_topMostPreference = topMostPreference;
+    m_hasLaunchPlacement = hasLaunchPlacement;
     m_pollTimer.setInterval(kFollowIntervalMs);
     m_attachTimer.start();
     tryAttach(); // 窗口可能已经创建，立即尝试一次
@@ -422,6 +423,7 @@ void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
     Q_UNUSED(pid);
     Q_UNUSED(deviceSerial);
     Q_UNUSED(topMostPreference);
+    Q_UNUSED(hasLaunchPlacement);
 #endif
 }
 
@@ -442,6 +444,7 @@ void ScreenCastNavBar::detach()
     m_targetPid = 0;
     m_castHwnd = nullptr;
     m_autoFitHwnd = nullptr;
+    m_hasLaunchPlacement = false;
     m_lastWindowRect = QRect();
     m_deviceSerial.clear();
     m_pinButton->setEnabled(false);
@@ -554,7 +557,10 @@ void ScreenCastNavBar::tryAttach()
         m_castHwnd = found;
         if (m_autoFitHwnd != found) {
             m_autoFitHwnd = found;
-            applyAutoFit(found);
+            // The first scrcpy window already applied its remembered layout before showing.
+            if (!m_hasLaunchPlacement)
+                applyAutoFit(found);
+            m_hasLaunchPlacement = false;
         }
         updatePlacement();
         if (m_castHwnd && !m_pollTimer.isActive()) m_pollTimer.start();

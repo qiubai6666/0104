@@ -21,6 +21,7 @@ public:
     QString statusText() const { return m_statusText; }
     bool isWireless() const { return m_wireless; }
     QString currentSerial() const { return m_serial; }
+    bool hasLaunchPlacement() const { return m_hasLaunchPlacement; }
     std::optional<bool> topMostPreference() const { return m_topMostPreference; }
     void setTopMostPreference(bool topMost) { m_topMostPreference = topMost; }
     void toggle();
@@ -54,6 +55,7 @@ private:
     bool m_autoCastEnabled = false;
     bool m_wireless = false;
     bool m_suspendedForOperation = false;
+    bool m_hasLaunchPlacement = false;
     // Only an explicit new session resets the user's pin choice; process retries retain it.
     std::optional<bool> m_topMostPreference;
     State m_state = Idle;
