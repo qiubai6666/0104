@@ -486,11 +486,11 @@ void OugaTests::afterSalesBootloaderFailureBoundary() {
                          [](const QString &cmd) { return cmd.startsWith("flash abl_b "); }));
     }
     // Capacity changes are read at the slot-choice point. Ordinary flash errors
-    // still allow slot selection and cleanup; stop and reboot failure do not.
+    // still allow slot selection and cleanup, but suppress the final system reboot.
     const bool postActions = failure != 3 && failure != 4;
     QCOMPARE(runner.trace.contains("erase userdata"), postActions);
     QCOMPARE(runner.trace.contains("erase frp"), postActions);
-    QCOMPARE(runner.trace.contains("reboot"), postActions);
+    QCOMPARE(runner.trace.contains("reboot"), failure >= 5);
     for (const QString &cmd : runner.boundTrace)
       QVERIFY(cmd == "devices" || cmd.startsWith("-s TEST-SERIAL "));
     if (failure == 5 || failure == 6 || failure == 10)

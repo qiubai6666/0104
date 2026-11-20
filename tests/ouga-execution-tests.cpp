@@ -455,6 +455,49 @@ void OugaTests::forcePrewriteFailure() {
     QVERIFY(!r.trace.contains("set_active a"));
   }
 
+void OugaTests::fullFlashRebootGuard_data() {
+    QTest::addColumn<int>("mode");
+    QTest::addColumn<bool>("failFlash");
+    for (FlashMode mode : {FlashMode::Normal, FlashMode::BothSlots, FlashMode::Force,
+                           FlashMode::OnlyFastbootd})
+      for (bool failFlash : {false, true})
+        QTest::newRow(qPrintable(QString("mode%1-%2").arg(int(mode)).arg(failFlash ? "failed" : "success")))
+            << int(mode) << failFlash;
+  }
+
+void OugaTests::fullFlashRebootGuard() {
+    QFETCH(int, mode);
+    QFETCH(bool, failFlash);
+    FakeRunner runner;
+    OugaFlashService service(&runner);
+    configure(service);
+    auto opts = options(FlashMode(mode));
+    opts.targetSlot = "b";
+    opts.autoReboot = true;
+    Plan plan;
+    QString error;
+    QVERIFY2(OugaFlashPlanner::build(images(), runner.device, opts, &plan, &error), qPrintable(error));
+    const QString target = "system_" + plan.options.targetSlot;
+    if (failFlash) runner.failAt = "flash " + target;
+
+    QSignalSpy done(&service, &OugaFlashService::finished);
+    QSignalSpy logs(&service, &OugaFlashService::log);
+    service.execute(plan);
+    QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
+    QCOMPARE(done[0][0].toBool(), !failFlash);
+    QCOMPARE(runner.trace.contains("reboot"), !failFlash);
+    QVERIFY(runner.trace.contains("erase frp"));
+    if (FlashMode(mode) == FlashMode::Normal) {
+      QVERIFY(runner.trace.contains("reboot bootloader"));
+      QVERIFY(runner.trace.contains("reboot fastboot"));
+    }
+    const auto skippedReboots = std::count_if(logs.cbegin(), logs.cend(), [](const auto &row) {
+      return row[0].toString().contains("已跳过本次自动重启");
+    });
+    QCOMPARE(skippedReboots, int(failFlash));
+    if (failFlash) QVERIFY(done[0][1].toString().contains(target));
+  }
+
 void OugaTests::stopAndLease() {
     QWidget parent;
     FakeRunner r;
@@ -789,7 +832,7 @@ void OugaTests::standardFbdFailureBoundary() {
       QVERIFY2(runner.trace.last().startsWith(boundary), qPrintable(runner.trace.join('\n')));
     QCOMPARE(runner.trace.contains("erase userdata"), !stopped && !fatal);
     QCOMPARE(runner.trace.contains("erase frp"), !stopped && !fatal);
-    QCOMPARE(runner.trace.contains("reboot"), !stopped && !fatal);
+    QCOMPARE(runner.trace.contains("reboot"), ignored);
     for (const QString &line : runner.trace)
       QVERIFY(!line.startsWith("set_active ") &&
               !line.startsWith("create-logical-partition "));

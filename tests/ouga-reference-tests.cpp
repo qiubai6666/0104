@@ -888,7 +888,9 @@ void OugaTests::referenceSaleCleanupFailures() {
     QSignalSpy diagnostics(&service, &OugaFlashService::nativeLog);
     service.execute(plan);
     QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
-    QVERIFY2(done[0][0].toBool(), qPrintable(done[0][1].toString()));
+    const bool flashFailed = failure == "flash misc";
+    QCOMPARE(done[0][0].toBool(), !flashFailed);
+    if (flashFailed) QVERIFY(done[0][1].toString().contains("misc"));
     QStringList actual;
     for (const auto &line : runner.trace)
       if (line == "erase userdata" || line == "erase metadata" || line == "-w" ||
@@ -896,11 +898,13 @@ void OugaTests::referenceSaleCleanupFailures() {
         actual << (line.startsWith("flash misc ") ? "flash misc" : line);
     QStringList expected = {"erase userdata", "erase metadata", "-w"};
     if (misc) expected << "flash misc";
-    expected << "erase frp" << "reboot";
+    expected << "erase frp";
+    if (!flashFailed) expected << "reboot";
     QCOMPARE(actual, expected);
-    for (const QString title : {"清除手机数据", "擦除FRP", "自动重启设备"}) {
+    for (const QString title : {"清除手机数据", "擦除FRP"}) {
       QVERIFY(labels.contains(title)); QVERIFY(labels[title]);
     }
+    QCOMPARE(labels.value("自动重启设备"), !flashFailed);
     bool errorShown = false;
     for (const auto &line : diagnostics)
       errorShown |= line[1].toBool() && line[0].toString().contains("FAILED");
@@ -1224,13 +1228,14 @@ void OugaTests::referenceSaleModemFailure() {
     QSignalSpy transfer(&service, &OugaFlashService::transferProgress);
     service.execute(plan);
     QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
-    QCOMPARE(done[0][0].toBool(), failure != "slot-a" && failure != "slot-b");
+    const bool flashFailed = failure == "slot-a" || failure == "slot-b";
+    QCOMPARE(done[0][0].toBool(), !flashFailed);
     const bool skipModem = failure == "reboot" || failure == "wait";
     QCOMPARE(runner.trace.contains("flash modem_a " + ps.last().path), !skipModem);
     QCOMPARE(runner.trace.contains("flash modem_b " + ps.last().path), !skipModem);
     QVERIFY(runner.trace.contains("erase userdata"));
     QVERIFY(runner.trace.contains("erase frp"));
-    QVERIFY(runner.trace.contains("reboot"));
+    QCOMPARE(runner.trace.contains("reboot"), !flashFailed);
     QVERIFY(!transfer.isEmpty());
     const qint64 modemBytes = skipModem ? 0 : failure == "none" ? 512 : 256;
     QCOMPARE(transfer.last()[0].toLongLong(), 512 + modemBytes);

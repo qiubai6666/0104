@@ -176,6 +176,8 @@ private slots:
 
   void successfulExecutionAndLogs();
   void forcePrewriteFailure();
+  void fullFlashRebootGuard_data();
+  void fullFlashRebootGuard();
   void stopAndLease();
   void afterSuperCheckpoint();
   void standardFbdSequence_data();

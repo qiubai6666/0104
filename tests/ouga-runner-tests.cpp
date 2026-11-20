@@ -243,7 +243,7 @@ void OugaTests::noWipeAfterFailure() {
     QVERIFY(runner.trace.contains("erase frp"));
     QVERIFY(runner.trace.contains("erase userdata"));
     QVERIFY(runner.trace.contains("erase metadata"));
-    QVERIFY(runner.trace.contains("reboot"));
+    QVERIFY(!runner.trace.contains("reboot"));
   }
 
 void OugaTests::leaseOwnerLifecycle() {

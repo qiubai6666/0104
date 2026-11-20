@@ -897,7 +897,7 @@ void OugaTests::executionFailure() {
     s.execute(p);
     QTRY_COMPARE_WITH_TIMEOUT(done.count(), 1, 3000);
     QCOMPARE(done[0][0].toBool(), kind == 3 || kind == 4);
-    QCOMPARE(r.trace.contains("reboot"), kind == 0 || kind == 1 || kind == 3 || kind == 4);
+    QCOMPARE(r.trace.contains("reboot"), kind == 3 || kind == 4);
     for (const auto &row : prog)
       QVERIFY(kind == 3 || kind == 4 || row[2].toString() != "所有任务执行成功！");
   }

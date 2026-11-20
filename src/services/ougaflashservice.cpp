@@ -220,17 +220,19 @@ void OugaFlashService::finish(bool success, const QString &message) {
   if (m_executing) {
     emit executionFinishing();
     if (m_stop) writeLog("已停止任务");
+    const bool partialFlashFailure = success && !m_stop && !m_failedTargets.isEmpty();
+    if (partialFlashFailure) {
+      QStringList targets = m_failedTargets;
+      targets.removeDuplicates();
+      result = "分区刷写失败：" + targets.join("、");
+    }
     if (m_fullPackage) {
       logPartitionSummary();
       if (m_stop) {
         result = "任务已按用户请求停止.";
         writeLog("线刷流程结束：" + result);
         m_completionLogged = true;
-      } else if (success && m_plan.options.mode == FlashMode::OnlyFastbootd &&
-                 !m_failedTargets.isEmpty()) {
-        const QString count = m_failedTargets.size() == 1 ? "有一个分区刷写失败"
-            : QString("有%1个分区刷写失败").arg(m_failedTargets.size());
-        result = "所有任务执行完成；" + count + "，为了防止变砖，已自动取消自动重启!";
+      } else if (partialFlashFailure) {
         writeLog("线刷流程结束：" + result);
         m_completionLogged = true;
       } else if (success && m_failedTargets.isEmpty() && !m_phaseFailed) {
@@ -241,7 +243,8 @@ void OugaFlashService::finish(bool success, const QString &message) {
         writeLog(message);
       }
     } else {
-      result = m_stop ? "任务已按用户请求停止." : success ? QString() : message;
+      if (m_stop) result = "任务已按用户请求停止.";
+      else if (success && !partialFlashFailure) result.clear();
       if (!result.isEmpty()) writeLog(result);
     }
     if (m_fullPackage && success && !m_stop)
@@ -880,15 +883,17 @@ void OugaFlashService::next() {
     return;
   }
   const bool wipeCancelled = step.kind == Step::ClearData && !m_clearData;
-  const bool forcedRebootCancel = m_plan.options.mode == FlashMode::OnlyFastbootd &&
-                                 !m_failedTargets.isEmpty();
-  const bool rebootCancelled = step.arguments == QStringList{"reboot"} &&
-                               (!m_autoReboot || forcedRebootCancel);
-  if (wipeCancelled || rebootCancelled ||
+  // Only block rebooting into the system, not Fastboot/FastbootD mode switches.
+  const bool systemReboot = step.arguments == QStringList{"reboot"};
+  const bool rebootBlocked = systemReboot && m_autoReboot && !m_failedTargets.isEmpty();
+  const bool rebootCancelled = systemReboot && !m_autoReboot;
+  if (wipeCancelled || rebootBlocked || rebootCancelled ||
       (sales && step.target == "frp" && !m_clearDataStarted)) {
     if (!sales && wipeCancelled && m_plan.options.clearData)
       writeLog("用户已取消清除数据，本次任务将跳过该步骤.");
-    if (!sales && rebootCancelled && !forcedRebootCancel && m_plan.options.autoReboot)
+    if (rebootBlocked)
+      writeLog("检测到分区刷写失败，已跳过本次自动重启。");
+    else if (!sales && rebootCancelled && m_plan.options.autoReboot)
       writeLog("用户已取消自动重启，本次任务将保留当前设备模式.");
     ++m_index;
     next();
@@ -1327,6 +1332,7 @@ void OugaFlashService::clearData() {
       if (misc.path.isEmpty() || !QFileInfo::exists(misc.path)) { complete(data); return; }
       command({"flash", "misc", misc.path}, [this, complete, data](int c, bool n, const QString &out) {
         m_misc = commandSucceeded(c, n, out);
+        if (!m_misc) m_failedTargets << "misc";
         appendNative(out, !m_misc);
         complete(data && m_misc);
       });
