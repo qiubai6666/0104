@@ -779,12 +779,12 @@ void DeviceCheckWindow::updateDeviceCard()
     const QString serial = manager->deviceSerial();
     QString name = snapshot.model;
     if (name.isEmpty()) name = manager->deviceDisplayName();
-    if (name.isEmpty()) name = snapshot.codename;
+    if (name.isEmpty()) name = DeviceInfoFormat::codename(snapshot.codename, QString());
     if (name.isEmpty()) name = (snapshot.ready || manualPaused)
         ? QStringLiteral("Android 设备") : QStringLiteral("获取中…");
     const QString missing = (snapshot.ready || manualPaused)
         ? QStringLiteral("未知") : QStringLiteral("获取中…");
-    const QString codename = DeviceInfoFormat::value(snapshot.codename, missing);
+    const QString codename = DeviceInfoFormat::codename(snapshot.codename, missing);
     const QString slot = DeviceInfoFormat::slot(snapshot.slot, missing);
     const QString unlock = DeviceInfoFormat::unlock(snapshot, missing);
 
@@ -988,13 +988,13 @@ void DeviceCheckWindow::updateDetailsContent()
     const QString serial = DeviceInfoFormat::value(manager->deviceSerial());
     QString name = snapshot.model;
     if (name.isEmpty()) name = manager->deviceDisplayName();
-    if (name.isEmpty()) name = snapshot.codename;
+    if (name.isEmpty()) name = DeviceInfoFormat::codename(snapshot.codename, QString());
     const auto setValue = [this](const QString &key, const QString &value) {
         detailsValueLabels.value(key)->setText(DeviceInfoFormat::value(value));
     };
     setValue(QStringLiteral("设备序列号"), serial);
     setValue(QStringLiteral("设备名称"), name);
-    setValue(QStringLiteral("设备代号"), snapshot.codename);
+    setValue(QStringLiteral("设备代号"), DeviceInfoFormat::codename(snapshot.codename));
     setValue(QStringLiteral("安卓版本"), snapshot.androidVersion);
     setValue(QStringLiteral("版本信息"), snapshot.versionInfo);
     setValue(QStringLiteral("构建日期"), snapshot.buildDate);

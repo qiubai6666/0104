@@ -372,7 +372,7 @@ void DeviceInfoWindow::onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot &
     if (scrcpySerial != snapshot.targetSerial && scrcpyProcess->state() != QProcess::NotRunning)
         scrcpyProcess->kill();
     showDeviceInfo();
-    updateDeviceLabels(DeviceInfoFormat::value(snapshot.model), DeviceInfoFormat::value(snapshot.codename),
+    updateDeviceLabels(DeviceInfoFormat::value(snapshot.model), DeviceInfoFormat::codename(snapshot.codename),
                        DeviceInfoFormat::value(snapshot.androidVersion), DeviceInfoFormat::slot(snapshot.slot),
                        DeviceInfoFormat::unlock(snapshot));
     startScrcpy();

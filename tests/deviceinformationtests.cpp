@@ -49,7 +49,7 @@ void setting(const QString &key, const QJsonValue &value) {
     QVERIFY(save(fixturePath + "/config.json", QJsonDocument(object).toJson()));
 }
 QString snapshot(const QString &device = "alpha", const QString &slot = "a", const QString &unlock = QStringLiteral("已解锁")) {
-    return QStringLiteral("代号:%1\n分区:%2\n解锁:%3").arg(device, slot, unlock);
+    return QStringLiteral("代号:%1\n分区:%2\n解锁:%3").arg(device.toUpper(), slot.toUpper(), unlock);
 }
 // Text renderers keep the existing presentation expectations readable. Production
 // transports only DeviceSnapshot; identity and missing fields are asserted below.
@@ -57,17 +57,18 @@ QString compact(const DeviceManager::DeviceSnapshot &s) {
     if (!s.ready) return {};
     const QString unlock = s.unlockState == DeviceManager::UnlockState::Unknown
         ? QStringLiteral("未知") : DeviceInfoFormat::unlock(s);
-    return snapshot(DeviceInfoFormat::value(s.codename), DeviceInfoFormat::slot(s.slot), unlock);
+    return QStringLiteral("代号:%1\n分区:%2\n解锁:%3")
+        .arg(DeviceInfoFormat::codename(s.codename), DeviceInfoFormat::slot(s.slot), unlock);
 }
 QString basicText(const DeviceManager::DeviceSnapshot &s) {
     if (!s.ready) return {};
     return QStringLiteral("设备代号：%1\n活动分区：%2\n解锁状态：%3")
-        .arg(DeviceInfoFormat::value(s.codename), DeviceInfoFormat::slot(s.slot), DeviceInfoFormat::unlock(s));
+        .arg(DeviceInfoFormat::codename(s.codename), DeviceInfoFormat::slot(s.slot), DeviceInfoFormat::unlock(s));
 }
 QString extendedText(const DeviceManager::DeviceSnapshot &s) {
     if (!s.ready || s.mode != DeviceManager::ADB) return {};
     return QStringLiteral("设备序列号：%1\n设备名称：%2\n设备代号：%3\n安卓版本：%4\n解锁状态：%5\n版本信息：%6\n构建日期：%7\n内核版本：%8\nA/B 分区：%9\nCPU 代号：%10\n操作系统：Android %4\nSELinux：%11")
-        .arg(DeviceInfoFormat::value(s.serial), DeviceInfoFormat::value(s.model), DeviceInfoFormat::value(s.codename),
+        .arg(DeviceInfoFormat::value(s.serial), DeviceInfoFormat::value(s.model), DeviceInfoFormat::codename(s.codename),
              DeviceInfoFormat::value(s.androidVersion), DeviceInfoFormat::unlock(s), DeviceInfoFormat::value(s.versionInfo),
              DeviceInfoFormat::value(s.buildDate), DeviceInfoFormat::value(s.kernelVersion), DeviceInfoFormat::slot(s.slot),
              DeviceInfoFormat::value(s.cpu), DeviceInfoFormat::selinux(s.selinux));
@@ -592,8 +593,8 @@ private slots:
         QSignalSpy spy(manager, &DeviceManager::deviceSnapshotUpdated);
         window.show();
         QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 6000);
-        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
-        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("first"));
         QCOMPARE(manager->deviceSerial(), QString("first"));
@@ -609,8 +610,8 @@ private slots:
         DeviceCheckWindow window;
         window.show();
         QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 6000);
-        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
-        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QCOMPARE(queryCount("product"), 1);
     }
@@ -931,9 +932,30 @@ private slots:
         setting("proc.version.code", 1); setting("getenforce.value", "unexpected");
         manager->updateDeviceInfo();
         QTRY_VERIFY(!manager->m_information->active());
-        QVERIFY(manager->deviceSnapshot().cpu.isEmpty());
+        QCOMPARE(manager->deviceSnapshot().cpu, QStringLiteral("kalama"));
         QVERIFY(manager->deviceSnapshot().buildDate.isEmpty());
         QVERIFY(manager->deviceSnapshot().selinux.isEmpty());
+    }
+    void adbCpuFallback_data() {
+        QTest::addColumn<QString>("board"); QTest::addColumn<QString>("platform");
+        QTest::addColumn<QString>("hardware"); QTest::addColumn<int>("cpuExitCode");
+        QTest::addColumn<QString>("expected");
+        QTest::newRow("no-hardware-line") << "kalama" << "sm8650" << "qcom" << 0 << "kalama";
+        QTest::newRow("cpuinfo-failed") << "" << "sm8650" << "qcom" << 1 << "sm8650";
+        QTest::newRow("hardware-property") << "" << "" << "qcom" << 0 << "qcom";
+        QTest::newRow("no-chip-or-platform") << "" << "" << "" << 0 << "";
+    }
+    void adbCpuFallback() {
+        QFETCH(QString, board); QFETCH(QString, platform); QFETCH(QString, hardware);
+        QFETCH(int, cpuExitCode); QFETCH(QString, expected);
+        setting("getprop.value", QStringLiteral("[ro.product.board]: [%1]\n[ro.board.platform]: [%2]\n"
+            "[ro.hardware]: [%3]\n[ro.product.cpu.abi]: [arm64-v8a]\n").arg(board, platform, hardware));
+        setting("proc.cpuinfo.value", cpuExitCode == 0 ? "processor: 0" : "Hardware: SM9999");
+        setting("proc.cpuinfo.code", cpuExitCode);
+        select();
+        QTRY_VERIFY(manager->deviceSnapshot().ready);
+        QCOMPARE(manager->deviceSnapshot().cpu, expected);
+        QCOMPARE(commandCount("adb", "shell"), 1);
     }
     void serialSelectionIsStableAndRejectsOfflineDevices() {
         manager->m_probe->scope = DeviceProbe::Scope::AdbOnly;
@@ -1020,7 +1042,7 @@ private slots:
         manager->setDetectedDevice(DeviceManager::None, QString());
         select(DeviceManager::Fastboot, "first");
         QTRY_COMPARE_WITH_TIMEOUT(basicText(manager->deviceSnapshot()),
-            QStringLiteral("设备代号：alpha\n活动分区：a\n解锁状态：已解锁"), 5000);
+            QStringLiteral("设备代号：ALPHA\n活动分区：A\n解锁状态：已解锁"), 5000);
         QTRY_VERIFY(!manager->m_information->active());
     }
     void consoleOpenDoesNotPauseDetectionOrBlockResume() {
@@ -1227,7 +1249,7 @@ private slots:
         DeviceCheckWindow window;
         window.show();
         QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 6000);
-        QTRY_COMPARE_WITH_TIMEOUT(window.codenameValueLabel->text(), QStringLiteral("alpha"), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(window.codenameValueLabel->text(), QStringLiteral("ALPHA"), 3000);
         QTRY_VERIFY(!manager->m_information->active());
         QVERIFY(!window.detectionPauseButton->isHidden());
 
@@ -1237,8 +1259,8 @@ private slots:
         QCOMPARE(window.detectionPauseButton->text(), QStringLiteral("恢复检测"));
         QCOMPARE(window.modePillLabel->text(), QStringLiteral("检测已暂停"));
         QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("USB · 检测已暂停"));
-        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
-        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QCOMPARE(window.flashNoteLabel->text(),
                  QStringLiteral("检测已暂停，仍可执行设备操作"));
@@ -1251,7 +1273,7 @@ private slots:
         QCOMPARE(commandCount("adb", "devices"), adbDevices);
         QCOMPARE(queryCount("__ORANGE_INFO_PROPS__"), infoQueries);
         QCOMPARE(compact(manager->deviceSnapshot()), snapshot());
-        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
 
         window.detectionPauseButton->click();
         QVERIFY(!manager->manuallyPaused());
@@ -1358,8 +1380,8 @@ private slots:
         QCOMPARE(manager->m_information->generation, generation);
         QTRY_COMPARE_WITH_TIMEOUT(window.versionLabel->text(), QStringLiteral("系统版本: Android 16"), 5000);
         QCOMPARE(window.modelLabel->text(), QStringLiteral("手机型号: Model A"));
-        QCOMPARE(window.codenameLabel->text(), QStringLiteral("手机代号: alpha"));
-        QCOMPARE(window.slotLabel->text(), QStringLiteral("活动分区: a"));
+        QCOMPARE(window.codenameLabel->text(), QStringLiteral("手机代号: ALPHA"));
+        QCOMPARE(window.slotLabel->text(), QStringLiteral("活动分区: A"));
         QCOMPARE(window.unlockLabel->text(), QStringLiteral("解锁状态: 已解锁"));
         QTRY_VERIFY(!manager->m_information->active());
         QCOMPARE(commandCount("adb", "shell"), 1);
@@ -1373,7 +1395,7 @@ private slots:
         select(DeviceManager::ADB, "second");
         QTRY_COMPARE(window.versionLabel->text(), QStringLiteral("系统版本: Android 17"));
         QCOMPARE(window.modelLabel->text(), QStringLiteral("手机型号: Model B"));
-        QCOMPARE(window.codenameLabel->text(), QStringLiteral("手机代号: beta"));
+        QCOMPARE(window.codenameLabel->text(), QStringLiteral("手机代号: BETA"));
         QTest::qWait(1500); QCOMPARE(window.versionLabel->text(), QStringLiteral("系统版本: Android 17"));
         manager->setDetectedDevice(DeviceManager::None, QString());
         QVERIFY(!manager->m_information->active());
@@ -1477,10 +1499,10 @@ private slots:
             : QStringLiteral("ADB 模式"));
         QCOMPARE(window.deviceNameLabel->font().pixelSize(), 14);
         if (connected) {
-            QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("alpha"));
+            QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("ALPHA"));
             QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("—"));
-            QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
-            QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+            QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
+            QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
             QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
             QCOMPARE(window.deviceLinkLabel->text(),
                      mode == int(DeviceManager::Fastboot) ? QStringLiteral("Fastboot · USB")
@@ -1554,8 +1576,8 @@ private slots:
     void detectionCardContainsOnlyRequestedFields() {
         DeviceCheckWindow window;
         window.show();
-        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
-        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
         QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
         QVERIFY(!window.deviceCard->findChild<QLabel *>(QStringLiteral("deviceAndroidVersion")));
         QCOMPARE(queryCount("ro.product.model"), 0);
@@ -1585,14 +1607,14 @@ private slots:
         const bool buildDateReady = command == "proc.cpuinfo";
         const bool selinuxReady = command == "proc.version" || buildDateReady;
         QVERIFY(info.contains(QStringLiteral("设备代号：") +
-            (propsReady ? QStringLiteral("alpha") : QStringLiteral("未知")) + '\n'));
+            (propsReady ? QStringLiteral("ALPHA") : QStringLiteral("未知")) + '\n'));
         QVERIFY(info.contains(QStringLiteral("内核版本：") +
             (kernelReady ? QStringLiteral("6.1.0-orange") : QStringLiteral("未知")) + '\n'));
         QVERIFY(info.contains(QStringLiteral("SELinux：") +
             (selinuxReady ? QStringLiteral("宽容模式") : QStringLiteral("未知"))));
         QVERIFY(info.contains(QStringLiteral("构建日期：") +
             (buildDateReady ? QStringLiteral("#1 SMP Tue Oct 6 10:00:00 CST 2026") : QStringLiteral("未知")) + '\n'));
-        QVERIFY(manager->deviceSnapshot().cpu.isEmpty());
+        QCOMPARE(manager->deviceSnapshot().cpu, propsReady ? QStringLiteral("kalama") : QString());
         QTest::qWait(200);
         QCOMPARE(extendedText(manager->deviceSnapshot()), info);
         QTRY_COMPARE(manager->m_information->process->state(), QProcess::NotRunning);
@@ -1644,7 +1666,7 @@ private slots:
         select(DeviceManager::ADB, "second");
         QTRY_VERIFY(!manager->m_information->active());
         const QString info = extendedText(manager->deviceSnapshot());
-        QVERIFY(info.contains(QStringLiteral("设备代号：beta\n")));
+        QVERIFY(info.contains(QStringLiteral("设备代号：BETA\n")));
         QTest::qWait(1100);
         QCOMPARE(extendedText(manager->deviceSnapshot()), info);
         for (const auto &args : spy)
@@ -1722,7 +1744,7 @@ private slots:
         window.onDeviceInfoUpdated(second);
         QCoreApplication::sendPostedEvents(&window, QEvent::MetaCall);
         QCOMPARE(window.deviceNameLabel->text(), second.model);
-        QCOMPARE(window.codenameValueLabel->text(), second.codename);
+        QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("BETA"));
         QCOMPARE(window.deviceSerialLabel->text(), QStringLiteral("second"));
         QCOMPARE(commandCount("adb", "shell"), 0);
     }
@@ -1774,7 +1796,7 @@ private slots:
         if (longKernel) setting("uname.value", "6.1.0-android14-" + QString("orange-g1234567890-").repeated(4));
         DeviceCheckWindow window;
         window.show();
-        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("alpha"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
         QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
         window.show();
         QTest::mouseDClick(window.deviceCard, Qt::LeftButton);
@@ -1789,7 +1811,7 @@ private slots:
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("设备名称"))->text(),
                  QStringLiteral("Model A"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("设备代号"))->text(),
-                 QStringLiteral("alpha"));
+                 QStringLiteral("ALPHA"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("安卓版本"))->text(),
                  QStringLiteral("16"));
         QTRY_COMPARE(window.detailsValueLabels.value(QStringLiteral("版本信息"))->text(),
@@ -1799,7 +1821,7 @@ private slots:
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("解锁状态"))->text(),
                  QStringLiteral("已解锁"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("A/B 分区"))->text(),
-                 QStringLiteral("a"));
+                 QStringLiteral("A"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("CPU 代号"))->text(),
                  QStringLiteral("SM8650"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("操作系统"))->text(),
@@ -1844,7 +1866,7 @@ private slots:
         QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("获取中…"));
         QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("获取中…"));
         QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model B"));
-        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("beta"));
+        QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("BETA"));
         manager->setDetectedDevice(DeviceManager::None, QString());
         QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("未检测到设备"));
         QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("—"));
@@ -1877,8 +1899,8 @@ private slots:
         window.onDeviceInfoUpdated(details());
         QCoreApplication::processEvents();
         QCOMPARE(window.modePillLabel->text(), QStringLiteral("ADB 模式"));
-        QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("alpha"));
-        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+        QCOMPARE(window.deviceNameLabel->text(), QStringLiteral("ALPHA"));
+        QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
         QCOMPARE(window.slotStack->currentWidget()->objectName(), QStringLiteral("deviceDropZone"));
         clearFocus();
         QVERIFY(window.grab().save(snapshotDir + "/device-state-adb.png"));

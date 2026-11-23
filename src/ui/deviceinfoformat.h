@@ -9,11 +9,15 @@ inline QString value(const QString &text, const QString &missing = QStringLitera
 {
     return text.isEmpty() ? missing : text;
 }
+inline QString codename(const QString &text, const QString &missing = QStringLiteral("未知"))
+{
+    return text.isEmpty() ? missing : text.toUpper();
+}
 inline QString slot(DeviceManager::Slot slot, const QString &missing = QStringLiteral("未知"))
 {
     switch (slot) {
-    case DeviceManager::Slot::A: return QStringLiteral("a");
-    case DeviceManager::Slot::B: return QStringLiteral("b");
+    case DeviceManager::Slot::A: return QStringLiteral("A");
+    case DeviceManager::Slot::B: return QStringLiteral("B");
     case DeviceManager::Slot::None: return QStringLiteral("无");
     default: return missing;
     }

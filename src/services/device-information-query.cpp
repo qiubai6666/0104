@@ -78,13 +78,20 @@ QString adbBuildDate(const QString &version)
     return marker < 0 ? version : version.mid(marker).section(QLatin1Char('\n'), 0, 0).trimmed();
 }
 
-QString adbCpuCode(const QString &cpuInfo)
+QString adbCpuCode(const QString &cpuInfo, const QHash<QString, QString> &props)
 {
     static const auto insensitive = QRegularExpression::CaseInsensitiveOption;
     static const QRegularExpression hardware(QStringLiteral(R"(^Hardware[^\n]*)"),
         insensitive | QRegularExpression::MultilineOption);
     static const QRegularExpression code(QStringLiteral(R"((?:SM|MT)[0-9]+)"), insensitive);
-    return code.match(hardware.match(cpuInfo).captured()).captured().toUpper();
+    const auto chip = code.match(hardware.match(cpuInfo).captured());
+    if (chip.hasMatch()) return chip.captured().toUpper();
+    for (const auto &key : {QStringLiteral("ro.product.board"), QStringLiteral("ro.board.platform"),
+                            QStringLiteral("ro.hardware")}) {
+        const QString value = props.value(key);
+        if (!value.isEmpty()) return value;
+    }
+    return {};
 }
 
 UnlockState fastbootOemUnlockState(const QString &output)
@@ -430,6 +437,6 @@ void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)
         if (selinux.compare(status, Qt::CaseInsensitive) == 0) pendingSnapshot.selinux = status;
     }
     pendingSnapshot.buildDate = adbBuildDate(sections.value(QStringLiteral("VERSION")));
-    pendingSnapshot.cpu = adbCpuCode(sections.value(QStringLiteral("CPU")));
+    pendingSnapshot.cpu = adbCpuCode(sections.value(QStringLiteral("CPU")), props);
     manager->publishSnapshot(pendingSnapshot);
 }
