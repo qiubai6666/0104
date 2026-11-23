@@ -56,20 +56,20 @@ public:
     enum class UnlockState { Unknown, Locked, Unlocked };
     struct DeviceSnapshot {
         DeviceMode mode = None;
-        QString targetSerial; // 查询绑定的目标，独立于设备报告的序列号。
+        QString targetSerial; // 查询绑定的目标。
         bool ready = false;   // 已完成采集；空字段表示本轮未取得该值。
         QString serial, model, codename, androidVersion, versionInfo;
-        QString buildDate, kernelVersion, cpu, selinux, verifiedBootState;
+        QString buildDate, kernelVersion, cpu, selinux;
         Slot slot = Slot::Unknown;
         UnlockState unlockState = UnlockState::Unknown;
         bool operator==(const DeviceSnapshot &other) const
         {
             return std::tie(mode, targetSerial, ready, serial, model, codename, androidVersion,
-                            versionInfo, buildDate, kernelVersion, cpu, selinux, verifiedBootState,
+                            versionInfo, buildDate, kernelVersion, cpu, selinux,
                             slot, unlockState)
                 == std::tie(other.mode, other.targetSerial, other.ready, other.serial, other.model,
                             other.codename, other.androidVersion, other.versionInfo, other.buildDate,
-                            other.kernelVersion, other.cpu, other.selinux, other.verifiedBootState,
+                            other.kernelVersion, other.cpu, other.selinux,
                             other.slot, other.unlockState);
         }
     };

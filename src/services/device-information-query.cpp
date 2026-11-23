@@ -17,6 +17,8 @@ namespace {
 constexpr int kInfoWatchdogFastbootMs = 25000;
 constexpr int kInfoWatchdogAdbMs = 45000;
 constexpr int kInfoEmptyRetryMs = 2000;
+const QStringList kFastbootVariables = {"product", "current-slot", "unlocked"};
+
 QString adbInfoScript()
 {
     // 每段携带退出码；单项不支持或超时不能把错误文本当作属性值。
@@ -25,6 +27,7 @@ QString adbInfoScript()
         "echo __ORANGE_INFO_KERNEL__; uname -r; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
         "echo __ORANGE_INFO_SELINUX__; getenforce; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
         "echo __ORANGE_INFO_VERSION__; cat /proc/version; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
+        "echo __ORANGE_INFO_CPU__; cat /proc/cpuinfo; printf '\\n__ORANGE_INFO_STATUS__%s\\n' \"$?\"\n"
         "echo __ORANGE_INFO_END__");
 }
 
@@ -41,7 +44,8 @@ QHash<QString, QString> adbInfoSections(const QString &output)
             section.clear();
             lines.clear();
             for (const QString &key : {QStringLiteral("PROPS"), QStringLiteral("KERNEL"),
-                                      QStringLiteral("SELINUX"), QStringLiteral("VERSION")}) {
+                                      QStringLiteral("SELINUX"), QStringLiteral("VERSION"),
+                                      QStringLiteral("CPU")}) {
                 if (line == QStringLiteral("__ORANGE_INFO_") + key + QStringLiteral("__"))
                     section = key;
             }
@@ -50,6 +54,47 @@ QHash<QString, QString> adbInfoSections(const QString &output)
         }
     }
     return sections;
+}
+
+using UnlockState = DeviceManager::UnlockState;
+
+UnlockState adbUnlockState(const QHash<QString, QString> &props)
+{
+    const QString unlocked = props.value(QStringLiteral("ro.boot.unlocked"));
+    if (unlocked == "1") return UnlockState::Unlocked;
+    if (unlocked == "0") return UnlockState::Locked;
+    const QString flashLocked = props.value(QStringLiteral("ro.boot.flash.locked"));
+    if (flashLocked == "0") return UnlockState::Unlocked;
+    if (flashLocked == "1") return UnlockState::Locked;
+    return UnlockState::Unknown;
+}
+
+QString adbBuildDate(const QString &version)
+{
+    static const QRegularExpression datedBuild(QStringLiteral(R"(#[0-9]+[^\n]*[0-9]{2}:[0-9]{2}:[0-9]{2}[^\n]*[0-9]{4})"));
+    const auto match = datedBuild.match(version);
+    if (match.hasMatch()) return match.captured().trimmed();
+    const auto marker = version.indexOf(QLatin1Char('#'));
+    return marker < 0 ? version : version.mid(marker).section(QLatin1Char('\n'), 0, 0).trimmed();
+}
+
+QString adbCpuCode(const QString &cpuInfo)
+{
+    static const auto insensitive = QRegularExpression::CaseInsensitiveOption;
+    static const QRegularExpression hardware(QStringLiteral(R"(^Hardware[^\n]*)"),
+        insensitive | QRegularExpression::MultilineOption);
+    static const QRegularExpression code(QStringLiteral(R"((?:SM|MT)[0-9]+)"), insensitive);
+    return code.match(hardware.match(cpuInfo).captured()).captured().toUpper();
+}
+
+UnlockState fastbootOemUnlockState(const QString &output)
+{
+    static const QRegularExpression field(QStringLiteral(R"(^(?:\(bootloader\)\s*)?Device unlocked:\s*(true|false)$)"));
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
+        const auto match = field.match(line.trimmed());
+        if (match.hasMatch()) return match.captured(1) == "true" ? UnlockState::Unlocked : UnlockState::Locked;
+    }
+    return UnlockState::Unknown;
 }
 
 }
@@ -251,7 +296,7 @@ void DeviceInformationQuery::startInfoStep(int step)
         if (!isCurrentInfoQuery(generation, process, step)) return;
         const bool success = status == QProcess::NormalExit && code == 0;
         const QString output = QString::fromLocal8Bit(mode == ADB ?
-            process->readAllStandardOutput() : process->readAllStandardError() + process->readAllStandardOutput());
+            process->readAllStandardOutput() : process->readAllStandardError() + '\n' + process->readAllStandardOutput());
         finishInfoStep(success, output);
     });
     ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
@@ -272,11 +317,12 @@ void DeviceInformationQuery::startInfoStep(int step)
     });
     QStringList arguments;
     if (!serial.isEmpty()) arguments << "-s" << serial;
-    const QStringList fastbootVariables = {"product", "current-slot", "unlocked"};
     if (mode == ADB) {
         arguments << "shell" << adbInfoScript();
+    } else if (step < kFastbootVariables.size()) {
+        arguments << "getvar" << kFastbootVariables.at(step);
     } else {
-        arguments << "getvar" << fastbootVariables.at(step);
+        arguments << "oem" << "device-info";
     }
     if (mode == Fastboot)
         FastbootProcessTrace::begin(process, QStringLiteral("device-information"), serial, arguments);
@@ -315,7 +361,7 @@ void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
             });
         return;
     }
-    // 查询超时后不继续 current-slot/unlocked，避免向状态不明的端点追加命令。
+    // 查询超时后不追加命令，避免继续访问状态不明的端点。
     if (interruptedFastboot || transportFailure) {
         qCWarning(AppLogging::monitoring) << "Fastboot 信息查询被中断，停止本轮查询:" << process->arguments();
         publishDetailsFallback();
@@ -326,31 +372,31 @@ void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
         finishAdbInfoQuery(output + QString::fromLocal8Bit(process->readAllStandardOutput()));
         return;
     }
-    QString value;
-    bool found = success;
+    if (step == kFastbootVariables.size()) {
+        // Prefer a successful OEM response over getvar unlocked.
+        const auto unlock = success ? fastbootOemUnlockState(output) : UnlockState::Unknown;
+        if (unlock != UnlockState::Unknown) pendingSnapshot.unlockState = unlock;
+        manager->publishSnapshot(pendingSnapshot);
+        return;
+    }
     if (success) {
-        const QStringList keys = {"product", "current-slot", "unlocked"};
-        const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + keys.at(step) + ":\\s*(.*)$");
-        found = false;
+        const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + kFastbootVariables.at(step) + ":\\s*(.*)$");
         for (const QString &line : output.split('\n')) {
             const auto match = field.match(line.trimmed());
-            if (match.hasMatch()) { value = match.captured(1).trimmed(); found = true; break; }
+            if (!match.hasMatch()) continue;
+            const QString value = match.captured(1).trimmed();
+            if (step == 0) pendingSnapshot.codename = value;
+            else if (step == 1) {
+                if (value == "a") pendingSnapshot.slot = Slot::A;
+                else if (value == "b") pendingSnapshot.slot = Slot::B;
+            } else if (step == 2) {
+                if (value == "yes") pendingSnapshot.unlockState = UnlockState::Unlocked;
+                else if (value == "no") pendingSnapshot.unlockState = UnlockState::Locked;
+            }
+            break;
         }
     }
-    if (found) {
-        if (step == 0 && !value.isEmpty()) pendingSnapshot.codename = value;
-        else if (step == 1) {
-            if (value == "a" || value == "_a") pendingSnapshot.slot = Slot::A;
-            else if (value == "b" || value == "_b") pendingSnapshot.slot = Slot::B;
-        } else if (step == 2) {
-            if (value == "yes")
-                pendingSnapshot.unlockState = UnlockState::Unlocked;
-            else if (value == "no")
-                pendingSnapshot.unlockState = UnlockState::Locked;
-        }
-    }
-    if (step < 2) { startInfoStep(step + 1); return; }
-    manager->publishSnapshot(pendingSnapshot);
+    startInfoStep(step + 1);
 }
 
 void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)
@@ -362,61 +408,28 @@ void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)
         const auto match = propertyLine.match(line);
         if (match.hasMatch()) props.insert(match.captured(1), match.captured(2).trimmed());
     }
-    auto property = [&props](const QStringList &keys, const QString &fallback = QString()) {
-        for (const QString &key : keys) {
-            const QString value = props.value(key);
-            if (!value.isEmpty()) return value;
-        }
-        return fallback;
-    };
-    pendingSnapshot.codename = property({"ro.product.device", "ro.product.odm.device"});
-    if (sections.contains(QStringLiteral("PROPS")) && !props.isEmpty()
-        && (props.contains(QStringLiteral("ro.boot.slot_suffix"))
-            || !sections.value(QStringLiteral("PROPS")).contains(QStringLiteral("[ro.boot.slot_suffix]:")))) {
-        const QString slot = props.value(QStringLiteral("ro.boot.slot_suffix"));
-        if (slot == "a" || slot == "_a") pendingSnapshot.slot = Slot::A;
-        else if (slot == "b" || slot == "_b") pendingSnapshot.slot = Slot::B;
-        else if (slot.isEmpty()) pendingSnapshot.slot = Slot::None;
-    }
-    const QString verified = props.value(QStringLiteral("ro.boot.verifiedbootstate"));
-    if (verified == "orange") pendingSnapshot.unlockState = UnlockState::Unlocked;
-    else if (verified == "green") pendingSnapshot.unlockState = UnlockState::Locked;
-    pendingSnapshot.verifiedBootState = verified;
-    auto singleValue = [&sections](const QString &key, const QString &fallback) {
+    const auto singleValue = [&sections](const QString &key) {
         const QString value = sections.value(key);
-        return value.isEmpty() || value.contains(QLatin1Char('\n')) ? fallback : value;
+        return value.contains(QLatin1Char('\n')) ? QString() : value;
     };
-    const QString kernelVersion = singleValue(QStringLiteral("KERNEL"), QString());
-    const QString selinuxStatus = singleValue(QStringLiteral("SELINUX"),
-        property({"ro.boot.selinux", "ro.build.version.selinux"}));
-    QString buildDate = property({"ro.build.date", "ro.product.build.date", "ro.system.build.date"});
-    const QString version = sections.value(QStringLiteral("VERSION"));
-    if (!version.isEmpty()) {
-        static const QRegularExpression full(QStringLiteral("#\\d+[^\\n]*\\d{2}:\\d{2}:\\d{2}[^\\n]*\\d{4}"));
-        const auto match = full.match(version);
-        buildDate = match.hasMatch() ? match.captured(0).trimmed() : version;
+    pendingSnapshot.serial = serial;
+    pendingSnapshot.model = props.value(QStringLiteral("ro.product.model"));
+    pendingSnapshot.codename = props.value(QStringLiteral("ro.product.device"));
+    pendingSnapshot.androidVersion = props.value(QStringLiteral("ro.build.version.release"));
+    if (!pendingSnapshot.codename.isEmpty()) {
+        const auto key = pendingSnapshot.codename.front().isUpper() ? "ro.build.display.id" : "ro.build.version.incremental";
+        pendingSnapshot.versionInfo = props.value(QLatin1String(key));
     }
-    const QString manufacturer = property({"ro.product.manufacturer", "ro.product.brand", "ro.product.vendor.brand"}, QString());
-    const QString model = property({"ro.product.marketname", "ro.config.marketing_name", "ro.product.model"});
-    const QString miuiVersion = property({"ro.miui.ui.version.name", "ro.miui.ui.version.code"}, QString());
-    const bool isXiaomi = manufacturer.contains(QStringLiteral("xiaomi"), Qt::CaseInsensitive)
-        || manufacturer.contains(QStringLiteral("redmi"), Qt::CaseInsensitive)
-        || model.contains(QStringLiteral("xiaomi"), Qt::CaseInsensitive)
-        || model.contains(QStringLiteral("redmi"), Qt::CaseInsensitive)
-        || miuiVersion.startsWith(QStringLiteral("V"), Qt::CaseInsensitive);
-    // Xiaomi/MIUI exposes the user-facing ROM version in ro.build.version.incremental
-    // (for example V14.0.29.0.TMCCNXM); ro.build.display.id is only the Android
-    // branch/build tag (for example TKQ1.220905.001 test-keys).
-    const QString versionInfo = isXiaomi
-        ? property({"ro.build.version.incremental", "ro.build.version.ota", "ro.miui.build.version", "ro.build.display.id.show", "ro.build.display.id", "ro.build.version.miui"})
-        : property({"ro.build.display.id.show", "ro.build.display.id", "ro.build.version.oplusrom", "ro.build.version.oplusrom.display", "ro.build.version.miui", "ro.build.version.incremental", "ro.build.version.ota"});
-    pendingSnapshot.serial = property({"ro.serialno", "ro.boot.serialno"}, manager->m_deviceSerial);
-    pendingSnapshot.model = model;
-    pendingSnapshot.androidVersion = property({"ro.build.version.release", "ro.product.build.version.release"});
-    pendingSnapshot.versionInfo = versionInfo;
-    pendingSnapshot.buildDate = buildDate;
-    pendingSnapshot.kernelVersion = kernelVersion;
-    pendingSnapshot.cpu = property({"ro.product.board", "ro.board.platform", "ro.hardware", "ro.product.cpu.abi"});
-    pendingSnapshot.selinux = selinuxStatus;
+    pendingSnapshot.unlockState = adbUnlockState(props);
+    const QString slot = props.value(QStringLiteral("ro.boot.slot_suffix"));
+    if (slot == "_a") pendingSnapshot.slot = Slot::A;
+    else if (slot == "_b") pendingSnapshot.slot = Slot::B;
+    pendingSnapshot.kernelVersion = singleValue(QStringLiteral("KERNEL"));
+    const QString selinux = singleValue(QStringLiteral("SELINUX"));
+    for (const QString &status : {QStringLiteral("Enforcing"), QStringLiteral("Permissive"), QStringLiteral("Disabled")}) {
+        if (selinux.compare(status, Qt::CaseInsensitive) == 0) pendingSnapshot.selinux = status;
+    }
+    pendingSnapshot.buildDate = adbBuildDate(sections.value(QStringLiteral("VERSION")));
+    pendingSnapshot.cpu = adbCpuCode(sections.value(QStringLiteral("CPU")));
     manager->publishSnapshot(pendingSnapshot);
 }

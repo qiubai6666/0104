@@ -825,7 +825,8 @@ private slots:
         QTest::addColumn<QString>("value"); QTest::addColumn<int>("exitCode"); QTest::addColumn<QString>("expected");
         QTest::newRow("failed-empty") << "" << 1 << QStringLiteral("未知");
         QTest::newRow("failed-output") << "_a" << 1 << QStringLiteral("未知");
-        QTest::newRow("successful-empty") << "" << 0 << QStringLiteral("无");
+        QTest::newRow("successful-empty") << "" << 0 << QStringLiteral("未知");
+        QTest::newRow("bare-letter") << "a" << 0 << QStringLiteral("未知");
         QTest::newRow("valid-b") << "_b" << 0 << "b";
         QTest::newRow("invalid") << "orange" << 0 << QStringLiteral("未知");
         QTest::newRow("multiline") << "_a\n_b" << 0 << QStringLiteral("未知");
@@ -850,18 +851,89 @@ private slots:
         QCOMPARE(compact(manager->deviceSnapshot()), snapshot("beta", "b", QStringLiteral("未知")));
     }
     void adbUnlockValues_data() {
-        QTest::addColumn<QString>("value"); QTest::addColumn<int>("code"); QTest::addColumn<QString>("expected");
-        QTest::newRow("orange") << "orange" << 0 << QStringLiteral("已解锁");
-        QTest::newRow("green") << "green" << 0 << QStringLiteral("未解锁");
-        QTest::newRow("empty") << "" << 0 << QStringLiteral("未知");
-        QTest::newRow("unrecognized") << "yellow" << 0 << QStringLiteral("未知");
-        QTest::newRow("failed") << "orange" << 1 << QStringLiteral("未知");
+        QTest::addColumn<QString>("unlocked"); QTest::addColumn<QString>("flashLocked");
+        QTest::addColumn<int>("code"); QTest::addColumn<QString>("expected");
+        QTest::newRow("primary-unlocked-wins") << "1" << "1" << 0 << QStringLiteral("已解锁");
+        QTest::newRow("primary-locked-wins") << "0" << "0" << 0 << QStringLiteral("未解锁");
+        QTest::newRow("fallback-unlocked") << "" << "0" << 0 << QStringLiteral("已解锁");
+        QTest::newRow("fallback-locked") << "unsupported" << "1" << 0 << QStringLiteral("未解锁");
+        QTest::newRow("verified-boot-does-not-substitute") << "" << "" << 0 << QStringLiteral("未知");
+        QTest::newRow("failed") << "1" << "0" << 1 << QStringLiteral("未知");
     }
     void adbUnlockValues() {
-        QFETCH(QString, value); QFETCH(int, code); QFETCH(QString, expected);
-        setting("ro.boot.verifiedbootstate.value", value); setting("getprop.code", code);
+        QFETCH(QString, unlocked); QFETCH(QString, flashLocked); QFETCH(int, code); QFETCH(QString, expected);
+        setting("ro.boot.unlocked.value", unlocked);
+        setting("ro.boot.flash.locked.value", flashLocked);
+        setting("getprop.code", code);
         select(); QTRY_COMPARE(compact(manager->deviceSnapshot()), code == 0 ? snapshot("alpha", "a", expected)
             : snapshot(QStringLiteral("未知"), QStringLiteral("未知"), expected));
+    }
+    void fastbootOemUnlockValues_data() {
+        QTest::addColumn<QString>("oemOutput"); QTest::addColumn<int>("oemExitCode");
+        QTest::addColumn<QString>("getvarValue"); QTest::addColumn<QString>("expected");
+        QTest::newRow("oem-unlocked-wins") << "(bootloader) Device unlocked: true" << 0
+            << "no" << QStringLiteral("已解锁");
+        QTest::newRow("oem-locked-wins") << "Device unlocked: false" << 0
+            << "yes" << QStringLiteral("未解锁");
+        QTest::newRow("oem-only") << "Device unlocked: true" << 0 << "" << QStringLiteral("已解锁");
+        QTest::newRow("unrelated-field") << "(bootloader) Device critical unlocked: true" << 0
+            << "no" << QStringLiteral("未解锁");
+        QTest::newRow("failed-oem-output") << "Device unlocked: true" << 1
+            << "no" << QStringLiteral("未解锁");
+        QTest::newRow("unsupported") << "FAILED (remote: 'unknown command')" << 1
+            << "" << QStringLiteral("未知");
+    }
+    void fastbootOemUnlockValues() {
+        QFETCH(QString, oemOutput); QFETCH(int, oemExitCode); QFETCH(QString, getvarValue); QFETCH(QString, expected);
+        setting("device-info.value", oemOutput); setting("device-info.code", oemExitCode);
+        setting("unlocked.value", "(bootloader) unlocked: " + getvarValue);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("alpha", "a", expected));
+        QCOMPARE(commandCount("fastboot", "getvar"), 3);
+        QCOMPARE(commandCount("fastboot", "oem"), 1);
+        QVERIFY(audit().join('\n').contains(QStringLiteral("\"-s\",\"first\",\"oem\",\"device-info\"")));
+    }
+    void adbUsesVioletIdentityAndVersionSources_data() {
+        QTest::addColumn<QString>("codename"); QTest::addColumn<QString>("displayId");
+        QTest::addColumn<QString>("incremental"); QTest::addColumn<QString>("expected");
+        QTest::newRow("uppercase") << "Alpha" << "display" << "incremental" << "display";
+        QTest::newRow("lowercase") << "alpha" << "display" << "incremental" << "incremental";
+        QTest::newRow("empty-codename") << "" << "display" << "incremental" << "";
+        QTest::newRow("no-version-fallback") << "alpha" << "display" << "" << "";
+    }
+    void adbUsesVioletIdentityAndVersionSources() {
+        QFETCH(QString, codename); QFETCH(QString, displayId); QFETCH(QString, incremental); QFETCH(QString, expected);
+        setting("getprop.value", QStringLiteral("[ro.serialno]: [physical-serial]\n"
+            "[ro.product.model]: [Model number]\n[ro.product.marketname]: [Marketing name]\n"
+            "[ro.product.device]: [%1]\n[ro.product.odm.device]: [odm]\n"
+            "[ro.build.version.release]: [17]\n[ro.build.display.id]: [%2]\n"
+            "[ro.build.version.incremental]: [%3]\n").arg(codename, displayId, incremental));
+        select();
+        QTRY_VERIFY(manager->deviceSnapshot().ready);
+        const auto result = manager->deviceSnapshot();
+        QCOMPARE(result.serial, QStringLiteral("first"));
+        QCOMPARE(result.model, QStringLiteral("Model number"));
+        QCOMPARE(result.codename, codename);
+        QCOMPARE(result.androidVersion, QStringLiteral("17"));
+        QCOMPARE(result.versionInfo, expected);
+        QCOMPARE(commandCount("adb", "shell"), 1);
+    }
+    void adbUsesCpuHardwareAndKernelBuildLine() {
+        setting("proc.version.value", "Linux version 6.1 #2 SMP no timestamp\nignored");
+        setting("proc.cpuinfo.value", "processor: SM9999\nHardware : Mediatek mt6989\nHardware : SM8888");
+        setting("getenforce.value", "permissive");
+        select();
+        QTRY_VERIFY(manager->deviceSnapshot().ready);
+        QCOMPARE(manager->deviceSnapshot().cpu, QStringLiteral("MT6989"));
+        QCOMPARE(manager->deviceSnapshot().buildDate, QStringLiteral("#2 SMP no timestamp"));
+        QCOMPARE(manager->deviceSnapshot().selinux, QStringLiteral("Permissive"));
+        setting("proc.cpuinfo.value", "processor: SM9999\nHardware : Generic");
+        setting("proc.version.code", 1); setting("getenforce.value", "unexpected");
+        manager->updateDeviceInfo();
+        QTRY_VERIFY(!manager->m_information->active());
+        QVERIFY(manager->deviceSnapshot().cpu.isEmpty());
+        QVERIFY(manager->deviceSnapshot().buildDate.isEmpty());
+        QVERIFY(manager->deviceSnapshot().selinux.isEmpty());
     }
     void serialSelectionIsStableAndRejectsOfflineDevices() {
         manager->m_probe->scope = DeviceProbe::Scope::AdbOnly;
@@ -1497,7 +1569,7 @@ private slots:
     }
     void extendedTimeoutDoesNotReuseRunningProcess_data() {
         QTest::addColumn<QString>("command");
-        for (const QString &command : QStringList{"getprop", "uname", "getenforce", "proc.version"})
+        for (const QString &command : QStringList{"getprop", "uname", "getenforce", "proc.version", "proc.cpuinfo"})
             QTest::newRow(qPrintable(command)) << command;
     }
     void extendedTimeoutDoesNotReuseRunningProcess() {
@@ -1510,15 +1582,17 @@ private slots:
         const QString info = extendedText(manager->deviceSnapshot());
         const bool propsReady = command != "getprop";
         const bool kernelReady = propsReady && command != "uname";
-        const bool selinuxReady = command == "proc.version";
+        const bool buildDateReady = command == "proc.cpuinfo";
+        const bool selinuxReady = command == "proc.version" || buildDateReady;
         QVERIFY(info.contains(QStringLiteral("设备代号：") +
             (propsReady ? QStringLiteral("alpha") : QStringLiteral("未知")) + '\n'));
         QVERIFY(info.contains(QStringLiteral("内核版本：") +
             (kernelReady ? QStringLiteral("6.1.0-orange") : QStringLiteral("未知")) + '\n'));
         QVERIFY(info.contains(QStringLiteral("SELinux：") +
-            (selinuxReady ? QStringLiteral("宽容模式") : propsReady ? QStringLiteral("严格模式") : QStringLiteral("未知"))));
+            (selinuxReady ? QStringLiteral("宽容模式") : QStringLiteral("未知"))));
         QVERIFY(info.contains(QStringLiteral("构建日期：") +
-            (propsReady ? QStringLiteral("Mon Oct  6 10:00:00 CST 2026") : QStringLiteral("未知")) + '\n'));
+            (buildDateReady ? QStringLiteral("#1 SMP Tue Oct 6 10:00:00 CST 2026") : QStringLiteral("未知")) + '\n'));
+        QVERIFY(manager->deviceSnapshot().cpu.isEmpty());
         QTest::qWait(200);
         QCOMPARE(extendedText(manager->deviceSnapshot()), info);
         QTRY_COMPARE(manager->m_information->process->state(), QProcess::NotRunning);
@@ -1619,14 +1693,14 @@ private slots:
     }
     void missingSnapshotFieldsUseEmptyValues() {
         setting("getprop.code", 1); setting("uname.code", 1);
-        setting("getenforce.code", 1); setting("proc.version.code", 1);
+        setting("getenforce.code", 1); setting("proc.version.code", 1); setting("proc.cpuinfo.code", 1);
         select(); QTRY_VERIFY(!manager->m_information->active());
         const auto s = manager->deviceSnapshot();
         QVERIFY(s.ready);
         QCOMPARE(s.targetSerial, QStringLiteral("first"));
         QVERIFY(s.model.isEmpty()); QVERIFY(s.codename.isEmpty());
         QVERIFY(s.androidVersion.isEmpty()); QVERIFY(s.kernelVersion.isEmpty());
-        QVERIFY(s.selinux.isEmpty());
+        QVERIFY(s.selinux.isEmpty()); QVERIFY(s.cpu.isEmpty());
         QCOMPARE(s.slot, DeviceManager::Slot::Unknown);
         QCOMPARE(s.unlockState, DeviceManager::UnlockState::Unknown);
     }
@@ -1727,7 +1801,7 @@ private slots:
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("A/B 分区"))->text(),
                  QStringLiteral("a"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("CPU 代号"))->text(),
-                 QStringLiteral("kalama"));
+                 QStringLiteral("SM8650"));
         QCOMPARE(window.detailsValueLabels.value(QStringLiteral("操作系统"))->text(),
                  QStringLiteral("Android 16"));
         const QString kernel = window.detailsValueLabels.value(QStringLiteral("内核版本"))->text();
@@ -1905,7 +1979,8 @@ int helperMain(QCoreApplication &app) {
             {"ro.serialno", serial}, {"ro.product.model", second ? "Model B" : "Model A"},
             {"ro.product.device", second ? "beta" : "alpha"},
             {"ro.build.version.release", second ? "17" : "16"}, {"ro.boot.verifiedbootstate", "orange"},
-            {"ro.build.display.id", second ? "OrangeOS-17" : "OrangeOS-16"},
+            {"ro.boot.unlocked", "1"}, {"ro.boot.flash.locked", ""},
+            {"ro.build.version.incremental", second ? "OrangeOS-17" : "OrangeOS-16"},
             {"ro.build.date", "Mon Oct  6 10:00:00 CST 2026"}, {"ro.boot.slot_suffix", "_a"},
             {"ro.soc.manufacturer", "Qualcomm"}, {"ro.board.platform", "sm8650"},
             {"ro.product.board", "kalama"}, {"ro.boot.selinux", "Enforcing"}
@@ -1917,11 +1992,12 @@ int helperMain(QCoreApplication &app) {
             propsDelay = qMax(propsDelay, object.value(item.first + ".delay").toInt());
         }
         props = object.value("getprop.value").toString(props);
-        const QStringList keys{"getprop", "uname", "getenforce", "proc.version"};
-        const QStringList markers{"PROPS", "KERNEL", "SELINUX", "VERSION"};
+        const QStringList keys{"getprop", "uname", "getenforce", "proc.version", "proc.cpuinfo"};
+        const QStringList markers{"PROPS", "KERNEL", "SELINUX", "VERSION", "CPU"};
         const QStringList values{props, object.value("uname.value").toString("6.1.0-orange"),
             object.value("getenforce.value").toString("Permissive"),
-            object.value("proc.version.value").toString("Linux version 6.1.0-orange #1 SMP Tue Oct 6 10:00:00 CST 2026")};
+            object.value("proc.version.value").toString("Linux version 6.1.0-orange #1 SMP Tue Oct 6 10:00:00 CST 2026"),
+            object.value("proc.cpuinfo.value").toString("processor: 0\nHardware : Qualcomm SM8650")};
         std::function<void(int)> run;
         run = [&](int step) {
             if (step == keys.size()) { std::puts("__ORANGE_INFO_END__"); app.exit(0); return; }
@@ -1965,10 +2041,11 @@ int helperMain(QCoreApplication &app) {
     else if (key == "current-slot") value = "a";
     else if (key == "ro.boot.verifiedbootstate") value = "orange";
     else if (key == "unlocked") value = "yes";
-    if (base == "fastboot") value = "(bootloader) " + key + ": " + value;
+    if (base == "fastboot") value = key == "device-info" ? "FAILED (remote: 'unknown command')"
+        : "(bootloader) " + key + ": " + value;
     value = object.value(key + ".value").toString(value);
     const int delay = object.value(key + ".delay").toInt();
-    const int code = object.value(key + ".code").toInt();
+    const int code = object.value(key + ".code").toInt(key == "device-info" ? 1 : 0);
     const bool useStderr = base == "fastboot" && !object.value(key + ".stdout").toBool();
     QTimer::singleShot(delay, &app, [&app, useStderr, value, code]() {
         const QByteArray bytes = value.toLocal8Bit();

@@ -24,7 +24,7 @@ inline QString unlock(const DeviceManager::DeviceSnapshot &snapshot,
     switch (snapshot.unlockState) {
     case DeviceManager::UnlockState::Unlocked: return QStringLiteral("已解锁");
     case DeviceManager::UnlockState::Locked: return QStringLiteral("未解锁");
-    default: return value(snapshot.verifiedBootState, missing);
+    default: return missing;
     }
 }
 inline QString selinux(const QString &status)
