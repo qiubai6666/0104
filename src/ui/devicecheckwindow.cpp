@@ -1268,7 +1268,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
         return;
     }
 
-    // 登记会话后停止启动新的 Fastboot 属性批次，已有查询自然退出。
+    // 登记 CMD 会话，启动终端前等待已有 Fastboot 属性查询自然退出。
     if (!manager->beginConsoleSession(this)) {
         updateUIForMode(manager->currentMode());
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用",

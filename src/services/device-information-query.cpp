@@ -221,7 +221,8 @@ void DeviceInformationQuery::updateDeviceInfo()
 {
     if (manager->paused() || manager->draining() || manager->m_currentMode == None) return;
     if (manager->m_currentMode == Fastboot
-        && (manager->consoleSessionActive() || manager->m_faultedFastbootSerials.contains(manager->m_deviceSerial)
+        && ((manager->consoleSessionActive() && manager->m_snapshot.ready)
+            || manager->m_faultedFastbootSerials.contains(manager->m_deviceSerial)
             || (manager->m_fullModeRefCount == 0 && manager->hasMonitoringRequests()))) return;
     // 所有外部 fastboot 都应让路，不依赖是否从本应用打开 CMD。
     if (manager->externalFastbootRunning()) return;

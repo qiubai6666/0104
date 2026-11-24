@@ -1043,6 +1043,38 @@ private slots:
         QVERIFY(!manager->m_information->waitingForFastbootResponse);
         QCOMPARE(queryCount("product"), 1);
     }
+    void openCmdPopulatesFastbootInfoAfterModeSwitch_data() {
+        QTest::addColumn<bool>("runCommand");
+        QTest::newRow("idle-prompt") << false;
+        QTest::newRow("after-fastboot-command") << true;
+    }
+    void openCmdPopulatesFastbootInfoAfterModeSwitch() {
+        QFETCH(bool, runCommand);
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+        QTRY_VERIFY(manager->deviceSnapshot().ready && manager->currentMode() == DeviceManager::ADB);
+        QObject owner;
+        QVERIFY(manager->beginConsoleSession(&owner));
+        QProcess command;
+        if (runCommand) {
+            setting("version.delay", 1800);
+            command.setWorkingDirectory(fixturePath);
+            command.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "getvar", "version"});
+            QTRY_VERIFY(manager->m_console->externalPaused());
+        }
+        setting("mode", "fastboot");
+        setting("product.value", "product: fuxi");
+        if (runCommand) {
+            manager->checkDeviceStatus();
+            QVERIFY(manager->paused());
+            QCOMPARE(queryCount("product"), 0);
+            QTRY_COMPARE(command.state(), QProcess::NotRunning);
+            QCOMPARE(command.exitCode(), 0);
+        }
+        QTRY_COMPARE(manager->deviceSnapshot().mode, DeviceManager::Fastboot);
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("fuxi"));
+        QCOMPARE(queryCount("product"), 1);
+        QVERIFY(manager->consoleSessionActive());
+    }
     void cmdAwaitsNonProductQueryAndSuppressesNewBatches() {
         setting("current-slot.delay", 550);
         select(DeviceManager::Fastboot);
