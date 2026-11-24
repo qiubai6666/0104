@@ -170,27 +170,35 @@ void DeviceManager::pauseMonitoring()
                                      QStringLiteral("drain-start"));
     m_runState = RunState::Paused;
     m_information->refreshClock.invalidate();
-    // 先阻止回调启动下一条命令，再让正在进行的 USB 事务自然结束。
+    // 停止发布本轮结果，等待已启动的 USB 查询自然结束。
     // 不能把 kill() 后进程退出当作设备端协议已经恢复。
     m_probe->suspend();
     m_information->suspend();
     const quint64 generation = ++m_drainGeneration;
     beginDrain();
-    const QVector<QPointer<QProcess>> processes{m_information->process, m_probe->fastbootProcess, m_probe->adbProcess};
+    const auto infoProcesses = m_information->processes();
+    auto processes = infoProcesses;
+    processes << m_probe->fastbootProcess << m_probe->adbProcess;
     const bool fastbootInfo = m_information->mode == Fastboot;
     const int drainMs = environmentTimeout("ORANGE_DEVICE_DRAIN_MS", 1500);
     AsyncProcess::waitForStopped(processes, this, drainMs,
-        [this, processes, generation, fastbootInfo](bool drained) {
+        [this, processes, generation, fastbootInfo, infoProcesses](bool drained) {
         if (generation != m_drainGeneration) return;
         if (!drained) {
             for (const auto &process : processes) {
                 if (!process || process->state() == QProcess::NotRunning) continue;
-                if (process == m_probe->fastbootProcess || (process == m_information->process && fastbootInfo)) {
+                if (process == m_probe->fastbootProcess || (infoProcesses.contains(process) && fastbootInfo)) {
                     rejectHandoff();
+                    if (fastbootInfo && infoProcesses.contains(process)) {
+                        // Decline this handoff, keep the query and its final USB response alive.
+                        FastbootDiagnostics::recordEvent(QStringLiteral("device-monitor"), m_information->serial,
+                                                         QStringLiteral("handoff-waiting-for-information"));
+                        continue;
+                    }
                     FastbootProcessTrace::finish(process, QString::fromLocal8Bit(
                         process->readAllStandardError() + process->readAllStandardOutput()),
                         QStringLiteral("handoff-timeout"));
-                    markFastbootInfoFault(process == m_information->process ? m_information->serial : m_deviceSerial,
+                    markFastbootInfoFault(infoProcesses.contains(process) ? m_information->serial : m_deviceSerial,
                                           QStringLiteral("handoff-timeout"));
                     qCWarning(AppLogging::monitoring) << "Fastboot 检测未能自然结束，停止本次刷写交接:" << process->arguments();
                 }
@@ -198,7 +206,7 @@ void DeviceManager::pauseMonitoring()
             }
         }
         // Keep the gate closed until actual process exit, including after kill().
-        AsyncProcess::waitForStopped(processes, this, -1, [this, processes, generation, fastbootInfo](bool) {
+        AsyncProcess::waitForStopped(processes, this, -1, [this, processes, generation, fastbootInfo, infoProcesses](bool) {
             if (generation != m_drainGeneration) return;
             for (const auto &process : processes) {
                 if (!process || !FastbootProcessTrace::isOpen(process)) continue;
@@ -207,7 +215,7 @@ void DeviceManager::pauseMonitoring()
                 FastbootProcessTrace::finish(process, output);
                 if (FastbootDiagnostics::isTransportFailure(output)) {
                     rejectHandoff();
-                    markFastbootInfoFault(process == m_information->process && fastbootInfo ? m_information->serial : m_deviceSerial,
+                    markFastbootInfoFault(infoProcesses.contains(process) && fastbootInfo ? m_information->serial : m_deviceSerial,
                                           QStringLiteral("handoff-transport-failure"));
                 }
             }
@@ -706,6 +714,15 @@ bool DeviceManager::isCurrentProbe(QProcess *process) const
 bool DeviceManager::beginConsoleSession(QObject *owner)
 {
     return m_console->beginConsoleSession(owner);
+}
+
+void DeviceManager::whenConsoleInformationReady(QObject *context, std::function<void(bool)> completed)
+{
+    if (m_information->mode != Fastboot || m_information->released()) {
+        completed(true);
+        return;
+    }
+    AsyncProcess::waitForStopped(m_information->processes(), context, 3000, std::move(completed));
 }
 
 void DeviceManager::endConsoleSession(QObject *owner)

@@ -1268,7 +1268,7 @@ void DeviceCheckWindow::onOpenCmdClicked()
         return;
     }
 
-    // 打开 CMD 只登记窗口占用，不暂停检测；终端真正执行 fastboot 时才让路。
+    // 登记会话后停止启动新的 Fastboot 属性批次，已有查询自然退出。
     if (!manager->beginConsoleSession(this)) {
         updateUIForMode(manager->currentMode());
         UIHelper::showCenteredMessageBox(QMessageBox::Warning, "设备通道占用",
@@ -1309,7 +1309,16 @@ void DeviceCheckWindow::onOpenCmdClicked()
     ProcessManager::connectBusiness(process, &QProcess::started, this, [process, serial] {
         qCDebug(AppLogging::devices) << "CMD已启动，PID:" << process->processId() << "ANDROID_SERIAL:" << serial;
     });
-    process->start("cmd.exe", QStringList() << "/d" << "/c" << "CMD.bat");
+    manager->whenConsoleInformationReady(this, [this, process](bool ready) {
+        if (cmdProcess != process) return;
+        if (!ready) {
+            finishCmdSession(process);
+            UIHelper::showCenteredMessageBox(QMessageBox::Information, QStringLiteral("设备信息查询中"),
+                QStringLiteral("Fastboot 查询仍在运行，请稍后再打开 CMD。"), this);
+            return;
+        }
+        process->start("cmd.exe", QStringList() << "/d" << "/c" << "CMD.bat");
+    });
 }
 
 void DeviceCheckWindow::finishCmdSession(QProcess *process)

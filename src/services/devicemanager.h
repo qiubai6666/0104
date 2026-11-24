@@ -148,9 +148,9 @@ public:
                                int timeoutMs = 1500);
     // Commands must wait for an outstanding monitor drain before using USB.
     void whenChannelsReady(QObject *context, std::function<void(bool)> completed);
-    // 应用内 CMD 窗口打开期间只限制并发窗口；检测照常运行，终端真正执行
-    // fastboot 时由活动监控临时让路，命令结束后自动恢复。
+    // CMD 会话保留连接检测，暂停新 Fastboot 属性批次。
     bool beginConsoleSession(QObject *owner);
+    void whenConsoleInformationReady(QObject *context, std::function<void(bool)> completed);
     void endConsoleSession(QObject *owner = nullptr);
     bool consoleSessionActive() const;
 

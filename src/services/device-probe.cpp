@@ -92,7 +92,8 @@ void DeviceProbe::checkDeviceStatus()
         return;
     }
     // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
-    if (manager->m_currentMode == Fastboot && manager->m_information->active()) {
+    if (manager->m_currentMode == Fastboot && manager->m_information->active()
+        && !manager->m_information->waitingForFastbootResponse) {
         return;
     }
     // 上一次被看门狗强杀的进程可能仍在退出（ClosingState），

@@ -3,7 +3,7 @@
 
 #include "devicemanager.h"
 
-// A target-bound information chain with one owner for its timers and process.
+// A target-bound information chain with one owner for its timers and child processes.
 class DeviceInformationQuery final : public QObject {
 public:
     using DeviceMode = DeviceManager::DeviceMode;
@@ -17,7 +17,9 @@ public:
     explicit DeviceInformationQuery(DeviceManager *manager);
     ~DeviceInformationQuery() override;
     bool active() const { return state != State::Idle; }
-    bool released() const { return process->state() == QProcess::NotRunning; }
+    bool released() const;
+    QVector<QPointer<QProcess>> processes() const;
+    bool waitingForFastbootResponse = false;
     void suspend();
     void complete();
     bool cancelInfoQuery();
@@ -40,6 +42,12 @@ public:
     int step = 0;
     DeviceSnapshot pendingSnapshot;
 private:
+    void startFastbootBatch();
+    void collectFastbootResult(int index, QProcess *child, quint64 batchGeneration, bool success);
+    void applyFastbootValue(int index, const QString &output);
+    QVector<QProcess *> extraProcesses;
+    QStringList batchResults;
+    int outstanding = 0;
     DeviceManager *manager;
 };
 #endif

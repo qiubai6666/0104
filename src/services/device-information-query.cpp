@@ -120,7 +120,21 @@ DeviceInformationQuery::DeviceInformationQuery(DeviceManager *manager)
 DeviceInformationQuery::~DeviceInformationQuery()
 {
     stepTimer->stop(); watchdog->stop();
-    AsyncProcess::dispose(process);
+    for (const auto &child : processes()) AsyncProcess::dispose(child);
+}
+
+QVector<QPointer<QProcess>> DeviceInformationQuery::processes() const
+{
+    QVector<QPointer<QProcess>> children{process};
+    for (auto *child : extraProcesses) children.append(child);
+    return children;
+}
+
+bool DeviceInformationQuery::released() const
+{
+    for (const auto &child : processes())
+        if (child->state() != QProcess::NotRunning) return false;
+    return true;
 }
 
 void DeviceInformationQuery::suspend()
@@ -128,7 +142,7 @@ void DeviceInformationQuery::suspend()
     ++generation;
     stepTimer->stop(); watchdog->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
-    ProcessManager::disconnectBusiness(process);
+    for (const auto &child : processes()) ProcessManager::disconnectBusiness(child);
 }
 
 void DeviceInformationQuery::complete()
@@ -140,24 +154,20 @@ void DeviceInformationQuery::complete()
 
 bool DeviceInformationQuery::cancelInfoQuery()
 {
-    ++generation;
+    suspend();
     state = State::Idle;
-    stepTimer->stop();
-    watchdog->stop();
-    disconnect(stepTimer, nullptr, this, nullptr);
-    ProcessManager::disconnectBusiness(process);
-    if (mode == Fastboot) {
-        const QString output = QString::fromLocal8Bit(
-            process->readAllStandardError() + process->readAllStandardOutput());
-        if (manager->m_currentMode == Fastboot && manager->m_deviceSerials.contains(serial)
-            && (process->state() != QProcess::NotRunning || FastbootDiagnostics::isTransportFailure(output)))
-            manager->markFastbootInfoFault(serial, QStringLiteral("query-cancelled"));
-        FastbootProcessTrace::finish(process, output, QStringLiteral("query-cancelled"));
+    waitingForFastbootResponse = false;
+    const bool stillConnected = mode == Fastboot && manager->m_currentMode == Fastboot
+        && manager->m_deviceSerials.contains(serial);
+    for (const auto &child : processes()) {
+        if (FastbootProcessTrace::isOpen(child)) {
+            const QString output = QString::fromLocal8Bit(child->readAllStandardError() + child->readAllStandardOutput());
+            FastbootProcessTrace::finish(child, output, QStringLiteral("query-cancelled"));
+        }
+        // Retire results from a hidden window or old selection without interrupting its USB transaction.
+        if (!stillConnected && child->state() != QProcess::NotRunning) child->kill();
     }
-    if (process->state() != QProcess::NotRunning) {
-        process->kill();
-    }
-    return process->state() == QProcess::NotRunning;
+    return released();
 }
 
 void DeviceInformationQuery::publishDetailsFallback()
@@ -183,15 +193,10 @@ void DeviceInformationQuery::onInfoWatchdog()
         finishInfoStep(false, QString());
         return;
     }
-    if (mode == Fastboot) {
-        manager->markFastbootInfoFault(serial, QStringLiteral("information-watchdog-timeout"));
-        FastbootProcessTrace::finish(process, QString::fromLocal8Bit(
-            process->readAllStandardError() + process->readAllStandardOutput()),
-            QStringLiteral("information-watchdog-timeout"));
-    }
-    qCWarning(AppLogging::monitoring) << "设备信息查询超时，发布未知快照并等待下一轮重试";
-    cancelInfoQuery();
-    publishDetailsFallback();
+    // A slow bootloader can still own the USB transaction. Let this batch finish.
+    // Resume connection enumeration so a physically removed device can be retired.
+    waitingForFastbootResponse = true;
+    manager->setDetectionWarning(QStringLiteral("正在等待 Fastboot 设备信息响应"));
 }
 
 bool DeviceInformationQuery::isCurrentInfoQuery(quint64 generation, QProcess *process, int step) const
@@ -216,7 +221,7 @@ void DeviceInformationQuery::updateDeviceInfo()
 {
     if (manager->paused() || manager->draining() || manager->m_currentMode == None) return;
     if (manager->m_currentMode == Fastboot
-        && (manager->m_faultedFastbootSerials.contains(manager->m_deviceSerial)
+        && (manager->consoleSessionActive() || manager->m_faultedFastbootSerials.contains(manager->m_deviceSerial)
             || (manager->m_fullModeRefCount == 0 && manager->hasMonitoringRequests()))) return;
     // 所有外部 fastboot 都应让路，不依赖是否从本应用打开 CMD。
     if (manager->externalFastbootRunning()) return;
@@ -228,14 +233,13 @@ void DeviceInformationQuery::updateDeviceInfo()
     }
     // Polling checks connectivity, but must not interrupt a slow property query.
     if (active() && mode == manager->m_currentMode && serial == manager->m_deviceSerial) return;
+    if (state == State::WaitingForPrevious) return;
     pendingSnapshot = {};
     // 新查询开始前确保旧 getvar 已退出；否则宁可推迟，也不叠加 USB 命令。
     if (!cancelInfoQuery()) {
         const quint64 generation = this->generation;
         state = State::WaitingForPrevious;
-        mode = manager->m_currentMode;
-        serial = manager->m_deviceSerial;
-        AsyncProcess::waitForStopped({process}, this, 1000, [this, generation](bool ready) {
+        AsyncProcess::waitForStopped(processes(), this, -1, [this, generation](bool ready) {
             if (generation != this->generation) return;
             state = State::Idle;
             if (ready) updateDeviceInfo();
@@ -248,22 +252,13 @@ void DeviceInformationQuery::updateDeviceInfo()
     serial = manager->m_deviceSerial;
     watchdog->start(environmentTimeout("ORANGE_DEVICE_INFO_TIMEOUT_MS",
         manager->m_currentMode == Fastboot ? kInfoWatchdogFastbootMs : kInfoWatchdogAdbMs));
-    startInfoStep(0);
+    if (mode == Fastboot) startFastbootBatch();
+    else startInfoStep(0);
 }
 
 void DeviceInformationQuery::startInfoStep(int step)
 {
     if (!active()) return;
-    if (mode == Fastboot
-        && (manager->m_faultedFastbootSerials.contains(serial)
-            || (manager->m_fullModeRefCount == 0 && manager->hasMonitoringRequests()))) {
-        publishDetailsFallback();
-        return;
-    }
-    if (mode == Fastboot && manager->externalFastbootRunning()) {
-        publishDetailsFallback();
-        return;
-    }
     if (manager->paused() || manager->m_currentMode != mode || manager->m_deviceSerial != serial) {
         // 模式/目标已变化：不能让 active 标志永久挡住后续查询。
         state = State::Idle;
@@ -276,17 +271,10 @@ void DeviceInformationQuery::startInfoStep(int step)
     if (this->process->state() != QProcess::NotRunning) {
         state = State::WaitingForPrevious;
         const quint64 generation = this->generation;
-        const bool interruptedFastboot = mode == Fastboot;
-        if (interruptedFastboot) {
-            manager->markFastbootInfoFault(serial, QStringLiteral("information-step-overlap"));
-            FastbootProcessTrace::finish(this->process, QString::fromLocal8Bit(
-                this->process->readAllStandardError() + this->process->readAllStandardOutput()),
-                QStringLiteral("information-step-overlap"));
-        }
         this->process->kill();
-        AsyncProcess::waitForStopped({this->process}, this, 1000, [this, generation, step, interruptedFastboot](bool ready) {
+        AsyncProcess::waitForStopped({this->process}, this, 1000, [this, generation, step](bool ready) {
             if (generation != this->generation || manager->paused()) return;
-            if (ready && !interruptedFastboot) startInfoStep(step);
+            if (ready) startInfoStep(step);
             else publishDetailsFallback();
         });
         return;
@@ -302,18 +290,12 @@ void DeviceInformationQuery::startInfoStep(int step)
             [this, process, generation, step](int code, QProcess::ExitStatus status) {
         if (!isCurrentInfoQuery(generation, process, step)) return;
         const bool success = status == QProcess::NormalExit && code == 0;
-        const QString output = QString::fromLocal8Bit(mode == ADB ?
-            process->readAllStandardOutput() : process->readAllStandardError() + '\n' + process->readAllStandardOutput());
+        const QString output = QString::fromLocal8Bit(process->readAllStandardOutput());
         finishInfoStep(success, output);
     });
     ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process, generation, step](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && isCurrentInfoQuery(generation, process, step)) {
-            if (mode == Fastboot) {
-                FastbootProcessTrace::finish(process, process->errorString(), QStringLiteral("start-failed"));
-                publishDetailsFallback();
-                return;
-            }
             finishInfoStep(false, QString());
         }
     });
@@ -324,86 +306,108 @@ void DeviceInformationQuery::startInfoStep(int step)
     });
     QStringList arguments;
     if (!serial.isEmpty()) arguments << "-s" << serial;
-    if (mode == ADB) {
-        arguments << "shell" << adbInfoScript();
-    } else if (step < kFastbootVariables.size()) {
-        arguments << "getvar" << kFastbootVariables.at(step);
-    } else {
-        arguments << "oem" << "device-info";
-    }
-    if (mode == Fastboot)
-        FastbootProcessTrace::begin(process, QStringLiteral("device-information"), serial, arguments);
+    arguments << "shell" << adbInfoScript();
     stepTimer->start();
-    process->start(mode == ADB ? ResourceExtractor::getAdbPath() : ResourceExtractor::getFastbootPath(), arguments);
+    process->start(ResourceExtractor::getAdbPath(), arguments);
 }
 
 void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
 {
-    const bool interruptedFastboot = mode == Fastboot
-        && process->state() != QProcess::NotRunning;
-    const bool transportFailure = mode == Fastboot
-        && FastbootDiagnostics::isTransportFailure(output);
-    if (mode == Fastboot) {
-        FastbootProcessTrace::finish(process, output,
-            interruptedFastboot ? QStringLiteral("information-command-timeout") : QString());
-        if (interruptedFastboot || transportFailure)
-            manager->markFastbootInfoFault(serial, interruptedFastboot
-                ? QStringLiteral("information-command-timeout")
-                : FastbootDiagnostics::failureName(FastbootDiagnostics::classify(output)));
-    }
     stepTimer->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
     ProcessManager::disconnectBusiness(process);
-    // 超时路径必须等旧进程真正退出，再启动下一条 getvar；
-    // 否则两个 fastboot 会话会同时争抢同一个 USB 接口。
     if (process->state() != QProcess::NotRunning) {
         state = State::WaitingForPrevious;
         const quint64 generation = this->generation;
         process->kill();
         AsyncProcess::waitForStopped({process}, this, 1000,
-            [this, generation, success, output, interruptedFastboot](bool ready) {
+            [this, generation, success, output](bool ready) {
                 if (generation != this->generation || manager->paused()) return;
-                if (ready && !interruptedFastboot) finishInfoStep(success, output);
+                if (ready) finishInfoStep(success, output);
                 else publishDetailsFallback();
             });
         return;
     }
-    // 查询超时后不追加命令，避免继续访问状态不明的端点。
-    if (interruptedFastboot || transportFailure) {
-        qCWarning(AppLogging::monitoring) << "Fastboot 信息查询被中断，停止本轮查询:" << process->arguments();
-        publishDetailsFallback();
-        return;
+    finishAdbInfoQuery(output + QString::fromLocal8Bit(process->readAllStandardOutput()));
+}
+
+void DeviceInformationQuery::startFastbootBatch()
+{
+    const int count = kFastbootVariables.size() + 1;
+    while (extraProcesses.size() + 1 < count) {
+        auto *child = ProcessManager::createProcess(this);
+        ProcessManager::setRole(child, ProcessManager::Role::Monitor);
+        extraProcesses.append(child);
     }
-    if (mode == ADB) {
-        // 超时后也先等进程退出，再收尽管道中的完整段落，避免丢失已完成的数据。
-        finishAdbInfoQuery(output + QString::fromLocal8Bit(process->readAllStandardOutput()));
-        return;
+    batchResults = QStringList(count, QString());
+    outstanding = count;
+    const auto children = processes();
+    const quint64 batchGeneration = generation;
+    for (int index = 0; index < count; ++index) {
+        QProcess *child = children.at(index);
+        child->setWorkingDirectory(ResourceExtractor::getResourcePath());
+        QStringList args{"-s", serial};
+        if (index < kFastbootVariables.size()) args << "getvar" << kFastbootVariables.at(index);
+        else args << "oem" << "device-info";
+        FastbootProcessTrace::begin(child, QStringLiteral("device-information"), serial, args);
+        const auto collect = [this, index, child, batchGeneration](bool ok) {
+            collectFastbootResult(index, child, batchGeneration, ok);
+        };
+        ProcessManager::connectBusiness(child, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+            [collect](int code, QProcess::ExitStatus status) { collect(code == 0 && status == QProcess::NormalExit); });
+        ProcessManager::connectBusiness(child, &QProcess::errorOccurred, this, [collect](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) collect(false);
+        });
+        child->start(ResourceExtractor::getFastbootPath(), args);
     }
+}
+
+void DeviceInformationQuery::collectFastbootResult(int index, QProcess *child, quint64 batchGeneration, bool success)
+{
+    if (batchGeneration != generation || !active() || manager->paused()) return;
+    ProcessManager::disconnectBusiness(child);
+    const QString output = QString::fromLocal8Bit(child->readAllStandardError() + '\n' + child->readAllStandardOutput());
+    FastbootProcessTrace::finish(child, output);
+    if (FastbootDiagnostics::isTransportFailure(output)) {
+        manager->markFastbootInfoFault(serial, FastbootDiagnostics::failureName(FastbootDiagnostics::classify(output)));
+    } else if (success) {
+        batchResults[index] = output;
+    }
+    if (--outstanding != 0) return;
+    if (waitingForFastbootResponse) {
+        waitingForFastbootResponse = false;
+        manager->setDetectionWarning({});
+        if (batchGeneration != generation) return;
+    }
+    // Apply in a fixed order so a valid OEM response always takes precedence.
+    for (int i = 0; i < batchResults.size(); ++i) applyFastbootValue(i, batchResults.at(i));
+    if (manager->m_faultedFastbootSerials.contains(serial)) publishDetailsFallback();
+    else manager->publishSnapshot(pendingSnapshot);
+}
+
+void DeviceInformationQuery::applyFastbootValue(int step, const QString &output)
+{
     if (step == kFastbootVariables.size()) {
         // Prefer a successful OEM response over getvar unlocked.
-        const auto unlock = success ? fastbootOemUnlockState(output) : UnlockState::Unknown;
+        const auto unlock = fastbootOemUnlockState(output);
         if (unlock != UnlockState::Unknown) pendingSnapshot.unlockState = unlock;
-        manager->publishSnapshot(pendingSnapshot);
         return;
     }
-    if (success) {
-        const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + kFastbootVariables.at(step) + ":\\s*(.*)$");
-        for (const QString &line : output.split('\n')) {
-            const auto match = field.match(line.trimmed());
-            if (!match.hasMatch()) continue;
-            const QString value = match.captured(1).trimmed();
-            if (step == 0) pendingSnapshot.codename = value;
-            else if (step == 1) {
-                if (value == "a") pendingSnapshot.slot = Slot::A;
-                else if (value == "b") pendingSnapshot.slot = Slot::B;
-            } else if (step == 2) {
-                if (value == "yes") pendingSnapshot.unlockState = UnlockState::Unlocked;
-                else if (value == "no") pendingSnapshot.unlockState = UnlockState::Locked;
-            }
-            break;
+    const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + kFastbootVariables.at(step) + ":\\s*(.*)$");
+    for (const QString &line : output.split('\n')) {
+        const auto match = field.match(line.trimmed());
+        if (!match.hasMatch()) continue;
+        const QString value = match.captured(1).trimmed();
+        if (step == 0) pendingSnapshot.codename = value;
+        else if (step == 1) {
+            if (value == "a") pendingSnapshot.slot = Slot::A;
+            else if (value == "b") pendingSnapshot.slot = Slot::B;
+        } else if (step == 2) {
+            if (value == "yes") pendingSnapshot.unlockState = UnlockState::Unlocked;
+            else if (value == "no") pendingSnapshot.unlockState = UnlockState::Locked;
         }
+        break;
     }
-    startInfoStep(step + 1);
 }
 
 void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)

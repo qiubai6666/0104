@@ -177,7 +177,7 @@ void DeviceOperationTests::rebootDisplayHidesOldDetailsUntilRefresh()
     QVERIFY(window.connectedState->isVisible());
     QVERIFY(window.emptyState->isHidden());
     QCOMPARE(window.deviceNameLabel->text(), freshDetails.model);
-    QCOMPARE(window.codenameValueLabel->text(), freshDetails.codename);
+    QCOMPARE(window.codenameValueLabel->text(), freshDetails.codename.toUpper());
     QVERIFY(window.detailsButton->isEnabled());
     QCOMPARE(messages, 0);
 }
@@ -216,7 +216,7 @@ void DeviceOperationTests::rebootDisplayRestoresDetailsWhenCommandRejected()
     QVERIFY(window.connectedState->isVisible());
     QVERIFY(window.emptyState->isHidden());
     QCOMPARE(window.deviceNameLabel->text(), oldDetails.model);
-    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
+    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename.toUpper());
     QVERIFY(window.detailsButton->isEnabled());
     QVERIFY(!DeviceOperationLease::owner());
     QTRY_COMPARE(messages, 1);
@@ -259,7 +259,7 @@ void DeviceOperationTests::rebootDisplayRemainsEmptyWhileDetectionManuallyPaused
     manager->publishSnapshot(oldDetails);
     QVERIFY(window.connectedState->isVisible());
     QVERIFY(window.emptyState->isHidden());
-    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename);
+    QCOMPARE(window.codenameValueLabel->text(), oldDetails.codename.toUpper());
     QVERIFY(window.detailsButton->isEnabled());
     QCOMPARE(messages, 0);
 }

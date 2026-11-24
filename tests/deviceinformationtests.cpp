@@ -190,7 +190,7 @@ private slots:
         QCOMPARE(manager->m_connectionRefCount, 0);
         fixture.reset();
     }
-    void pauseDrainsFastbootQueryWithoutKillingOrAdvancing() {
+    void pauseDrainsEntireFastbootBatch() {
         setting("product.delay", 300);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
@@ -199,7 +199,7 @@ private slots:
         QTRY_COMPARE(query->state(), QProcess::NotRunning);
         QCOMPARE(query->exitStatus(), QProcess::NormalExit);
         QCOMPARE(query->exitCode(), 0);
-        QCOMPARE(queryCount("current-slot"), 0);
+        QCOMPARE(queryCount("current-slot"), 1);
         {
             bool finished = false, ready = false;
             manager->quiesceDeviceChannels(this, [&](bool ok) { ready = ok; finished = true; });
@@ -211,8 +211,8 @@ private slots:
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
     }
-    void interruptedFastbootQueryRejectsFlashHandoff() {
-        setting("product.delay", 10000);
+    void slowNonProductQueryRejectsFlashHandoff() {
+        setting("unlocked.delay", 3900);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
         manager->pauseMonitoring();
@@ -227,10 +227,12 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(finished, 4000);
         QVERIFY(!ready);
         QVERIFY(beats >= 5);
-        QTRY_COMPARE(manager->m_information->process->state(), QProcess::NotRunning);
-        QCOMPARE(queryCount("current-slot"), 0);
+        QVERIFY(!manager->m_information->released());
+        QTRY_VERIFY(!manager->draining());
+        QVERIFY(manager->m_information->released());
+        QCOMPARE(queryCount("current-slot"), 1);
         manager->resumeMonitoring();
-        setting("product.delay", 0);
+        setting("unlocked.delay", 0);
         manager->setDetectedDevice(DeviceManager::None, QString());
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
@@ -241,37 +243,41 @@ private slots:
             QVERIFY(ready);
         }
     }
-    void fastbootInfoTimeoutStopsQueryChain() {
-        setting("product.delay", 10000);
+    void slowFastbootBatchStartsAllQueriesAndFinishesNaturally() {
+        setting("product.delay", 5400);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
-        QVERIFY(QMetaObject::invokeMethod(manager->m_information->stepTimer, "timeout", Qt::DirectConnection));
-        QTRY_VERIFY(!manager->m_information->active());
-        QCOMPARE(queryCount("current-slot"), 0);
-        QCOMPARE(queryCount("unlocked"), 0);
-        QVERIFY(basicText(manager->deviceSnapshot()).contains(QStringLiteral("未知")));
+        QTRY_COMPARE(queryCount("current-slot"), 1);
+        QTRY_COMPARE(queryCount("unlocked"), 1);
+        QTRY_COMPARE(queryCount("device-info"), 1);
+        QVERIFY(manager->m_information->process->state() == QProcess::Running);
+        QVERIFY(!manager->m_information->stepTimer->isActive());
+        manager->updateDeviceInfo();
+        QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 8000);
+        QCOMPARE(manager->m_information->process->exitStatus(), QProcess::NormalExit);
+        QCOMPARE(queryCount("product"), 1);
     }
-    void fastbootNativeTransportFailureStopsQueryChain_data() {
+    void fastbootTransportFailureSuppressesNextBatch_data() {
         QTest::addColumn<QString>("output");
         QTest::newRow("windows-121") << QStringLiteral("FAILED (AdbWriteEndpointSync failed: 信号灯超时时间已到 (121))");
         QTest::newRow("english-121") << QStringLiteral("FAILED (AdbWriteEndpointSync failed: The semaphore timeout period has expired. (121))");
         QTest::newRow("read-failure") << QStringLiteral("FAILED (status read failed (Too many links))");
     }
-    void fastbootNativeTransportFailureStopsQueryChain() {
+    void fastbootTransportFailureSuppressesNextBatch() {
         QFETCH(QString, output);
         setting("product.value", output);
         setting("product.code", 1);
         select(DeviceManager::Fastboot);
         QTRY_VERIFY(!manager->m_information->active());
         QCOMPARE(queryCount("product"), 1);
-        QCOMPARE(queryCount("current-slot"), 0);
-        QCOMPARE(queryCount("unlocked"), 0);
+        QCOMPARE(queryCount("current-slot"), 1);
+        QCOMPARE(queryCount("unlocked"), 1);
         manager->m_information->refreshClock.invalidate();
         manager->updatePolledDeviceInfo();
         QTest::qWait(100);
         QCOMPARE(queryCount("product"), 1);
     }
-    void unsupportedFastbootVariableDoesNotStopQueryChain() {
+    void unsupportedFastbootVariableKeepsOtherBatchResults() {
         setting("product.value", "FAILED (remote: 'GetVar Variable Not found')");
         setting("product.code", 1);
         select(DeviceManager::Fastboot);
@@ -490,8 +496,8 @@ private slots:
         QCOMPARE(started, 1);
         QCOMPARE(finished, 1);
     }
-    void completedInterruptedDrainStillRejectsTargetVerification() {
-        setting("product.delay", 10000);
+    void completedLateDrainStillRejectsTargetVerification() {
+        setting("product.delay", 2300);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
         manager->pauseMonitoring();
@@ -517,7 +523,7 @@ private slots:
         manager->quiesceDeviceChannels(this, [&](bool value) { ready = value; completed = true; });
         QTRY_VERIFY(completed);
         QVERIFY(!ready);
-        QCOMPARE(queryCount("current-slot"), 0);
+        QCOMPARE(queryCount("current-slot"), 1);
     }
     void releasingFullMonitoringFinishesCurrentQueryAndKeepsCache_data() {
         QTest::addColumn<bool>("connectionMonitoring");
@@ -540,6 +546,7 @@ private slots:
         manager->updateDeviceInfo();
         QTRY_COMPARE(queryCount("product"), 2);
         QProcess *query = manager->m_information->process;
+        QTRY_COMPARE(queryCount("current-slot"), 2);
         const int slotsBefore = queryCount("current-slot");
         manager->releaseFullModeMonitoring();
         QTRY_COMPARE(query->state(), QProcess::NotRunning);
@@ -1025,25 +1032,33 @@ private slots:
         QTRY_VERIFY(!manager->m_information->active());
         unavailable = false; manager->updateDeviceInfo(); QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
     }
-    void infoWatchdogPublishesUnknownAndRecovers() {
-        qputenv("ORANGE_DEVICE_INFO_TIMEOUT_MS", "800");
+    void fastbootWatchdogAllowsLateResponse() {
+        qputenv("ORANGE_DEVICE_INFO_TIMEOUT_MS", "150");
         const auto clearTimeout = qScopeGuard([] { qunsetenv("ORANGE_DEVICE_INFO_TIMEOUT_MS"); });
-        Q_UNUSED(clearTimeout);
-        setting("mode", "fastboot");
-        manager->m_information->stepTimer->setInterval(60000);
-        setting("product.delay", 10000);
-        select(DeviceManager::Fastboot, "first");
-        QTRY_VERIFY_WITH_TIMEOUT(!manager->m_information->active(), 5000);
-        QCOMPARE(basicText(manager->deviceSnapshot()),
-                 QStringLiteral("设备代号：未知\n活动分区：未知\n解锁状态：未知"));
-        QTRY_COMPARE(manager->m_information->process->state(), QProcess::NotRunning);
-
-        setting("product.delay", 0);
-        manager->setDetectedDevice(DeviceManager::None, QString());
-        select(DeviceManager::Fastboot, "first");
-        QTRY_COMPARE_WITH_TIMEOUT(basicText(manager->deviceSnapshot()),
-            QStringLiteral("设备代号：ALPHA\n活动分区：A\n解锁状态：已解锁"), 5000);
-        QTRY_VERIFY(!manager->m_information->active());
+        setting("product.delay", 750);
+        select(DeviceManager::Fastboot);
+        QTRY_VERIFY(manager->m_information->waitingForFastbootResponse);
+        QVERIFY(!manager->m_information->released());
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
+        QVERIFY(!manager->m_information->waitingForFastbootResponse);
+        QCOMPARE(queryCount("product"), 1);
+    }
+    void cmdAwaitsNonProductQueryAndSuppressesNewBatches() {
+        setting("current-slot.delay", 550);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(queryCount("current-slot"), 1);
+        QObject owner;
+        QVERIFY(manager->beginConsoleSession(&owner));
+        bool ready = false;
+        manager->whenConsoleInformationReady(&owner, [&](bool ok) { ready = ok; });
+        QVERIFY(!ready);
+        QTRY_VERIFY(ready);
+        manager->updateDeviceInfo();
+        QCOMPARE(queryCount("current-slot"), 1);
+        QVERIFY(manager->m_information->released());
+        manager->endConsoleSession(&owner);
+        manager->updateDeviceInfo();
+        QTRY_COMPARE(queryCount("current-slot"), 2);
     }
     void consoleOpenDoesNotPauseDetectionOrBlockResume() {
         manager->setDetectedDevice(DeviceManager::Fastboot, "first");

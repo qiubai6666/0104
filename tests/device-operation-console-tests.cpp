@@ -94,8 +94,8 @@ void DeviceOperationTests::cmdSessionKeepsLastDetailsAndRejectsDuplicate()
 {
     DeviceCheckWindow window;
     awaitFastboot(window);
-    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("mock"));
-    QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("MOCK"));
+    QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
     QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
     QVERIFY(writeFakeCmdBat());
     window.cmdUseNewConsoleForTest = false;
@@ -106,8 +106,8 @@ void DeviceOperationTests::cmdSessionKeepsLastDetailsAndRejectsDuplicate()
     QCOMPARE(window.deviceLinkLabel->text(), QStringLiteral("Fastboot · USB"));
     QVERIFY(window.executeButton->isEnabled());
     QVERIFY(window.detectionPauseButton->isEnabled());
-    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("mock"));
-    QCOMPARE(window.slotValueLabel->text(), QStringLiteral("a"));
+    QCOMPARE(window.codenameValueLabel->text(), QStringLiteral("MOCK"));
+    QCOMPARE(window.slotValueLabel->text(), QStringLiteral("A"));
     QCOMPARE(window.unlockValueLabel->text(), QStringLiteral("已解锁"));
 
     QPointer<QProcess> process = window.cmdProcess;
