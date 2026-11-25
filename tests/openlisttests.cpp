@@ -1039,6 +1039,9 @@ private slots:
         append->click();
         QCOMPARE(queue->model()->rowCount(), 1);
         QCOMPARE(queue->model()->index(0, 0).data().toString(), QStringLiteral("first.apk"));
+        const auto queuedFile = findRow(QStringLiteral("first.apk"));
+        QCOMPARE(queuedFile.siblingAtColumn(3).data().toString(), QStringLiteral("已排队"));
+        QVERIFY(!queuedFile.flags().testFlag(Qt::ItemIsSelectable));
         QVERIFY(downloads.isEmpty() && runner.calls.isEmpty());
 
         mtDownload->finishNow();
@@ -3003,7 +3006,7 @@ private slots:
         QCOMPARE(requested,QStringList({"third.apk","second.apk","first.apk"}));
         downloads.value("first.apk")->finishNow();
         downloads.value("second.apk")->finishNow();
-        QTest::qWait(30);
+        QTRY_COMPARE(table->model()->index(1, 3).data().toString(), QStringLiteral("失败"));
         QVERIFY(window.isBusy());
         QCOMPARE(runner.calls.size(), 1); // Only initial discovery; no installer call yet.
         downloads.value("third.apk")->finishNow();
@@ -3052,14 +3055,17 @@ private slots:
         auto *up = window.findChild<QPushButton *>("openListUp");
         auto *install = window.findChild<QPushButton *>("openListInstallSelected");
         auto *append = window.findChild<QPushButton *>("openListAddToInstallQueue");
+        auto *selectAll = window.findChild<QPushButton *>("openListSelectAll");
         auto *queue = window.findChild<QListView *>("openListQueueScroll");
-        QVERIFY(table && search && up && install && append && queue);
+        QVERIFY(table && search && up && install && append && selectAll && queue);
 
         table->selectRow(0);
         install->click();
         QVERIFY(window.isBusy());
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("已排队"));
         runner.respond("phone\tdevice");
         QTRY_VERIFY(downloads.value("first.apk"));
+        QTRY_COMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("下载中"));
         QCOMPARE(queue->model()->rowCount(), 1);
         QSignalSpy resets(queue->model(), &QAbstractItemModel::modelReset);
         QVERIFY(table->isEnabled() && search->isEnabled() && append->isVisible());
@@ -3075,10 +3081,43 @@ private slots:
         QCOMPARE(queue->model()->rowCount(), 2);
         QTRY_VERIFY(downloads.value("second.apk"));
 
-        emit table->doubleClicked(table->model()->index(0, 0));
+        up->click();
+        emit table->doubleClicked(table->model()->index(1, 0));
+        const QModelIndex locked = table->model()->index(0, 0);
+        QCOMPARE(locked.data().toString(), QStringLiteral("second.apk"));
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("下载中"));
+        for (int column = 0; column < table->model()->columnCount(); ++column) {
+            const auto flags = locked.siblingAtColumn(column).flags();
+            QVERIFY(flags.testFlag(Qt::ItemIsEnabled));
+            QVERIFY(!flags.testFlag(Qt::ItemIsSelectable));
+            QVERIFY(!flags.testFlag(Qt::ItemIsUserCheckable));
+        }
+        QVERIFY(!locked.data(Qt::CheckStateRole).isValid());
+        QVERIFY(!table->model()->setData(locked, Qt::Checked, Qt::CheckStateRole));
+        QVERIFY(!selectAll->isEnabled());
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, table->visualRect(locked).center());
+        QVERIFY(table->selectionModel()->selectedRows().isEmpty());
+        QVERIFY(!append->isEnabled());
+        emit table->doubleClicked(locked);
         QCOMPARE(queue->model()->rowCount(), 2);
         QCOMPARE(requested, QStringList({"first.apk", "second.apk"}));
         up->click();
+
+        const auto queuedFirst = table->model()->index(0, 0);
+        table->selectRow(2);
+        QTest::mouseClick(table->viewport(), Qt::LeftButton, Qt::NoModifier, table->visualRect(queuedFirst).center());
+        QCOMPARE(table->selectionModel()->selectedRows(), QModelIndexList{table->model()->index(2, 0)});
+        QTest::keyClick(table, Qt::Key_A, Qt::ControlModifier);
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 3);
+        QVERIFY(!table->selectionModel()->isSelected(queuedFirst));
+        QTRY_VERIFY(selectAll->isChecked());
+        selectAll->click();
+        QVERIFY(table->selectionModel()->selectedRows().isEmpty());
+        selectAll->click();
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 3);
+        QVERIFY(!table->selectionModel()->isSelected(queuedFirst));
+        selectAll->click();
+        QVERIFY(table->selectionModel()->selectedRows().isEmpty());
 
         downloads.value("first.apk")->finishNow();
         QTRY_COMPARE(runner.calls.size(), 2);
@@ -3087,6 +3126,7 @@ private slots:
         QVERIFY(runner.active);
         QCOMPARE(runner.calls.last().args.mid(0, 4), QStringList({"-s", "phone", "install", "-r"}));
         QCOMPARE(QFileInfo(runner.calls.last().args.last()).fileName(), QStringLiteral("first.apk"));
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("安装中"));
         const int firstInstallCall = runner.calls.size();
 
         search->setText("third.apk");
@@ -3097,11 +3137,15 @@ private slots:
         QTRY_VERIFY(downloads.value("third.apk"));
         downloads.value("third.apk")->finishNow();
         QTRY_VERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("软件/third.apk"))));
+        QTRY_COMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("已下载"));
+        QVERIFY(!table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable));
         QCOMPARE(runner.calls.size(), firstInstallCall);
         QVERIFY(runner.active);
 
         runner.respond("Success");
-        QTest::qWait(30);
+        search->setText("first.apk");
+        QTRY_COMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("已安装"));
+        QVERIFY(!table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable));
         QCOMPARE(runner.calls.size(), firstInstallCall);
         QVERIFY(window.isBusy());
         search->setText("unsubmitted.apk");
@@ -3120,6 +3164,16 @@ private slots:
         QCOMPARE(resets.size(), 0);
         QCOMPARE(requested, QStringList({"first.apk", "second.apk", "third.apk"}));
         QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+
+        search->setText("first.apk");
+        QTRY_COMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("first.apk"));
+        const QModelIndex restored = table->model()->index(0, 0);
+        QVERIFY(restored.flags().testFlag(Qt::ItemIsSelectable));
+        QVERIFY(restored.flags().testFlag(Qt::ItemIsUserCheckable));
+        QCOMPARE(restored.data(Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("—"));
+        table->selectRow(0);
+        QCOMPARE(restored.data(Qt::CheckStateRole).toInt(), int(Qt::Checked));
     }
     void parallelDownloadLimitRefillsAndCancelsAllActiveFiles() {
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
@@ -3158,6 +3212,8 @@ private slots:
         QVERIFY(cancel->isEnabled());
         cancel->click();
         QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(table->model()->index(0, 0).data(Qt::CheckStateRole).toInt(), int(Qt::Unchecked));
+        QVERIFY(table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable));
         QCOMPARE(downloads.size(), 9); // The tenth never starts.
         QCOMPARE(runner.calls.size(), 1); // Cancellation never installs even the completed file.
         QCOMPARE(destination.entryList(QDir::Files), QStringList({"file-0.apk"}));

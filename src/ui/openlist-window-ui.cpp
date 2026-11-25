@@ -91,6 +91,10 @@ protected:
         const bool extend = event->modifiers().testFlag(Qt::ControlModifier);
         const QModelIndex index = indexAt(event->position().toPoint());
         const auto nameItem = index.isValid() ? model()->index(index.row(), 0) : QModelIndex();
+        if (nameItem.isValid() && !nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
+            event->accept();
+            return;
+        }
         if (nameItem.isValid() && nameItem.data(OpenListFilesModel::DirectoryRole).toBool() && folderPressed) folderPressed();
         if (!extend && nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
             if (selectionWillBeReplaced) selectionWillBeReplaced();
@@ -258,6 +262,7 @@ void OpenListWindow::setupUi() {
     table->folderPressed = [this, navigationSelection] { *navigationSelection = m_selectionOrder; };
     table->folderDoubleClicked = [this, navigationSelection] {
         m_selectionOrder = *navigationSelection;
+        m_selectionOrder.removeIf([this](const QString &path) { return m_installPaths.contains(path); });
         m_selectedPaths = QSet<QString>(m_selectionOrder.begin(), m_selectionOrder.end());
         rebuildSelectionSummary();
     };
@@ -298,9 +303,7 @@ void OpenListWindow::setupUi() {
                 m_filesModel->setCheckedRange(range.top(), range.bottom(), checked);
                 for (int row = range.top(); row <= range.bottom(); ++row) {
                     const auto item = m_filesModel->index(row, 0);
-                    if (!item.isValid()) continue;
-                    m_selectedVisibleRows += checked ? 1 : -1;
-                    if (duplicatePaths) continue;
+                    if (duplicatePaths || !item.flags().testFlag(Qt::ItemIsSelectable)) continue;
                     const int index = item.data(OpenListFilesModel::EntryIndexRole).toInt();
                     if (index < 0 || index >= m_entries.size()) continue;
                     const auto &path = m_entries.at(index).remotePath;
@@ -328,6 +331,7 @@ void OpenListWindow::setupUi() {
         if (duplicatePaths) {
             for (int row = 0; row < m_filesModel->rowCount(); ++row) {
                 const auto item = m_filesModel->index(row, 0);
+                if (!item.flags().testFlag(Qt::ItemIsSelectable)) continue;
                 const int index = item.data(OpenListFilesModel::EntryIndexRole).toInt();
                 if (index < 0 || index >= m_entries.size()) continue;
                 const auto &path = m_entries.at(index).remotePath;
@@ -361,7 +365,7 @@ void OpenListWindow::setupUi() {
         m_search->clear(); render();
     });
     connect(m_selectAll,&QPushButton::clicked,this,[this] {
-        if (m_selectedVisibleRows == m_filesModel->rowCount()) m_table->clearSelection();
+        if (m_filesModel->checkedRowCount() == m_filesModel->selectableRowCount()) m_table->clearSelection();
         else m_table->selectAll();
     });
     bodyLayout->addWidget(card,1);
@@ -779,7 +783,6 @@ void OpenListWindow::render(bool preserveScroll) {
             }
         }
         m_table->selectionModel()->select(selection, QItemSelectionModel::Select);
-        m_selectedVisibleRows = m_filesModel->checkedRowCount();
     }
     m_table->verticalScrollBar()->setValue(scrollValue);
     m_directory->setText(m_currentDirectory.isEmpty() ? QStringLiteral("秋白工作室")
@@ -794,7 +797,7 @@ void OpenListWindow::updateFilesEnabled() {
     m_table->setEnabled(enabled);
     m_search->setEnabled(browse);
     m_up->setEnabled(browse && !m_currentDirectory.isEmpty());
-    m_selectAll->setEnabled(enabled);
+    m_selectAll->setEnabled(enabled && m_filesModel->selectableRowCount() > 0);
     m_installSelected->setEnabled(enabled && !m_busy);
     m_transferSelected->setEnabled(enabled && !m_busy);
     m_transferDesktop->setEnabled(enabled && !m_busy);
@@ -930,7 +933,8 @@ void OpenListWindow::updateSelectionPanel(qint64 total, bool unknown) {
         m_selectionScroll->setMaximumHeight(0);
     }
     updateSelectionRows();
-    m_selectAll->setChecked(m_filesModel->rowCount() > 0 && m_selectedVisibleRows == m_filesModel->rowCount());
+    const int selectable = m_filesModel->selectableRowCount();
+    m_selectAll->setChecked(selectable > 0 && m_filesModel->checkedRowCount() == selectable);
 }
 
 void OpenListWindow::updateSelectionRows() {
@@ -1041,8 +1045,11 @@ void OpenListWindow::rebuildQueue(bool reset) {
     m_queueScroll->setProperty("queueRowsInspected",
         m_queueScroll->property("queueRowsInspected").toLongLong() + m_changedQueueRows.size());
 #endif
-    for (int row : std::as_const(m_changedQueueRows))
+    for (int row : std::as_const(m_changedQueueRows)) {
         m_queueModel->setStatus(row, m_downloadResults.at(row).status);
+        if (m_batchMode == BatchMode::Install)
+            m_filesModel->setInstallStatus(m_queue.at(row).remotePath, m_downloadResults.at(row).status);
+    }
     m_changedQueueRows.clear();
 
     int firstActive = m_queue.size();

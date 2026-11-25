@@ -156,7 +156,6 @@ private:
     QTimer *m_renderTimer = nullptr;
     QTimer *m_searchTimer = nullptr;
     QTimer *m_selectionTimer = nullptr;
-    int m_selectedVisibleRows = 0;
     quint64 m_listingRevision = 0;
     struct SelectionRow {
         QWidget *widget = nullptr;

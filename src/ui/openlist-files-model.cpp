@@ -3,6 +3,22 @@
 #include <QColor>
 #include <QDateTime>
 
+namespace {
+using Status = OpenListQueueModel::Status;
+
+QString installStatusText(Status status) {
+    switch (status) {
+    case Status::Pending: return QStringLiteral("已排队");
+    case Status::Active: return QStringLiteral("下载中");
+    case Status::Downloaded: return QStringLiteral("已下载");
+    case Status::Installing: return QStringLiteral("安装中");
+    case Status::Done: return QStringLiteral("已安装");
+    case Status::Failed: return QStringLiteral("失败");
+    }
+    return {};
+}
+}
+
 OpenListFilesModel::OpenListFilesModel(QObject *parent) : QAbstractTableModel(parent) {}
 
 int OpenListFilesModel::rowCount(const QModelIndex &parent) const {
@@ -40,9 +56,18 @@ QVariant OpenListFilesModel::data(const QModelIndex &index, int role) const {
     const int column = index.column();
     if (role == EntryIndexRole) return entryIndex;
     if (role == DirectoryRole) return entry.directory;
-    if (role == Qt::CheckStateRole && column == 0)
+    if (role == Qt::CheckStateRole && column == 0 && !m_installStatuses.contains(entry.remotePath))
         return isChecked(index.row()) ? Qt::Checked : Qt::Unchecked;
     if (role == Qt::TextAlignmentRole && column >= 2) return int(Qt::AlignRight | Qt::AlignVCenter);
+    if (column == 3 && (role == Qt::DisplayRole || role == Qt::ToolTipRole || role == Qt::ForegroundRole)) {
+        const auto status = m_installStatuses.constFind(entry.remotePath);
+        if (status != m_installStatuses.cend()) {
+            if (role != Qt::ForegroundRole) return installStatusText(*status);
+            if (*status == Status::Done) return QColor("#2D8055");
+            if (*status == Status::Failed) return QColor("#B34F4F");
+            return AppTheme::Accent;
+        }
+    }
     if (role == Qt::ForegroundRole) {
         static const QColor faint(0x9B, 0xAB, 0xBB);
         if (column == 1 || column == 2) return AppTheme::SecondaryText;
@@ -76,6 +101,8 @@ QVariant OpenListFilesModel::headerData(int section, Qt::Orientation orientation
 Qt::ItemFlags OpenListFilesModel::flags(const QModelIndex &index) const {
     if (!index.isValid() || index.row() < 0 || index.row() >= rowCount()
         || index.column() < 0 || index.column() >= 4) return Qt::NoItemFlags;
+    if (m_installStatuses.contains(m_entries.at(m_visibleEntries.at(index.row())).remotePath))
+        return Qt::ItemIsEnabled;
     auto result = Qt::ItemIsEnabled | Qt::ItemIsSelectable;
     if (index.column() == 0) result |= Qt::ItemIsUserCheckable;
     return result;
@@ -83,7 +110,7 @@ Qt::ItemFlags OpenListFilesModel::flags(const QModelIndex &index) const {
 
 bool OpenListFilesModel::setData(const QModelIndex &index, const QVariant &value, int role) {
     if (!index.isValid() || index.column() != 0 || index.row() < 0 || index.row() >= rowCount()
-        || role != Qt::CheckStateRole) return false;
+        || role != Qt::CheckStateRole || !flags(index).testFlag(Qt::ItemIsUserCheckable)) return false;
     const bool checked = value.toInt() == Qt::Checked;
     if (isChecked(index.row()) == checked) return false;
     setChecked(index.row(), checked);
@@ -107,9 +134,34 @@ void OpenListFilesModel::setRows(const QList<OpenList::Entry> &entries, const QL
     m_listingComplete = listingComplete;
     m_visibleEntries = visibleEntries;
     m_checkedRows.clear();
-    for (int row = 0; row < m_visibleEntries.size(); ++row)
-        if (selectedPaths.contains(m_entries.at(m_visibleEntries.at(row)).remotePath)) m_checkedRows.insert(row);
+    m_queuedRows.clear();
+    for (int row = 0; row < m_visibleEntries.size(); ++row) {
+        const auto &path = m_entries.at(m_visibleEntries.at(row)).remotePath;
+        if (m_installStatuses.contains(path)) m_queuedRows.insert(path, row);
+        else if (selectedPaths.contains(path)) m_checkedRows.insert(row);
+    }
     endResetModel();
+}
+
+void OpenListFilesModel::appendQueuedFiles(const QList<OpenList::Entry> &entries, qsizetype first) {
+    for (qsizetype i = first; i < entries.size(); ++i)
+        m_installStatuses.insert(entries.at(i).remotePath, Status::Pending);
+}
+
+void OpenListFilesModel::setInstallStatus(const QString &path, Status status) {
+    auto current = m_installStatuses.find(path);
+    if (current == m_installStatuses.end() || *current == status) return;
+    *current = status;
+    const auto [first, last] = m_queuedRows.equal_range(path);
+    for (auto row = first; row != last; ++row) {
+        const auto item = index(*row, 3);
+        emit dataChanged(item, item, {Qt::DisplayRole, Qt::ToolTipRole, Qt::ForegroundRole});
+    }
+}
+
+void OpenListFilesModel::clearInstallStatuses() {
+    m_installStatuses.clear();
+    m_queuedRows.clear();
 }
 
 void OpenListFilesModel::setChecked(int row, bool checked) {
@@ -122,6 +174,7 @@ void OpenListFilesModel::setCheckedRange(int first, int last, bool checked) {
     int firstChanged = -1, lastChanged = -1;
     for (int row = first; row <= last; ++row) {
         if (isChecked(row) == checked) continue;
+        if (checked && !flags(index(row, 0)).testFlag(Qt::ItemIsSelectable)) continue;
         if (checked) m_checkedRows.insert(row); else m_checkedRows.remove(row);
         if (firstChanged < 0) firstChanged = row;
         lastChanged = row;

@@ -358,9 +358,10 @@ void OpenListWindow::activate(int row) {
     if (entry.directory) {
         m_currentDirectory = entry.relativePath; m_search->clear(); render(); return;
     }
+    if (m_installPaths.contains(entry.remotePath)) return;
     if (startBatch({entry})) {
-        m_table->selectionModel()->select(m_filesModel->index(row, 0),
-                                         QItemSelectionModel::Deselect | QItemSelectionModel::Rows);
+        markDeselected(entry.remotePath);
+        render(true);
     }
 }
 void OpenListWindow::appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths) {
@@ -376,7 +377,7 @@ void OpenListWindow::appendSelection(const OpenList::Entry &selection, const QSt
     }
 }
 void OpenListWindow::markSelected(const QString &path) {
-    if (m_selectedPaths.contains(path)) return;
+    if (m_installPaths.contains(path) || m_selectedPaths.contains(path)) return;
     m_selectedPaths.insert(path);
     m_selectionOrder.append(path);
     const int index = m_entryIndex.value(path, -1);
@@ -438,7 +439,10 @@ void OpenListWindow::startSelection(BatchMode mode) {
         if (index >= 0 && m_selectedPaths.contains(path)) selected.append(m_entries.at(index));
     }
     if (selected.isEmpty()) log(QStringLiteral("请先选择文件或文件夹；单击单选，按住 Ctrl 点击可多选。"));
-    else if (startBatch(selected, mode) && mode == BatchMode::Install) clearSelectionState();
+    else if (startBatch(selected, mode) && mode == BatchMode::Install) {
+        resetSelectionState();
+        render(true);
+    }
 }
 bool OpenListWindow::appendInstallEntries(const QList<OpenList::Entry> &entries) {
     const qsizetype first = m_queue.size();
@@ -461,6 +465,7 @@ bool OpenListWindow::appendInstallEntries(const QList<OpenList::Entry> &entries)
     }
     if (first == m_queue.size()) return false;
 
+    m_filesModel->appendQueuedFiles(m_queue, first);
     m_downloadResults.resize(m_queue.size());
     if (m_busy) {
         m_queueModel->appendEntries(m_queue, first);
@@ -570,12 +575,14 @@ void OpenListWindow::finishMtTask(const QString &message, bool ok) {
     m_mtTask = false;
     m_mtFile.clear();
     if (m_queue.isEmpty() || noDevice) {
-        if (noDevice && !m_queue.isEmpty()) {
-            for (const auto &entry : std::as_const(m_queue)) markSelected(entry.remotePath);
-            render(true);
+        const auto queued = noDevice ? m_queue : QList<OpenList::Entry>();
+        if (!queued.isEmpty())
             result += QStringLiteral(" 队列中的文件已保留在选中列表。");
-        }
         finish(result, ok);
+        if (!queued.isEmpty()) {
+            for (const auto &entry : queued) markSelected(entry.remotePath);
+            render(true);
+        }
         return;
     }
 
@@ -743,6 +750,7 @@ void OpenListWindow::advanceInstall() {
         if (!phone) {
             m_downloadResults[index].status = QueueStatus::Installing;
             m_queueModel->setStatus(index, QueueStatus::Installing);
+            m_filesModel->setInstallStatus(entry.remotePath, QueueStatus::Installing);
         }
         clearRunProgress();
         m_progress->setRange(0,0);
@@ -790,10 +798,13 @@ void OpenListWindow::finish(const QString &message,bool ok) {
     const QString stats = batch ? QStringLiteral("成功 %1 · 失败 %2 · 共 %3 项").arg(m_succeeded).arg(m_failed).arg(m_succeeded + m_failed) : QString();
     if (m_batchMode != BatchMode::Install) clearSelectionState();
     m_batchTimer->stop();
+    const bool hadQueuedFiles = !m_installPaths.isEmpty();
     m_queue.clear(); m_downloadResults.clear(); m_installPaths.clear(); m_transferPaths.clear();
+    m_filesModel->clearInstallStatuses();
     m_installingBatch = false;
     setBusy(false); m_progress->setRange(0,100); m_progress->setValue(ok ? 100 : 0);
     m_batchMode = BatchMode::Install;
+    if (hadQueuedFiles) render(true);
     const QString safe = OpenList::redact(message);
     m_status->setText(safe);
     m_successOrb->setPixmap(ok ? tilePixmap("check", QColor("#FFFFFF"), QColor("#22B96E"), QColor(), 52, 26)
