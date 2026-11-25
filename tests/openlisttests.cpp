@@ -3248,6 +3248,139 @@ private slots:
         QCOMPARE(first.readAll(), QByteArray("aaa"));
         QCOMPARE(second.readAll(), QByteArray("bbb"));
     }
+    void appendDuringTransfer_data() {
+        QTest::addColumn<bool>("desktop");
+        QTest::newRow("desktop") << true;
+        QTest::newRow("phone") << false;
+    }
+    void appendDuringTransfer() {
+        QFETCH(bool, desktop);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        Network network;
+        QStringList requested;
+        QHash<QString, QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &body) {
+            if (request.url().path() == "/api/fs/list")
+                return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (request.url().path() == "/api/fs/get") {
+                const auto path = body.value("path").toString();
+                requested.append(path);
+                return new Reply(request, api({{"raw_url", "https://files.example.com" + path.mid(testRemoteRoot().size())},
+                                                {"size", 3}}), 200);
+            }
+            const QString path = request.url().path().mid(1);
+            auto *reply = new Reply(request, path == "same/first.apk" ? "xyz" : "abc", 200, {}, true);
+            downloads.insert(path, reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, dir.filePath("desktop"));
+        window.show();
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("first.apk"), resourceEntry("bundle", true),
+                                   resourceEntry("bundle/second.txt"), resourceEntry("third.apk"),
+                                   resourceEntry("same", true), resourceEntry("same/first.apk")}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *search = window.findChild<QLineEdit *>("openListSearch");
+        auto *transfer = window.findChild<QPushButton *>(desktop ? "openListTransferDesktop" : "openListTransferSelected");
+        auto *append = window.findChild<QPushButton *>("openListAddToInstallQueue");
+        auto *queue = window.findChild<QListView *>("openListQueueScroll");
+        QVERIFY(table && search && transfer && append && queue);
+
+        table->selectRow(0);
+        transfer->click();
+        QVERIFY(window.isBusy());
+        if (!desktop) {
+            QCOMPARE(runner.calls.size(), 1);
+            runner.respond("phone\tdevice");
+        }
+        QTRY_VERIFY(downloads.value("first.apk"));
+        QVERIFY(table->isEnabled() && append->isVisible());
+        QCOMPARE(table->model()->index(0, 3).data().toString(), QStringLiteral("下载中"));
+        QVERIFY(!table->model()->index(0, 0).flags().testFlag(Qt::ItemIsSelectable));
+
+        table->selectRow(1);
+        QTRY_VERIFY(append->isEnabled());
+        append->click();
+        QCOMPARE(queue->model()->rowCount(), 3);
+        QTRY_VERIFY(downloads.value("bundle/second.txt"));
+        if (!desktop) {
+            downloads.value("first.apk")->finishNow();
+            QTRY_VERIFY(runner.active);
+            QCOMPARE(runner.calls.last().args, QStringList{"devices"});
+            runner.respond("phone\tdevice");
+            QCOMPARE(runner.calls.last().args.mid(0, 3), QStringList({"-s", "phone", "push"}));
+            QCOMPARE(runner.calls.last().args.last(), QStringLiteral("/sdcard/first.apk"));
+        }
+
+        const auto third = table->model()->index(2, 0);
+        QCOMPARE(third.data().toString(), QStringLiteral("third.apk"));
+        emit table->doubleClicked(third);
+        QCOMPARE(queue->model()->rowCount(), 4);
+        QVERIFY(!table->model()->index(2, 0).flags().testFlag(Qt::ItemIsUserCheckable));
+        QTRY_VERIFY(downloads.value("third.apk"));
+        emit table->doubleClicked(table->model()->index(2, 0));
+        QCOMPARE(queue->model()->rowCount(), 4);
+
+        search->setText("same");
+        QTRY_COMPARE(table->model()->rowCount(), 2);
+        QCOMPARE(table->model()->index(1, 0).data(Qt::ToolTipRole).toString(), QStringLiteral("same/first.apk"));
+        emit table->doubleClicked(table->model()->index(1, 0));
+        QCOMPARE(queue->model()->rowCount(), 5);
+        QTRY_VERIFY(downloads.value("same/first.apk"));
+        table->selectRow(0);
+        QTRY_VERIFY(append->isEnabled());
+        append->click();
+        QCOMPARE(queue->model()->rowCount(), 5);
+
+        QCOMPARE(requested, QStringList({testRemoteRoot() + "/first.apk", testRemoteRoot() + "/bundle/second.txt",
+                                         testRemoteRoot() + "/third.apk", testRemoteRoot() + "/same/first.apk"}));
+        search->clear();
+        QTRY_COMPARE(table->model()->rowCount(), 4);
+
+        downloads.value("third.apk")->finishNow();
+        downloads.value("bundle/second.txt")->finishNow();
+        downloads.value("same/first.apk")->finishNow();
+        if (desktop) {
+            const QString destination = dir.filePath("desktop/Tools Folder");
+            QTRY_VERIFY(QFileInfo::exists(QDir(destination).filePath("third.apk")));
+            QTRY_COMPARE(table->model()->index(2, 3).data().toString(), QStringLiteral("已传输"));
+            downloads.value("first.apk")->finishNow();
+            QTRY_VERIFY(QFileInfo::exists(QDir(destination).filePath("first.apk")));
+            QTRY_VERIFY(QFileInfo::exists(QDir(destination).filePath("bundle/second.txt")));
+            QTRY_VERIFY(QFileInfo::exists(QDir(destination).filePath("first (1).apk")));
+            QFile first(QDir(destination).filePath("first.apk"));
+            QFile second(QDir(destination).filePath("first (1).apk"));
+            QVERIFY(first.open(QIODevice::ReadOnly));
+            QVERIFY(second.open(QIODevice::ReadOnly));
+            QCOMPARE(first.readAll(), QByteArray("abc"));
+            QCOMPARE(second.readAll(), QByteArray("xyz"));
+            QVERIFY(runner.calls.isEmpty());
+        } else {
+            QCOMPARE(runner.calls.last().args.last(), QStringLiteral("/sdcard/first.apk"));
+            runner.respond("1 file pushed");
+            for (const QString &path : {QStringLiteral("bundle"), QStringLiteral("bundle/second.txt"),
+                                        QStringLiteral("third.apk"), QStringLiteral("first (2).apk")}) {
+                QTRY_VERIFY(runner.active);
+                QCOMPARE(runner.calls.last().args, QStringList{"devices"});
+                runner.respond("phone\tdevice");
+                if (path.startsWith("bundle")) {
+                    QCOMPARE(runner.calls.last().args,
+                             QStringList({"-s", "phone", "shell", "mkdir -p " + ShellCommand::quote("/sdcard/bundle")}));
+                    runner.respond("");
+                    if (path == "bundle") continue;
+                }
+                QCOMPARE(runner.calls.last().args.mid(0, 3), QStringList({"-s", "phone", "push"}));
+                QCOMPARE(runner.calls.last().args.last(), "/sdcard/" + path);
+                runner.respond("1 file pushed");
+            }
+        }
+        QTRY_VERIFY(!window.isBusy());
+        QVERIFY(table->model()->index(2, 0).flags().testFlag(Qt::ItemIsSelectable));
+    }
     void folderTransfers_data() {
         QTest::addColumn<bool>("desktop");
         QTest::newRow("desktop") << true;

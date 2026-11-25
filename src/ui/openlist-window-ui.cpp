@@ -46,7 +46,7 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &options, const QModelIndex &index) const override {
         using Status = OpenListQueueModel::Status;
         const auto status = Status(index.data(OpenListQueueModel::StatusRole).toInt());
-        const bool active = status == Status::Active || status == Status::Installing;
+        const bool active = status == Status::Active || status == Status::Installing || status == Status::Transferring;
         const auto rect = options.rect;
         const QRect icon(rect.left(), rect.center().y() - 7, 14, 14);
         painter->save();
@@ -91,11 +91,11 @@ protected:
         const bool extend = event->modifiers().testFlag(Qt::ControlModifier);
         const QModelIndex index = indexAt(event->position().toPoint());
         const auto nameItem = index.isValid() ? model()->index(index.row(), 0) : QModelIndex();
+        if (nameItem.data(OpenListFilesModel::DirectoryRole).toBool() && folderPressed) folderPressed();
         if (nameItem.isValid() && !nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
             event->accept();
             return;
         }
-        if (nameItem.isValid() && nameItem.data(OpenListFilesModel::DirectoryRole).toBool() && folderPressed) folderPressed();
         if (!extend && nameItem.flags().testFlag(Qt::ItemIsSelectable)) {
             if (selectionWillBeReplaced) selectionWillBeReplaced();
             clearSelection();
@@ -262,7 +262,7 @@ void OpenListWindow::setupUi() {
     table->folderPressed = [this, navigationSelection] { *navigationSelection = m_selectionOrder; };
     table->folderDoubleClicked = [this, navigationSelection] {
         m_selectionOrder = *navigationSelection;
-        m_selectionOrder.removeIf([this](const QString &path) { return m_installPaths.contains(path); });
+        m_selectionOrder.removeIf([this](const QString &path) { return m_queuedPaths.contains(path); });
         m_selectedPaths = QSet<QString>(m_selectionOrder.begin(), m_selectionOrder.end());
         rebuildSelectionSummary();
     };
@@ -511,13 +511,13 @@ void OpenListWindow::setupUi() {
     runLayout->addWidget(m_queueScroll, 1);
     m_cancel = new QPushButton(QStringLiteral("取消下载"), m_runView); m_cancel->setObjectName("openListCancel");
     m_cancel->setEnabled(false); m_cancel->setCursor(Qt::PointingHandCursor);
-    m_addToInstallQueue = new QPushButton(QStringLiteral("添加到安装队列"), m_runView);
-    m_addToInstallQueue->setObjectName("openListAddToInstallQueue");
-    m_addToInstallQueue->setCursor(Qt::PointingHandCursor);
-    m_addToInstallQueue->hide();
+    m_addToQueue = new QPushButton(QStringLiteral("添加到安装队列"), m_runView);
+    m_addToQueue->setObjectName("openListAddToInstallQueue");
+    m_addToQueue->setCursor(Qt::PointingHandCursor);
+    m_addToQueue->hide();
     auto *runActions = new QHBoxLayout;
     runActions->setSpacing(6);
-    runActions->addWidget(m_addToInstallQueue, 1);
+    runActions->addWidget(m_addToQueue, 1);
     runActions->addWidget(m_cancel, 1);
     runLayout->addSpacing(13); runLayout->addLayout(runActions);
     m_cancelNote = new QLabel(QStringLiteral("取消后，已下载完成的文件会保留在本地「软件」目录"), m_runView);
@@ -801,7 +801,7 @@ void OpenListWindow::updateFilesEnabled() {
     m_installSelected->setEnabled(enabled && !m_busy);
     m_transferSelected->setEnabled(enabled && !m_busy);
     m_transferDesktop->setEnabled(enabled && !m_busy);
-    m_addToInstallQueue->setEnabled(enabled && canAppendInstall() && !m_pickedPaths.isEmpty());
+    m_addToQueue->setEnabled(enabled && canAppendQueue() && !m_pickedPaths.isEmpty());
 }
 
 void OpenListWindow::updateCount() {
@@ -819,7 +819,7 @@ void OpenListWindow::updateCount() {
                              .arg(unknown ? QStringLiteral("大小未知") : QLocale().formattedDataSize(total)));
     }
     updateSelectionPanel(total, unknown);
-    m_addToInstallQueue->setEnabled(canAppendInstall() && !m_searchTimer->isActive() && !m_pickedPaths.isEmpty());
+    m_addToQueue->setEnabled(canAppendQueue() && !m_searchTimer->isActive() && !m_pickedPaths.isEmpty());
 }
 
 void OpenListWindow::updateDevice() {
@@ -1047,8 +1047,7 @@ void OpenListWindow::rebuildQueue(bool reset) {
 #endif
     for (int row : std::as_const(m_changedQueueRows)) {
         m_queueModel->setStatus(row, m_downloadResults.at(row).status);
-        if (m_batchMode == BatchMode::Install)
-            m_filesModel->setInstallStatus(m_queue.at(row).remotePath, m_downloadResults.at(row).status);
+        m_filesModel->setQueueStatus(m_queue.at(row).remotePath, m_downloadResults.at(row).status);
     }
     m_changedQueueRows.clear();
 

@@ -50,8 +50,9 @@ private:
     qint64 m_selectedBytes = 0;
     int m_selectedUnknownSizes = 0;
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
-    QSet<QString> m_installPaths;
+    QSet<QString> m_queuedPaths;
     QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
+    QHash<QString, bool> m_transferRootNames; // 目标根目录下的名称（忽略大小写），值表示是否为文件夹。
     using QueueStatus = OpenListQueueModel::Status;
     struct DownloadResult { QueueStatus status = QueueStatus::Pending; QString file; };
     static constexpr int MaxBatchDownloads = 8;
@@ -82,7 +83,7 @@ private:
     QLabel *m_statusPill = nullptr;                 // 任务面板状态 pill。
     QLabel *m_selectionMeta = nullptr;              // 已选资源统计。
     QPushButton *m_selectAll = nullptr, *m_clearSelection = nullptr, *m_backToSelection = nullptr;
-    QPushButton *m_addToInstallQueue = nullptr;
+    QPushButton *m_addToQueue = nullptr;
     QWidget *m_idleView = nullptr, *m_selectionList = nullptr, *m_selectionEmpty = nullptr;
     class QScrollArea *m_selectionScroll = nullptr;
     class QListView *m_queueScroll = nullptr;
@@ -118,15 +119,14 @@ private:
     void rebuildEntryIndexes();
     void pruneSelection();
     void activate(int row);
-    bool canAppendInstall() const;
+    bool canAppendQueue() const;
     bool canBrowseFiles() const;
     void startSelection(BatchMode mode);
     bool startBatch(const QList<OpenList::Entry> &entries, BatchMode mode = BatchMode::Install);
     void resetBatchProgress(BatchMode mode);
     void finishMtTask(const QString &message, bool ok);
     bool appendInstallEntries(const QList<OpenList::Entry> &entries);
-    bool prepareTransferQueue(const QList<OpenList::Entry> &entries);
-    void appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths);
+    bool appendTransferEntries(const QList<OpenList::Entry> &entries, BatchMode mode);
     void markSelected(const QString &path);
     void markDeselected(const QString &path);
     bool removeSelectedPath(const QString &path);

@@ -27,9 +27,9 @@ public:
     bool isChecked(int row) const { return m_checkedRows.contains(row); }
     int checkedRowCount() const { return m_checkedRows.size(); }
     int selectableRowCount() const { return rowCount() - m_queuedRows.size(); }
-    void appendQueuedFiles(const QList<OpenList::Entry> &entries, qsizetype first);
-    void setInstallStatus(const QString &path, OpenListQueueModel::Status status);
-    void clearInstallStatuses();
+    void appendQueuedFiles(const QList<OpenList::Entry> &entries, qsizetype first, bool transfer);
+    void setQueueStatus(const QString &path, OpenListQueueModel::Status status);
+    void clearQueueStatuses();
     std::function<void(int, bool)> checkStateChanged;
     std::function<QPixmap(bool, const QString &)> iconForEntry;
 private:
@@ -39,8 +39,9 @@ private:
     QList<int> m_visibleEntries;
     QHash<QString, QList<int>> m_children;
     QSet<int> m_checkedRows;
-    QHash<QString, OpenListQueueModel::Status> m_installStatuses;
+    QHash<QString, OpenListQueueModel::Status> m_queueStatuses;
     QMultiHash<QString, int> m_queuedRows;
+    bool m_transferQueue = false;
     mutable QHash<int, DisplayEntry> m_displayEntries;
     QLocale m_locale;
     bool m_hasSnapshot = false;

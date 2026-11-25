@@ -93,7 +93,7 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
         scheduleBatch();
     });
     connect(m_installSelected,&QPushButton::clicked,this,[this] { startSelection(BatchMode::Install); });
-    connect(m_addToInstallQueue,&QPushButton::clicked,this,[this] { startSelection(BatchMode::Install); });
+    connect(m_addToQueue,&QPushButton::clicked,this,[this] { startSelection(m_batchMode); });
     connect(m_transferSelected,&QPushButton::clicked,this,[this] { startSelection(BatchMode::PhoneTransfer); });
     connect(m_transferDesktop,&QPushButton::clicked,this,[this] { startSelection(BatchMode::DesktopTransfer); });
     connect(m_installMt,&QPushButton::clicked,this,[this] {
@@ -221,11 +221,9 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
             return;
         }
         if (ok) ++m_succeeded; else ++m_failed;
-        if (m_batchMode == BatchMode::Install) {
-            const int row = m_installIndex - 1;
-            m_downloadResults[row].status = ok ? QueueStatus::Done : QueueStatus::Failed;
-            m_changedQueueRows.insert(row);
-        }
+        const int row = m_installIndex - 1;
+        m_downloadResults[row].status = ok ? QueueStatus::Done : QueueStatus::Failed;
+        m_changedQueueRows.insert(row);
         log(message);
         scheduleBatch();
     });
@@ -342,12 +340,12 @@ void OpenListWindow::pruneSelection() {
     updateCount();
 }
 
-bool OpenListWindow::canAppendInstall() const {
-    return m_busy && !m_cancelled && m_batchMode == BatchMode::Install;
+bool OpenListWindow::canAppendQueue() const {
+    return m_busy && !m_cancelled;
 }
 
 bool OpenListWindow::canBrowseFiles() const {
-    return !m_busy || canAppendInstall();
+    return !m_busy || canAppendQueue();
 }
 
 void OpenListWindow::activate(int row) {
@@ -358,26 +356,14 @@ void OpenListWindow::activate(int row) {
     if (entry.directory) {
         m_currentDirectory = entry.relativePath; m_search->clear(); render(); return;
     }
-    if (m_installPaths.contains(entry.remotePath)) return;
-    if (startBatch({entry})) {
+    if (m_queuedPaths.contains(entry.remotePath)) return;
+    if (startBatch({entry}, m_busy ? m_batchMode : BatchMode::Install)) {
         markDeselected(entry.remotePath);
         render(true);
     }
 }
-void OpenListWindow::appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths) {
-    if (paths.contains(selection.remotePath)) return;
-    paths.insert(selection.remotePath);
-    m_queue.append(selection);
-    if (!targetPath.isEmpty()) m_transferPaths.insert(selection.remotePath, targetPath);
-    if (selection.directory) {
-        for (int index : m_childrenByParent.value(selection.relativePath)) {
-            const auto &child = m_entries.at(index);
-            appendSelection(child, targetPath + '/' + child.name, paths);
-        }
-    }
-}
 void OpenListWindow::markSelected(const QString &path) {
-    if (m_installPaths.contains(path) || m_selectedPaths.contains(path)) return;
+    if (m_queuedPaths.contains(path) || m_selectedPaths.contains(path)) return;
     m_selectedPaths.insert(path);
     m_selectionOrder.append(path);
     const int index = m_entryIndex.value(path, -1);
@@ -431,7 +417,7 @@ void OpenListWindow::clearSelectionState() {
     updateCount();
 }
 void OpenListWindow::startSelection(BatchMode mode) {
-    if ((m_busy && (mode != BatchMode::Install || !canAppendInstall())) || m_searchTimer->isActive()) return;
+    if (m_searchTimer->isActive() || (m_busy && (!canAppendQueue() || mode != m_batchMode))) return;
     QList<OpenList::Entry> selected;
     // 按勾选顺序收集，而不是按服务器列表顺序；批量下载和安装都沿用该顺序。
     for (const auto &path : m_selectionOrder) {
@@ -439,7 +425,7 @@ void OpenListWindow::startSelection(BatchMode mode) {
         if (index >= 0 && m_selectedPaths.contains(path)) selected.append(m_entries.at(index));
     }
     if (selected.isEmpty()) log(QStringLiteral("请先选择文件或文件夹；单击单选，按住 Ctrl 点击可多选。"));
-    else if (startBatch(selected, mode) && mode == BatchMode::Install) {
+    else if (startBatch(selected, mode)) {
         resetSelectionState();
         render(true);
     }
@@ -456,36 +442,26 @@ bool OpenListWindow::appendInstallEntries(const QList<OpenList::Entry> &entries)
             log(QStringLiteral("已跳过不支持安装或执行的文件：%1；可使用“传输到手机”或“传输到桌面”。").arg(entry.name));
             continue;
         }
-        if (m_installPaths.contains(entry.remotePath)) {
+        if (m_queuedPaths.contains(entry.remotePath)) {
             log(QStringLiteral("本次安装队列已有该文件：%1").arg(entry.name));
             continue;
         }
-        m_installPaths.insert(entry.remotePath);
+        m_queuedPaths.insert(entry.remotePath);
         m_queue.append(entry);
     }
-    if (first == m_queue.size()) return false;
-
-    m_filesModel->appendQueuedFiles(m_queue, first);
-    m_downloadResults.resize(m_queue.size());
-    if (m_busy) {
-        m_queueModel->appendEntries(m_queue, first);
-        updateQueueVisibility();
-        if (m_installingBatch && m_installer->busy())
-            m_runStatsRight->setText(QStringLiteral("第 %1/%2 个").arg(m_installIndex).arg(m_queue.size()));
-        log(QStringLiteral("已添加 %1 项到安装队列。").arg(m_queue.size() - first));
-        scheduleBatch();
-    }
-    return true;
+    return first != m_queue.size();
 }
 
-bool OpenListWindow::prepareTransferQueue(const QList<OpenList::Entry> &entries) {
-    m_queue.clear(); m_transferPaths.clear();
-    QSet<QString> paths;
+bool OpenListWindow::appendTransferEntries(const QList<OpenList::Entry> &entries, BatchMode mode) {
+    const bool phone = mode == BatchMode::PhoneTransfer;
+    const auto reject = [this](const QString &message) {
+        log(message);
+        m_status->setText(message);
+        return false;
+    };
     const bool folders = std::any_of(entries.cbegin(), entries.cend(), [](const OpenList::Entry &entry) { return entry.directory; });
-    if (folders && (!m_listingComplete || m_service->listingInProgress())) {
-        const QString message = QStringLiteral("目录列表尚未完整加载，请等待加载完成；读取失败时请刷新后再传输文件夹。");
-        log(message); m_status->setText(message); return false;
-    }
+    if (folders && (!m_listingComplete || m_service->listingInProgress()))
+        return reject(QStringLiteral("目录列表尚未完整加载，请等待加载完成；读取失败时请刷新后再传输文件夹。"));
     QSet<QString> selectedFolders;
     for (const auto &entry : entries) if (entry.directory) selectedFolders.insert(entry.remotePath);
     const auto coveredByFolder = [&selectedFolders](const OpenList::Entry &entry) {
@@ -496,44 +472,97 @@ bool OpenListWindow::prepareTransferQueue(const QList<OpenList::Entry> &entries)
         }
         return false;
     };
-    QSet<QString> rootNames;
-    for (const auto &entry : entries)
-        if (!entry.directory && !coveredByFolder(entry)) rootNames.insert(entry.name.toCaseFolded());
+    QList<OpenList::Entry> roots;
+    QSet<QString> sourceFileNames;
     for (const auto &entry : entries) {
-        // 先展开最外层所选目录，独立勾选的子文件沿用所属目录中的目标路径。
-        if (!coveredByFolder(entry)) {
-            QString rootName = entry.name;
-            if (entry.directory) {
-                for (int suffix = 2; rootNames.contains(rootName.toCaseFolded()); ++suffix)
-                    rootName = entry.name.left(180) + QStringLiteral(" (%1)").arg(suffix);
-                rootNames.insert(rootName.toCaseFolded());
-            }
-            appendSelection(entry, entry.directory ? rootName : QString(), paths);
-        }
+        if (m_queuedPaths.contains(entry.remotePath) || coveredByFolder(entry)) continue;
+        roots.append(entry);
+        if (entry.directory) continue;
+        const auto key = entry.name.toCaseFolded();
+        if (!phone && m_transferRootNames.value(key))
+            return reject(QStringLiteral("文件名与队列中已有的目标文件夹冲突：%1").arg(entry.name));
+        sourceFileNames.insert(key);
     }
+
+    // Validate the entire addition before changing any active transfers.
+    QList<OpenList::Entry> added;
+    QSet<QString> paths;
+    QHash<QString, QString> transferPaths;
     QSet<QString> targets;
-    for (const auto &entry : m_queue) {
-        const QString target = m_transferPaths.value(entry.remotePath);
-        if (target.isEmpty()) continue;
-        const QString key = target.toCaseFolded();
-        if (!OpenList::safeRelativePath(target) || targets.contains(key)) {
-            const QString message = QStringLiteral("所选目录包含不安全或大小写冲突的路径，未开始传输：%1").arg(target);
-            log(message); m_status->setText(message); m_queue.clear(); return false;
+    QHash<QString, bool> rootNames;
+    const auto expand = [&](const auto &self, const OpenList::Entry &entry, const QString &target) -> bool {
+        if (m_queuedPaths.contains(entry.remotePath))
+            return reject(QStringLiteral("所选文件夹包含已入队的资源，无法追加完整目录：%1").arg(entry.name));
+        if (paths.contains(entry.remotePath)) return true;
+        if (!target.isEmpty()) {
+            const QString key = target.toCaseFolded();
+            if (!OpenList::safeRelativePath(target) || targets.contains(key))
+                return reject(QStringLiteral("所选资源包含不安全或大小写冲突的目标路径：%1").arg(target));
+            targets.insert(key);
+            transferPaths.insert(entry.remotePath, target);
         }
-        targets.insert(key);
+        paths.insert(entry.remotePath);
+        added.append(entry);
+        if (entry.directory) {
+            for (int index : m_childrenByParent.value(entry.relativePath)) {
+                const auto &child = m_entries.at(index);
+                if (!self(self, child, target + '/' + child.name)) return false;
+            }
+        }
+        return true;
+    };
+    for (const auto &entry : roots) {
+        if (paths.contains(entry.remotePath)) continue;
+        QString target;
+        if (entry.directory || phone) {
+            target = entry.name;
+            if (!OpenList::safeComponent(target))
+                return reject(QStringLiteral("目标名称不安全，无法传输：%1").arg(target));
+            const auto occupied = [&](const QString &name) {
+                const auto key = name.toCaseFolded();
+                return rootNames.contains(key) || m_transferRootNames.contains(key);
+            };
+            if (occupied(target) || (entry.directory && sourceFileNames.contains(target.toCaseFolded()))) {
+                const QFileInfo fileName(entry.name);
+                const QString suffix = fileName.suffix();
+                const bool keepExtension = !entry.directory && !suffix.isEmpty() && suffix.size() < 180;
+                const QString extension = keepExtension ? '.' + suffix : QString();
+                const QString stem = keepExtension ? fileName.completeBaseName() : entry.name;
+                for (int number = 2; ; ++number) {
+                    const QString label = QStringLiteral(" (%1)").arg(number);
+                    target = stem.left(200 - label.size() - extension.size()) + label + extension;
+                    if (!occupied(target) && !sourceFileNames.contains(target.toCaseFolded())) break;
+                }
+            }
+        }
+        rootNames.insert((target.isEmpty() ? entry.name : target).toCaseFolded(), entry.directory);
+        if (!expand(expand, entry, target)) return false;
     }
-    return !m_queue.isEmpty();
+    if (added.isEmpty()) return false;
+    if (!m_busy && !phone && !OpenList::safeDirectory(m_desktopDirectory, true))
+        return reject(QStringLiteral("电脑桌面目录不可用，未开始传输。"));
+    m_queue.append(std::move(added));
+    m_queuedPaths.unite(paths);
+    m_transferPaths.insert(transferPaths);
+    m_transferRootNames.insert(rootNames);
+    return true;
 }
 bool OpenListWindow::startBatch(const QList<OpenList::Entry> &entries, BatchMode mode) {
     if (entries.isEmpty() || DeviceOperationLease::applicationShuttingDown()) return false;
+    if (m_busy && (!canAppendQueue() || mode != m_batchMode)) return false;
+    const qsizetype first = m_queue.size();
+    if (!(mode == BatchMode::Install ? appendInstallEntries(entries) : appendTransferEntries(entries, mode))) return false;
+    m_filesModel->appendQueuedFiles(m_queue, first, mode != BatchMode::Install);
     if (m_busy) {
-        return mode == BatchMode::Install && canAppendInstall() && appendInstallEntries(entries);
-    }
-    const bool prepared = mode == BatchMode::Install ? appendInstallEntries(entries) : prepareTransferQueue(entries);
-    if (!prepared) return false;
-    if (mode == BatchMode::DesktopTransfer && !OpenList::safeDirectory(m_desktopDirectory, true)) {
-        const QString message = QStringLiteral("电脑桌面目录不可用，未开始传输。");
-        log(message); m_status->setText(message); m_queue.clear(); return false;
+        m_downloadResults.resize(m_queue.size());
+        m_queueModel->appendEntries(m_queue, first);
+        updateQueueVisibility();
+        if (m_installingBatch && m_installer->busy())
+            m_runStatsRight->setText(QStringLiteral("第 %1/%2 个").arg(m_installIndex).arg(m_queue.size()));
+        log((mode == BatchMode::Install ? QStringLiteral("已添加 %1 项到安装队列。")
+                                        : QStringLiteral("已添加 %1 项到传输队列。")).arg(m_queue.size() - first));
+        scheduleBatch();
+        return true;
     }
     resetBatchProgress(mode);
     setBusy(true);
@@ -618,7 +647,9 @@ void OpenListWindow::advanceBatch() {
     if (m_mtTask) return;
     if (!m_installingBatch) {
         // Finish the initial downloads before installing. Later additions can download during installation.
-        if (m_initialDownloadsRemaining > 0) {
+        const bool pending = m_batchMode == BatchMode::DesktopTransfer ? m_processedDownloads < m_queue.size()
+                                                                      : m_initialDownloadsRemaining > 0;
+        if (pending) {
             if (m_queue.size() > 1) updateBatchProgress();
             return;
         }
@@ -714,7 +745,7 @@ void OpenListWindow::settleDownload(int index, const QString &file, const QStrin
     ++m_processedDownloads;
     if (index < m_initialQueueSize) --m_initialDownloadsRemaining;
     if (error.isEmpty()) {
-        m_downloadResults[index] = {m_batchMode == BatchMode::Install ? QueueStatus::Downloaded : QueueStatus::Done, file};
+        m_downloadResults[index] = {m_batchMode == BatchMode::DesktopTransfer ? QueueStatus::Done : QueueStatus::Downloaded, file};
         if (!file.isEmpty()) m_usedLocalFiles.insert(localPathKey(file));
     } else {
         m_downloadResults[index].status = QueueStatus::Failed;
@@ -747,11 +778,10 @@ void OpenListWindow::advanceInstall() {
         if (status == QueueStatus::Failed) continue;
         const auto &entry = m_queue[index];
         const QString file = m_downloadResults[index].file;
-        if (!phone) {
-            m_downloadResults[index].status = QueueStatus::Installing;
-            m_queueModel->setStatus(index, QueueStatus::Installing);
-            m_filesModel->setInstallStatus(entry.remotePath, QueueStatus::Installing);
-        }
+        const auto active = phone ? QueueStatus::Transferring : QueueStatus::Installing;
+        m_downloadResults[index].status = active;
+        m_queueModel->setStatus(index, active);
+        m_filesModel->setQueueStatus(entry.remotePath, active);
         clearRunProgress();
         m_progress->setRange(0,0);
         m_runTile->setPixmap(typeTilePixmap(entry,35));
@@ -777,7 +807,9 @@ void OpenListWindow::setBusy(bool busy) {
     m_busy = busy;
     m_refresh->setEnabled(!busy && m_pending == 0);
     m_installMt->setEnabled(!busy);
-    m_addToInstallQueue->setVisible(canAppendInstall());
+    m_addToQueue->setText(m_batchMode == BatchMode::Install ? QStringLiteral("添加到安装队列")
+                                                         : QStringLiteral("添加到传输队列"));
+    m_addToQueue->setVisible(canAppendQueue());
     updateFilesEnabled();
     m_cancel->setEnabled(false);
     if (busy) {
@@ -796,11 +828,11 @@ void OpenListWindow::setBusy(bool busy) {
 void OpenListWindow::finish(const QString &message,bool ok) {
     const bool batch = m_installingBatch;
     const QString stats = batch ? QStringLiteral("成功 %1 · 失败 %2 · 共 %3 项").arg(m_succeeded).arg(m_failed).arg(m_succeeded + m_failed) : QString();
-    if (m_batchMode != BatchMode::Install) clearSelectionState();
     m_batchTimer->stop();
-    const bool hadQueuedFiles = !m_installPaths.isEmpty();
-    m_queue.clear(); m_downloadResults.clear(); m_installPaths.clear(); m_transferPaths.clear();
-    m_filesModel->clearInstallStatuses();
+    const bool hadQueuedFiles = !m_queuedPaths.isEmpty();
+    m_queue.clear(); m_downloadResults.clear(); m_queuedPaths.clear(); m_transferPaths.clear();
+    m_transferRootNames.clear();
+    m_filesModel->clearQueueStatuses();
     m_installingBatch = false;
     setBusy(false); m_progress->setRange(0,100); m_progress->setValue(ok ? 100 : 0);
     m_batchMode = BatchMode::Install;
