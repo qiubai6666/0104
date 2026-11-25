@@ -14,6 +14,7 @@ param(
     [switch]$ProtectedRelease
 )
 . (Join-Path $PSScriptRoot 'scripts\Protection.Common.ps1')
+. (Join-Path $PSScriptRoot 'scripts\deploy-runtime.ps1')
 . (Join-Path $PSScriptRoot 'scripts\ReleaseInputs.ps1')
 . (Join-Path $PSScriptRoot 'scripts\release-regressions.ps1')
 if ($PSVersionTable.PSVersion.Major -lt 7) { throw 'Run this entry with PowerShell 7 (pwsh.exe).' }
@@ -148,10 +149,10 @@ try {
         Build-ReleaseProject (Join-Path $source ('tests\'+$deployment.Project)) $smokeBuild $config
         $smoke = Join-Path $smokeBuild ('release\'+$deployment.Target+'.exe')
         $deploy = Join-Path $work 'deployment'
-        & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $main -QtBinPath $QtBinPath -OutputDirectory $deploy -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @protection *> (Join-Path $work 'deploy.log')
+        & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $main -QtBinPath $QtBinPath -OutputDirectory $deploy -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -SmokeExecutable $smoke -PreserveExistingFiles -UseUpx:$false @protection *> (Join-Path $work 'deploy.log')
         Add-ReleaseLicenses $PSScriptRoot $deploy $QtLicensePath $QtDocsPath $CompilerBinPath
         Test-ReleaseDeployment $deploy $QtBinPath $CompilerBinPath $smoke (Join-Path $source 'qiubai\icon.png') (Join-Path $work 'check')
-        $builds[$variant] = [pscustomobject]@{ Main=$main; Deployment=$deploy; Smoke=$smoke; Protection=$protection }
+        $builds[$variant] = [pscustomobject]@{ Deployment=$deploy; Smoke=$smoke }
     }
     # Existing regressions use inert tools/fixtures or loopback servers, never real devices or external services.
     foreach ($spec in $regressionRegistry | Where-Object Phase -eq 'Regression') {
@@ -178,25 +179,12 @@ try {
     Assert-ReleaseManifest $sourceManifest $source
     # Update only this worktree; preserve unknown/user files and never touch the desktop checkout.
     $localRuntime = Join-Path $PSScriptRoot 'OrangeToolsApp'
-    $selectedProtection = $selected.Protection
-    & (Join-Path $PSScriptRoot 'deploy.ps1') -ExecutablePath $selected.Main -QtBinPath $QtBinPath -OutputDirectory $localRuntime -CodecBinPath (Join-Path (Split-Path -Parent $CompilerBinPath) 'opt\bin') -PreserveExistingFiles -UseUpx:$false @selectedProtection *> (Join-Path $stage 'local-deploy.log')
     $runtimeSource = if ($Format -eq 'SingleExe') { Join-Path $winner.Stage 'payload' } else { $selected.Deployment }
-    foreach ($file in Get-ReleaseManifest $runtimeSource) {
-        $target = Join-Path $localRuntime $file.Path
-        Assert-NoLinks $target
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $runtimeSource $file.Path) -Destination $target -Force
-        if ((Get-FileHash -LiteralPath $target).Hash -ne $file.Sha256) { throw "Local runtime update mismatch: $($file.Path)" }
-    }
-    # Validate only formal files in a replica, leaving any user data untouched in the runtime directory.
-    $localCheck = Join-Path $stage 'local-runtime-verified'
-    [IO.Directory]::CreateDirectory($localCheck) | Out-Null
-    foreach ($file in Get-ReleaseManifest $runtimeSource) {
-        $target = Join-Path $localCheck $file.Path
-        [IO.Directory]::CreateDirectory((Split-Path -Parent $target)) | Out-Null
-        Copy-Item -LiteralPath (Join-Path $localRuntime $file.Path) -Destination $target
-    }
-    Test-ReleaseDeployment $localCheck $QtBinPath $CompilerBinPath $selected.Smoke (Join-Path $source 'qiubai\icon.png') (Join-Path $stage 'local-check')
+    $releaseSmokeImage = Join-Path $source 'qiubai\icon.png'
+    Sync-ReleaseDeployment -Source $runtimeSource -Destination $localRuntime -Verify {
+        param($replica)
+        Test-ReleaseDeployment $replica $QtBinPath $CompilerBinPath $selected.Smoke $releaseSmokeImage (Join-Path $stage 'local-check')
+    } *> (Join-Path $stage 'local-deploy.log')
     if ($Format -eq 'SingleExe') {
         # Verify the selected complete EXE once more BEFORE creating deliverables.
         Invoke-ReleaseTool $SevenZipPath @('t',$winner.Output,'-bsp0') (Join-Path $stage 'final-test.log')

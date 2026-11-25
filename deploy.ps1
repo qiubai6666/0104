@@ -11,13 +11,17 @@ param(
     # Folder with libbz2-1.dll from the MinGW kit that linked the executable
     # (mingw64\opt\bin). Defaults to the g++ found on PATH.
     [string]$CodecBinPath,
-    [string]$ProtectionManifestPath
+    [string]$ProtectionManifestPath,
+    # Reuse a matching Release probe, or build it with this Qt kit in project TEMP.
+    [string]$SmokeExecutable
 )
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'scripts\Protection.Common.ps1')
+. (Join-Path $PSScriptRoot 'scripts\deploy-runtime.ps1')
 
+Sync-ReleaseDeployment -Destination $OutputDirectory -RepairOnly
 if ($UseUpx -and $ProtectionManifestPath) {
     throw 'Protected deployment must preserve its manifest hash. Pass -UseUpx:$false.'
 }
@@ -79,81 +83,6 @@ if ($UseUpx) {
     $UpxPath = (Resolve-Path -LiteralPath $UpxPath).Path
 }
 
-$output = [IO.Path]::GetFullPath($OutputDirectory)
-# Validate before any writes. Do not traverse links or partially update a running app.
-$ancestor = $output
-while (-not [string]::IsNullOrWhiteSpace($ancestor)) {
-    if (Test-Path -LiteralPath $ancestor) {
-        $item = Get-Item -LiteralPath $ancestor -Force
-        if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Deployment path contains a symlink/junction: $ancestor"
-        }
-    }
-    $ancestor = Split-Path -Parent $ancestor
-}
-if (Test-Path -LiteralPath $output) {
-    if (-not (Get-Item -LiteralPath $output).PSIsContainer) { throw 'Deployment output is not a directory.' }
-    $pending = [Collections.Generic.Stack[string]]::new()
-    $pending.Push($output)
-    while ($pending.Count -gt 0) {
-        foreach ($item in Get-ChildItem -LiteralPath $pending.Pop() -Force) {
-            if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-                throw "Deployment contains a symlink/junction: $($item.FullName)"
-            }
-            if ($item.PSIsContainer) { $pending.Push($item.FullName); continue }
-            if ($item.Extension -in @('.exe', '.dll') -or $item.Name -eq 'qt.conf') {
-                try {
-                    $handle = [IO.File]::Open($item.FullName, [IO.FileMode]::Open,
-                                              [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
-                    $handle.Dispose()
-                } catch {
-                    throw "Deployment file is locked or not writable; close the application and retry: $($item.FullName)"
-                }
-            }
-        }
-    }
-}
-$before = @{}
-if (Test-Path -LiteralPath $output) {
-    foreach ($file in Get-ChildItem -LiteralPath $output -Recurse -File -Force) {
-        $before[$file.FullName] = (Get-FileHash -LiteralPath $file.FullName).Hash
-    }
-}
-[IO.Directory]::CreateDirectory($output) | Out-Null
-$target = Join-Path $output ([IO.Path]::GetFileName($executable))
-if ($UseUpx -and [string]::Equals($executable, $target, [StringComparison]::OrdinalIgnoreCase)) {
-    throw 'UPX requires a separate output directory so the original Release executable stays intact.'
-}
-if (-not [string]::Equals($executable, $target, [StringComparison]::OrdinalIgnoreCase)) {
-    Copy-Item -LiteralPath $executable -Destination $target -Force
-}
-
-# Plain Widgets currently does not use OpenGL; keep its optional software renderer opt-in.
-$deployArguments = @('--release', '--force', '--compiler-runtime', '--concurrent', '--no-translations',
-                     '--qtpaths', (Join-Path $QtBinPath 'qtpaths.exe'), '--dir', $output)
-if (-not $IncludeSoftwareOpenGL) {
-    $deployArguments += '--no-opengl-sw'
-}
-if (-not $IncludeOptionalDependencies) {
-    $deployArguments += @('--no-system-d3d-compiler',
-                          '--skip-plugin-types', 'generic,iconengines',
-                          '--exclude-plugins', 'qico,qjpeg,qsvg,qcertonlybackend')
-}
-# Inspect the build artifact, not the output beside potentially stale Qt DLLs.
-$deployArguments += $executable
-
-# Do not alter the user's PATH or copy DLLs into Windows system directories.
-$originalPath = $env:PATH
-try {
-    $env:PATH = "$QtBinPath;$originalPath"
-    & $deployTool @deployArguments
-    if ($LASTEXITCODE -ne 0) {
-        throw "windeployqt failed with exit code $LASTEXITCODE. Do not distribute the incomplete output."
-    }
-} finally {
-    $env:PATH = $originalPath
-}
-
 # In-process Payload extraction links bzip2 dynamically; windeployqt does not copy it.
 if ([string]::IsNullOrWhiteSpace($CodecBinPath)) {
     $compiler = Get-Command g++.exe -ErrorAction SilentlyContinue
@@ -163,72 +92,122 @@ $codec = if ([string]::IsNullOrWhiteSpace($CodecBinPath)) { $null } else { Join-
 if (-not $codec -or -not (Test-Path -LiteralPath $codec -PathType Leaf)) {
     throw 'libbz2-1.dll not found. Pass -CodecBinPath pointing to the MinGW kit opt\bin used for the build.'
 }
-Copy-Item -LiteralPath $codec -Destination (Join-Path $output 'libbz2-1.dll') -Force
-$licenseDirectory = Join-Path $output 'licenses'
-[IO.Directory]::CreateDirectory($licenseDirectory) | Out-Null
-Copy-Item -LiteralPath $zstdLicense -Destination (Join-Path $licenseDirectory 'zstd-BSD.txt') -Force
+$output = [IO.Path]::GetFullPath($OutputDirectory)
+if ($UseUpx -and [string]::Equals($executable, (Join-Path $output ([IO.Path]::GetFileName($executable))), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'UPX requires a separate output directory so the original Release executable stays intact.'
+}
+$tempRoot = Join-Path $PSScriptRoot 'TEMP'
+$workParent = $tempRoot
+if ($env:TEMP -and [IO.Path]::GetFullPath($env:TEMP).StartsWith($tempRoot + '\', [StringComparison]::OrdinalIgnoreCase)) {
+    $workParent = $env:TEMP
+}
+$workspace = Join-Path $workParent ('deploy-candidate-' + [guid]::NewGuid().ToString('N'))
+Assert-NoLinks $workspace
+if (Test-Path -LiteralPath $workspace) { throw "Deployment work directory already exists: $workspace" }
+[IO.Directory]::CreateDirectory($workspace) | Out-Null
+try {
+    $candidate = Join-Path $workspace 'candidate'
+    [IO.Directory]::CreateDirectory($candidate) | Out-Null
+    $target = Join-Path $candidate ([IO.Path]::GetFileName($executable))
+    Copy-Item -LiteralPath $executable -Destination $target
+    # Plain Widgets currently does not use OpenGL; keep its optional software renderer opt-in.
+    $deployArguments = @('--release', '--force', '--compiler-runtime', '--concurrent', '--no-translations',
+                         '--qtpaths', (Join-Path $QtBinPath 'qtpaths.exe'), '--dir', $candidate)
+    if (-not $IncludeSoftwareOpenGL) {
+        $deployArguments += '--no-opengl-sw'
+    }
+    if (-not $IncludeOptionalDependencies) {
+        $deployArguments += @('--no-system-d3d-compiler',
+                              '--skip-plugin-types', 'generic,iconengines',
+                              '--exclude-plugins', 'qico,qjpeg,qsvg,qcertonlybackend')
+    }
+    # Inspect the build artifact, not the output beside potentially stale Qt DLLs.
+    $deployArguments += $executable
 
-# Resolve plugins relative to the executable instead of the developer's Qt installation.
-[IO.File]::WriteAllText((Join-Path $output 'qt.conf'), "[Paths]`r`nPrefix = .`r`nPlugins = .`r`n", [Text.UTF8Encoding]::new($false))
-$required = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6Concurrent.dll', 'Qt6Svg.dll',
-              'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'libbz2-1.dll',
-              'licenses\zstd-BSD.txt', 'platforms\qwindows.dll', 'imageformats\qgif.dll',
-              'styles\qmodernwindowsstyle.dll',
-              'networkinformation\qnetworklistmanager.dll', 'tls\qschannelbackend.dll')
-foreach ($file in $required) {
-    if (-not (Test-Path -LiteralPath (Join-Path $output $file) -PathType Leaf)) {
-        throw "Incomplete deployment: $file is missing."
-    }
-}
-# windeployqt only copies files. Prune an explicit allowlist, never arbitrary DLLs.
-$optionalFiles = @()
-if (-not $IncludeSoftwareOpenGL) {
-    $optionalFiles += 'opengl32sw.dll'
-}
-if (-not $IncludeOptionalDependencies) {
-    $optionalFiles += @('D3Dcompiler_47.dll', 'generic\qtuiotouchplugin.dll',
-                        'iconengines\qsvgicon.dll', 'imageformats\qico.dll',
-                        'imageformats\qjpeg.dll', 'imageformats\qsvg.dll', 'tls\qcertonlybackend.dll')
-}
-# Safe in-place application updates must not prune any existing files.
-if ($PreserveExistingFiles) { $optionalFiles = @() }
-$outputPrefix = $output.TrimEnd('\') + '\'
-foreach ($relativePath in $optionalFiles) {
-    $optionalPath = [IO.Path]::GetFullPath((Join-Path $output $relativePath))
-    if (-not $optionalPath.StartsWith($outputPrefix, [StringComparison]::OrdinalIgnoreCase)) {
-        throw "Optional file path outside deployment directory: $optionalPath"
-    }
-    if (-not (Test-Path -LiteralPath $optionalPath)) { continue }
-    # Reject symlinks/junctions in the file or its parents before removing anything.
-    $entryPath = $optionalPath
-    while ($true) {
-        $entry = Get-Item -LiteralPath $entryPath -Force
-        if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Refusing to prune a reparse point: $entryPath"
+    # Do not alter the user's PATH or copy DLLs into Windows system directories.
+    $originalPath = $env:PATH
+    try {
+        $env:PATH = "$QtBinPath;$originalPath"
+        & $deployTool @deployArguments
+        if ($LASTEXITCODE -ne 0) {
+            throw "windeployqt failed with exit code $LASTEXITCODE. Do not distribute the incomplete output."
         }
-        if ([string]::Equals($entryPath, $output, [StringComparison]::OrdinalIgnoreCase)) { break }
-        $entryPath = Split-Path -Parent $entryPath
+    } finally {
+        $env:PATH = $originalPath
     }
-    if ((Get-Item -LiteralPath $optionalPath).PSIsContainer) {
-        throw "Optional DLL path is not a regular file: $optionalPath"
-    }
-    Remove-Item -LiteralPath $optionalPath -ErrorAction Stop
-    Write-Host "Removed unused optional dependency: $relativePath"
-}
+    Copy-Item -LiteralPath $codec -Destination (Join-Path $candidate 'libbz2-1.dll') -Force
+    $licenseDirectory = Join-Path $candidate 'licenses'
+    [IO.Directory]::CreateDirectory($licenseDirectory) | Out-Null
+    Copy-Item -LiteralPath $zstdLicense -Destination (Join-Path $licenseDirectory 'zstd-BSD.txt') -Force
 
-if ($UseUpx) {
-    & (Join-Path $PSScriptRoot 'compress-release.ps1') -OutputDirectory $output -UpxPath $UpxPath `
-        -ExecutableName ([IO.Path]::GetFileName($target))
+    # Resolve plugins relative to the executable instead of the developer's Qt installation.
+    [IO.File]::WriteAllText((Join-Path $candidate 'qt.conf'), "[Paths]`r`nPrefix = .`r`nPlugins = .`r`n", [Text.UTF8Encoding]::new($false))
+    $required = @('Qt6Core.dll', 'Qt6Gui.dll', 'Qt6Widgets.dll', 'Qt6Network.dll', 'Qt6Concurrent.dll', 'Qt6Svg.dll',
+                  'libgcc_s_seh-1.dll', 'libstdc++-6.dll', 'libwinpthread-1.dll', 'libbz2-1.dll',
+                  'licenses\zstd-BSD.txt', 'platforms\qwindows.dll', 'imageformats\qgif.dll',
+                  'styles\qmodernwindowsstyle.dll',
+                  'networkinformation\qnetworklistmanager.dll', 'tls\qschannelbackend.dll')
+    foreach ($file in $required) {
+        if (-not (Test-Path -LiteralPath (Join-Path $candidate $file) -PathType Leaf)) {
+            throw "Incomplete deployment: $file is missing."
+        }
+    }
+    # windeployqt only copies files. Prune an explicit allowlist, never arbitrary DLLs.
+    $optionalFiles = @()
+    if (-not $IncludeSoftwareOpenGL) {
+        $optionalFiles += 'opengl32sw.dll'
+    }
+    if (-not $IncludeOptionalDependencies) {
+        $optionalFiles += @('D3Dcompiler_47.dll', 'generic\qtuiotouchplugin.dll',
+                            'iconengines\qsvgicon.dll', 'imageformats\qico.dll',
+                            'imageformats\qjpeg.dll', 'imageformats\qsvg.dll', 'tls\qcertonlybackend.dll')
+    }
+    # Safe in-place application updates must not prune any existing files.
+    if ($PreserveExistingFiles) { $optionalFiles = @() }
+    foreach ($relative in $optionalFiles) {
+        $optional = Resolve-DeploymentMember $candidate $relative
+        if (Test-Path -LiteralPath $optional -PathType Leaf) { Remove-Item -LiteralPath $optional -ErrorAction Stop }
+    }
+    if ($UseUpx) {
+        & (Join-Path $PSScriptRoot 'compress-release.ps1') -OutputDirectory $candidate -UpxPath $UpxPath -ExecutableName ([IO.Path]::GetFileName($target)) -ScratchDirectory (Join-Path $workspace 'compression')
+    } elseif ((Get-DeploymentHash $target) -ne (Get-DeploymentHash $executable)) {
+        throw "Deployment copy differs from build: $target"
+    }
+    Assert-ReleasePayload $candidate
+    if (!$SmokeExecutable) {
+        $probeBuild = Join-Path $workspace 'probe'
+        [IO.Directory]::CreateDirectory($probeBuild) | Out-Null
+        $kitRoot = Split-Path -Parent (Split-Path -Parent $CodecBinPath)
+        $make = Join-Path $kitRoot 'bin\mingw32-make.exe'
+        if (!(Test-Path -LiteralPath $make -PathType Leaf)) { $make = (Get-Command mingw32-make.exe -ErrorAction Stop).Source }
+        $compilerDirectory = Split-Path -Parent $make
+        $qtArguments = @((Join-Path $PSScriptRoot 'tests\deploymentsmoke.pro'), 'CONFIG+=release', 'CONFIG-=debug')
+        $qmakeFile = Join-Path (Split-Path -Parent $buildMakefile) 'Makefile'
+        if ([IO.File]::Exists($qmakeFile) -and (Select-String -LiteralPath $qmakeFile -Pattern '^# Command:.*CONFIG\+=compressed_resources' -Quiet)) {
+            $qtArguments += 'CONFIG+=compressed_resources'
+        }
+        if ($ProtectionManifestPath) { $qtArguments += 'CONFIG+=protected_release' }
+        $savedPath = $env:PATH
+        Push-Location -LiteralPath $probeBuild
+        try {
+            $env:PATH = "$compilerDirectory;$QtBinPath;$savedPath"
+            Invoke-ReleaseTool (Join-Path $QtBinPath 'qmake.exe') $qtArguments (Join-Path $probeBuild 'qmake.log')
+            Invoke-ReleaseTool $make @('-j2', '-f', 'Makefile.Release') (Join-Path $probeBuild 'make.log')
+        } finally { $env:PATH = $savedPath; Pop-Location }
+        $SmokeExecutable = Join-Path $probeBuild 'release\DeploymentSmoke.exe'
+    }
+    $probePath = (Resolve-Path -LiteralPath $SmokeExecutable).Path
+    $checkScript = Join-Path $PSScriptRoot 'tests\check-deployment.ps1'
+    $imagePath = Join-Path $PSScriptRoot 'qiubai\icon.png'
+    $check = { param($replica) & $checkScript -OutputDirectory $replica -SmokeExecutable $probePath -ImagePath $imagePath }
+    $firstCheck = Join-Path $workspace 'preflight'
+    Copy-ReleaseTree $candidate $firstCheck
+    & $check $firstCheck
+    if (Test-Path -LiteralPath $output -PathType Container) {
+        foreach ($relative in @(Get-ReleaseLeaks $output)) { Write-Warning "Existing source/debug/build residue retained: $relative" }
+    }
+    Sync-ReleaseDeployment -Source $candidate -Destination $output -Verify $check -Prune $optionalFiles
+    Write-Host "Deployment complete: $(Join-Path $output ([IO.Path]::GetFileName($executable)))"
+} finally {
+    Remove-DeploymentWork $workspace
 }
-$generated = @(Get-ChildItem -LiteralPath $output -Recurse -File -Force | Where-Object {
-    -not $before.ContainsKey($_.FullName) -or $before[$_.FullName] -ne (Get-FileHash -LiteralPath $_.FullName).Hash
-} | ForEach-Object FullName)
-Assert-ReleasePayload -Root $output -Files $generated
-foreach ($relative in @(Get-ReleaseLeaks $output)) {
-    Write-Warning "Existing source/debug/build residue retained (not newly deployed): $relative"
-}
-if (-not $UseUpx -and (Get-FileHash -LiteralPath $target).Hash -ne (Get-FileHash -LiteralPath $executable).Hash) {
-    throw 'Deployed executable hash differs from the current build; output may be incomplete.'
-}
-Write-Host "Deployment complete: $target"
-Write-Host 'Keep the entire output directory together. Do not distribute the executable by itself.'

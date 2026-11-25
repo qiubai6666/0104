@@ -83,5 +83,7 @@ $before = (Get-FileHash -LiteralPath $protected).Hash
 Must-Fail { Write-NewReleaseFile $damaged $protected } 'delivery overwrite'
 if ((Get-FileHash -LiteralPath $protected).Hash -ne $before) { throw 'Existing delivery was modified.' }
 $checks++
+[void](& (Join-Path $PSScriptRoot 'test-deployment-update.ps1') -StageRoot (Join-Path $stage 'runtime-update'))
+$checks++
 [pscustomobject]@{ Passed=$checks; Stage=$stage } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $stage 'result.json') -Encoding utf8NoBOM
 Write-Host "$checks release-script safety checks passed. Evidence: $stage"
