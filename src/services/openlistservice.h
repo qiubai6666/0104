@@ -109,11 +109,16 @@ private:
         qint64 start = 0;
         qint64 end = -1;
         qint64 received = 0;
+        qint64 requestStart = 0;
+        int retries = 0;
+        bool retryPending = false;
     };
     void getFile(const QUrl &url, int redirects, quint64 generation, bool allowParallel = true);
     void probeRange(const QUrl &url, int redirects, quint64 generation);
     void startParallel(const QUrl &url, quint64 generation);
     void requestRanges(const QUrl &url, quint64 generation);
+    void requestSegment(const QUrl &url, quint64 generation, int index);
+    void retrySegment(const QUrl &url, quint64 generation, int index);
     void fallbackToSingleStream(const QUrl &url, quint64 generation);
     void adoptDownloadSize(qint64 total);
     void verifyDownload(quint64 generation);
@@ -137,6 +142,7 @@ private:
     QPointer<QNetworkReply> m_reply;
     QList<QPointer<QNetworkReply>> m_lists;
     QVector<Segment> m_segments;
+    QByteArray m_rangeEtag;
     qint64 m_parallelReceived = 0;
     qint64 m_streamReceived = 0;
     qint64 m_responseSize = -1;

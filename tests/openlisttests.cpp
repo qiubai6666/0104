@@ -94,6 +94,7 @@ public:
         if (!defer) QTimer::singleShot(0,this,[this] { if(done)return; emit readyRead(); emit downloadProgress(bytes.size(),bytes.size()); done=true;setFinished(true); emit finished(); });
     }
     void setHeader(const QByteArray &name, const QByteArray &value) { setRawHeader(name, value); }
+    void closeEarly() { setError(RemoteHostClosedError, "connection interrupted"); finishNow(); }
     void finishNow() { if (done) return; done = true; setFinished(true); emit readyRead(); emit finished(); }
     void abort() override { if(done)return;done=true;setError(OperationCanceledError,"cancelled");setFinished(true);emit finished(); }
     qint64 bytesAvailable() const override { return bytes.size()-offset+QNetworkReply::bytesAvailable(); }
@@ -1923,6 +1924,101 @@ private slots:
         QFile file(ready.first()[1].toString());
         QVERIFY(file.open(QIODevice::ReadOnly));
         QCOMPARE(file.readAll(), payload);
+    }
+    void interruptedSegment_data() {
+        QTest::addColumn<QString>("mode");
+        for (const char *mode : {"resume", "changed", "whole", "range", "no-tag", "weak-tag", "exhausted", "gone", "cancel"})
+            QTest::newRow(mode) << QString::fromLatin1(mode);
+    }
+    void interruptedSegment() {
+        QFETCH(QString, mode);
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        const int size = 2 * 1024 * 1024;
+        const int split = size / 2;
+        const int prefix = 16384;
+        QByteArray payload(split, 'a');
+        payload += QByteArray(split, 'b');
+        const QByteArray replacement(size, 'z');
+        const QByteArray originalTag = mode == "weak-tag" ? QByteArrayLiteral("W/\"v1\"") : QByteArrayLiteral("\"v1\"");
+        Network network;
+        int lastRequests = 0, wholeRequests = 0;
+        qint64 bytesServed = 0;
+        bool checkedConditional = true;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &) {
+            const auto range = request.rawHeader("Range");
+            if (range.isEmpty()) {
+                ++wholeRequests;
+                bytesServed += size;
+                return new Reply(request, mode == "changed" ? replacement : payload, 200);
+            }
+            const auto parts = range.mid(6).split('-');
+            const qint64 first = parts.at(0).toLongLong(), last = parts.at(1).toLongLong();
+            QByteArray tag = originalTag;
+            const bool lastSegment = first >= split;
+            if (lastSegment) ++lastRequests;
+            if (lastRequests > 1 && lastSegment) {
+                checkedConditional &= request.rawHeader("If-Range") == originalTag;
+                if (mode == "changed") tag = "\"v2\"";
+                if (mode == "whole") return new Reply(request, payload, 200);
+                if (mode == "gone") return new Reply(request, {}, 404);
+            }
+            const bool interrupt = lastSegment && (lastRequests == 1 || mode == "exhausted");
+            const auto data = payload.mid(first, interrupt ? prefix : last - first + 1);
+            bytesServed += data.size();
+            auto *reply = new Reply(request, data, 206, {}, interrupt);
+            const auto advertised = mode == "range" && lastSegment && lastRequests > 1 ? first - 1 : first;
+            reply->setHeader("Content-Range", "bytes " + QByteArray::number(advertised) + '-' + QByteArray::number(last)
+                             + '/' + QByteArray::number(size));
+            if (mode != "no-tag") reply->setHeader("ETag", tag);
+            if (interrupt) QTimer::singleShot(0, reply, &Reply::closeEarly);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        auto file = resourceEntry("large.apk");
+        file.size = size;
+        QSignalSpy ready(&service, &OpenListService::ready), failed(&service, &OpenListService::failed);
+        QSignalSpy logs(&service, &OpenListService::log);
+        const QUrl url("https://files.example.com/ranges");
+        QVERIFY(service.downloadDirect(file, url));
+        if (mode == "cancel") {
+            QTRY_VERIFY(std::any_of(logs.cbegin(), logs.cend(), [](const auto &row) {
+                return row.at(0).toString().contains(QStringLiteral("重试剩余字节"));
+            }));
+            service.cancel();
+            auto next = resourceEntry("next.apk");
+            next.size = 3;
+            network.handler = [](const QNetworkRequest &r, const QJsonObject &) { return new Reply(r, "new", 200); };
+            QVERIFY(service.downloadDirect(next, QUrl("https://files.example.com/next")));
+            QTRY_COMPARE(ready.size(), 1);
+            QTest::qWait(550);
+            QCOMPARE(lastRequests, 1);
+            QCOMPARE(network.requests.last().url().path(), QString("/next"));
+            QCOMPARE(ready.size(), 1);
+            QCOMPARE(failed.size(), 1);
+            return;
+        }
+        QTRY_VERIFY_WITH_TIMEOUT(!ready.isEmpty() || !failed.isEmpty(), 8000);
+        if (mode == "exhausted" || mode == "gone") {
+            QCOMPARE(lastRequests, mode == "exhausted" ? 3 : 2);
+            QCOMPARE(wholeRequests, 0);
+            QCOMPARE(ready.size(), 0);
+            QCOMPARE(failed.size(), 1);
+            return;
+        }
+        QCOMPARE(failed.size(), 0);
+        QCOMPARE(ready.size(), 1);
+        QFile output(ready.at(0).at(1).toString());
+        QVERIFY(output.open(QIODevice::ReadOnly));
+        QCOMPARE(QCryptographicHash::hash(output.readAll(), QCryptographicHash::Sha256),
+                 QCryptographicHash::hash(mode == "changed" ? replacement : payload, QCryptographicHash::Sha256));
+        QVERIFY(checkedConditional);
+        QCOMPARE(wholeRequests, int(mode != "resume"));
+        if (mode == "resume") {
+            QCOMPARE(lastRequests, 2);
+            QCOMPARE(network.requests.last().rawHeader("Range"), "bytes=" + QByteArray::number(split + prefix) + '-' + QByteArray::number(size - 1));
+            QCOMPARE(bytesServed, qint64(size + 1)); // One probe byte, no successful data downloaded twice.
+        }
     }
     void parallelVerification_data() {
         QTest::addColumn<int>("mode");

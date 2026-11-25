@@ -50,8 +50,17 @@ constexpr qint64 maxJson = 4 * 1024 * 1024;
 constexpr qint64 parallelThreshold = 2 * 1024 * 1024;
 constexpr qint64 parallelChunk = 1 * 1024 * 1024;
 constexpr int maxParallelRequests = 6;
+constexpr int maxSegmentRetries = 2;
 constexpr qint64 writeBlockSize = 512 * 1024;
 constexpr qint64 replyBufferSize = 1024 * 1024;
+bool strongEtag(const QByteArray &value) {
+    if (value.size() < 2 || value.front() != '"' || value.back() != '"') return false;
+    for (qsizetype index = 1; index < value.size() - 1; ++index) {
+        const auto byte = static_cast<unsigned char>(value[index]);
+        if (byte < 0x21 || byte == '"' || byte == 0x7f) return false;
+    }
+    return true;
+}
 QString destinationKey(const QString &path) {
     const QString clean = QDir::cleanPath(path);
 #ifdef Q_OS_WIN
@@ -834,6 +843,8 @@ void OpenListService::probeRange(const QUrl &url, int redirects, quint64 generat
             const auto match = contentRange.match(QString::fromLatin1(reply->rawHeader("Content-Range")).trimmed());
             if (match.hasMatch()) total = match.captured(1).toLongLong();
         }
+        const auto etag = reply->rawHeader("ETag").trimmed();
+        m_rangeEtag = strongEtag(etag) ? etag : QByteArray();
         reply->abort(); reply->deleteLater();
         if (total >= 2) {
             QPointer<OpenListService> owner(this);
@@ -865,15 +876,36 @@ void OpenListService::requestRanges(const QUrl &url, quint64 generation) {
         auto &segment = m_segments[i];
         segment.start = i * baseSize + qMin<qint64>(i, remainder);
         segment.end = segment.start + baseSize - 1 + (i < remainder ? 1 : 0);
-        QNetworkRequest req = request(url);
-        req.setRawHeader("Range", QByteArray("bytes=") + QByteArray::number(segment.start) + '-' + QByteArray::number(segment.end));
-        auto *reply = m_network->get(req);
-        segment.reply = reply;
-        reply->setReadBufferSize(replyBufferSize);
-        const auto pump = [this, url, generation] { pumpRanges(url, generation); };
-        connect(reply, &QNetworkReply::readyRead, this, pump);
-        connect(reply, &QNetworkReply::finished, this, pump);
+        requestSegment(url, generation, i);
     }
+}
+void OpenListService::requestSegment(const QUrl &url, quint64 generation, int index) {
+    auto &segment = m_segments[index];
+    segment.retryPending = false;
+    segment.requestStart = segment.start + segment.received;
+    QNetworkRequest req = request(url);
+    req.setRawHeader("Range", "bytes=" + QByteArray::number(segment.requestStart) + '-' + QByteArray::number(segment.end));
+    if (!m_rangeEtag.isEmpty()) req.setRawHeader("If-Range", m_rangeEtag);
+    auto *reply = m_network->get(req);
+    segment.reply = reply;
+    reply->setReadBufferSize(replyBufferSize);
+    const auto pump = [this, url, generation] { pumpRanges(url, generation); };
+    connect(reply, &QNetworkReply::readyRead, this, pump);
+    connect(reply, &QNetworkReply::finished, this, pump);
+}
+void OpenListService::retrySegment(const QUrl &url, quint64 generation, int index) {
+    auto &segment = m_segments[index];
+    if (m_rangeEtag.isEmpty()) { fallbackToSingleStream(url, generation); return; }
+    if (segment.retries == maxSegmentRetries) { fail(QStringLiteral("下载分段多次中断，请重新下载。")); return; }
+    segment.reply->deleteLater();
+    segment.reply = nullptr;
+    segment.retryPending = true;
+    ++segment.retries;
+    QTimer::singleShot(250 * segment.retries, this, [this, url, generation, index] {
+        if (m_active && m_parallel && generation == m_downloadGeneration && m_segments[index].retryPending)
+            requestSegment(url, generation, index);
+    });
+    emit log(QStringLiteral("下载分段中断，将重试剩余字节（%1/%2）。").arg(segment.retries).arg(maxSegmentRetries));
 }
 void OpenListService::pumpRanges(const QUrl &url, quint64 generation) {
     if (!m_active || generation != m_downloadGeneration || !m_parallel || m_writeBusy) return;
@@ -883,16 +915,27 @@ void OpenListService::pumpRanges(const QUrl &url, quint64 generation) {
         const int i = (m_nextSegment + n) % count;
         auto &segment = m_segments[i];
         auto *reply = segment.reply.data();
-        if (!reply) continue;
+        if (!reply) { waiting |= segment.retryPending; continue; }
         const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
         const bool finished = reply->isFinished();
-        if ((status && status != 206) || (finished && (status != 206 || reply->error() != QNetworkReply::NoError))) {
+        const auto error = reply->error();
+        const bool transient = error == QNetworkReply::RemoteHostClosedError || error == QNetworkReply::TimeoutError
+            || error == QNetworkReply::TemporaryNetworkFailureError || status == 408 || status == 429
+            || status == 502 || status == 503 || status == 504;
+        if (transient && status != 206) {
+            if (!finished) { waiting = true; continue; }
+            retrySegment(url, generation, i);
+            return;
+        }
+        if (status >= 400 && !transient && status != 416) { fail(QStringLiteral("下载请求失败（HTTP %1）。").arg(status)); return; }
+        if ((status && status != 206) || (finished && status != 206)) {
             fallbackToSingleStream(url, generation); return;
         }
         if (status == 206) {
-            const auto expected = QByteArray("bytes ") + QByteArray::number(segment.start) + '-'
+            const auto expected = QByteArray("bytes ") + QByteArray::number(segment.requestStart) + '-'
                 + QByteArray::number(segment.end) + '/' + QByteArray::number(m_entry.size);
-            if (reply->rawHeader("Content-Range") != expected) {
+            if (reply->rawHeader("Content-Range") != expected ||
+                (!m_rangeEtag.isEmpty() && reply->hasRawHeader("ETag") && reply->rawHeader("ETag") != m_rangeEtag)) {
                 fallbackToSingleStream(url, generation); return;
             }
             if (reply->bytesAvailable() > 0) {
@@ -915,9 +958,11 @@ void OpenListService::pumpRanges(const QUrl &url, quint64 generation) {
             }
         }
         if (!finished) { waiting = true; continue; }
-        if (segment.received != segment.end - segment.start + 1) {
-            fallbackToSingleStream(url, generation); return;
+        if (segment.received != segment.end - segment.start + 1 && (transient || error == QNetworkReply::NoError)) {
+            retrySegment(url, generation, i);
+            return;
         }
+        if (error != QNetworkReply::NoError) { fail(reply->errorString()); return; }
         segment.reply = nullptr;
         reply->deleteLater();
     }
