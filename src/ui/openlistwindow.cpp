@@ -141,7 +141,18 @@ OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenLi
         m_renderTimer->stop();
         if (error.isEmpty() || !entries.isEmpty() || m_entries.isEmpty()) setListingEntries(entries);
         m_listingComplete = error.isEmpty();
-        if (m_listingComplete) pruneSelection();
+        if (m_listingComplete) {
+            while (!m_currentDirectory.isEmpty()) {
+                const QString parent = relativeParent(m_currentDirectory);
+                const auto siblings = m_childrenByParent.value(parent);
+                if (std::any_of(siblings.cbegin(), siblings.cend(), [this](int index) {
+                        const auto &entry = m_entries.at(index);
+                        return entry.directory && entry.relativePath == m_currentDirectory;
+                    })) break;
+                m_currentDirectory = parent;
+            }
+            pruneSelection();
+        }
         render(true);
         if (!error.isEmpty()) { m_count->setText(error); log(error); }
         else m_updatedAt->setText(QStringLiteral("更新于 %1").arg(QTime::currentTime().toString("HH:mm")));
@@ -254,7 +265,7 @@ void OpenListWindow::refresh() {
     if (m_busy) return;
     m_renderTimer->stop();
     m_pending = 1; m_refresh->setEnabled(false); m_status->setText(QStringLiteral("正在读取资源…"));
-    m_currentDirectory.clear(); m_listingComplete = false;
+    m_listingComplete = false;
     // 保留上一次结果与已选项：服务端缓存会在 refresh() 内同步先发，网络失败时也不闪空。
     render(); m_count->setText(QStringLiteral("正在读取…"));
     m_service->refresh();

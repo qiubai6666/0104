@@ -3321,6 +3321,62 @@ private slots:
         }
         QTRY_VERIFY(!window.isBusy());
     }
+    void refreshPreservesDirectory_data() {
+        QTest::addColumn<QString>("scenario");
+        for (const auto *scenario : {"success", "failure", "empty", "deleted", "branch-deleted", "navigate"})
+            QTest::newRow(scenario) << QString::fromLatin1(scenario);
+    }
+    void refreshPreservesDirectory() {
+        QFETCH(QString, scenario);
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        bool defer = false;
+        network.handler = [&](const QNetworkRequest &r, const QJsonObject &) {
+            return new Reply(r, api({{"content", QJsonArray{}}, {"total", 0}}), 200, {}, defer);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        OpenListWindow window(nullptr, &service, nullptr, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        const auto parent = resourceEntry("parent", true), child = resourceEntry("parent/child", true);
+        const auto file = resourceEntry("parent/child/file.txt"), rootFile = resourceEntry("root.txt");
+        emit service.listingReady({parent, child, file, rootFile}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *crumb = window.findChild<QLabel *>("openListDirectory");
+        auto *up = window.findChild<QPushButton *>("openListUp");
+        auto *refresh = window.findChild<QPushButton *>("openListRefresh");
+        QVERIFY(table && crumb && up && refresh);
+        emit table->doubleClicked(table->model()->index(0, 0));
+        emit table->doubleClicked(table->model()->index(0, 0));
+        defer = true;
+        refresh->click();
+        const auto verify = [&](const QString &path, const QStringList &names) {
+            QCOMPARE(crumb->text(), path.isEmpty() ? QStringLiteral("秋白工作室") : QStringLiteral("秋白工作室 / ") + path);
+            QStringList actual;
+            for (int row = 0; row < table->model()->rowCount(); ++row)
+                actual.append(table->model()->index(row, 0).data().toString());
+            QCOMPARE(actual, names);
+        };
+        verify("parent/child", {"file.txt"});
+        emit service.listingCached({parent, rootFile}, QDateTime::currentDateTimeUtc());
+        emit service.listingUpdated({resourceEntry("unrelated.txt")});
+        verify("parent/child", {});
+        if (scenario == "navigate") up->click();
+        if (scenario == "deleted" || scenario == "branch-deleted") {
+            const bool removedParent = scenario == "branch-deleted";
+            emit service.listingReady(removedParent ? QList<OpenList::Entry>{rootFile}
+                                                    : QList<OpenList::Entry>{parent, resourceEntry("parent/other.txt")}, {});
+            verify(removedParent ? "" : "parent", {removedParent ? "root.txt" : "other.txt"});
+        } else if (scenario == "failure") {
+            emit service.listingReady({parent, rootFile}, QStringLiteral("offline"));
+            verify("parent/child", {});
+        } else {
+            QList<OpenList::Entry> complete{parent, child, rootFile};
+            if (scenario != "empty") complete.append(file);
+            emit service.listingReady(complete, {});
+            if (scenario == "navigate") verify("parent", {"child"});
+            else verify("parent/child", scenario == "empty" ? QStringList{} : QStringList{"file.txt"});
+        }
+    }
     void folderNavigationAndWindow() {
         QWidget launcher;
         OpenListWindow w(&launcher);

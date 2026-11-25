@@ -205,6 +205,7 @@ void OpenListWindow::setupUi() {
     m_up->setIcon(QIcon(glyphPixmap("chevron-left", QColor("#6E8297"), 14)));
     m_up->setToolTip(QStringLiteral("返回上级目录")); m_up->setCursor(Qt::PointingHandCursor);
     m_directory = new QLabel(QStringLiteral("秋白工作室"), head);
+    m_directory->setObjectName("openListDirectory");
     m_directory->setStyleSheet("font-size:12.5px;font-weight:600;color:#2A3C51;");
     m_pill = new QLabel(QStringLiteral("—"), head); m_pill->setObjectName("openListCountPill");
     crumbRow->addWidget(m_up); crumbRow->addWidget(m_directory); crumbRow->addStretch(); crumbRow->addWidget(m_pill);
