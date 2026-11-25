@@ -16,7 +16,8 @@ class OpenListWindow final : public QWidget {
     Q_OBJECT
 public:
     explicit OpenListWindow(QWidget *parent = nullptr, OpenListService *service = nullptr,
-                            OpenListInstaller *installer = nullptr, const QString &desktopRoot = QString());
+                            OpenListInstaller *installer = nullptr, const QString &desktopRoot = QString(),
+                            MtManagerService *mtService = nullptr);
     bool isBusy() const { return m_busy; }
     void prefetchMtVersion();
 protected:
@@ -121,6 +122,8 @@ private:
     bool canBrowseFiles() const;
     void startSelection(BatchMode mode);
     bool startBatch(const QList<OpenList::Entry> &entries, BatchMode mode = BatchMode::Install);
+    void resetBatchProgress(BatchMode mode);
+    void finishMtTask(const QString &message, bool ok);
     bool appendInstallEntries(const QList<OpenList::Entry> &entries);
     bool prepareTransferQueue(const QList<OpenList::Entry> &entries);
     void appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths);

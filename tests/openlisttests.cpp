@@ -972,6 +972,123 @@ private slots:
         QVERIFY(QFileInfo::exists(ready[0][1].toString()));
         QCOMPARE(QDir(dir.filePath(QStringLiteral("软件"))).entryList({"*.part"}, QDir::Files).size(), 0);
     }
+    void addFilesToMtInstallQueue_data() {
+        QTest::addColumn<bool>("mtDownloadOk");
+        QTest::addColumn<bool>("deviceAuthorized");
+        QTest::newRow("mt-then-files") << true << true;
+        QTest::newRow("mt-download-failure") << false << true;
+        QTest::newRow("mt-device-unauthorized") << true << false;
+    }
+    void addFilesToMtInstallQueue() {
+        QFETCH(bool, mtDownloadOk);
+        QFETCH(bool, deviceAuthorized);
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        Network network;
+        const QByteArray mtPayload = mtDownloadOk ? QByteArray("PK\x03\x04", 4) + "apk" : QByteArray("invalid APK");
+        QPointer<Reply> mtDownload;
+        QHash<QString, QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &body) -> Reply * {
+            if (request.url().host() == "mt.cc")
+                return new Reply(request, "<a href=\"https://pan.mt2.cn/apk/26091198/clone-target28\">download</a>", 200);
+            if (request.url().host() == "pan.mt2.cn") {
+                mtDownload = new Reply(request, mtPayload, 200, {}, true);
+                mtDownload->setHeader("Content-Length", QByteArray::number(mtPayload.size()));
+                return mtDownload.data();
+            }
+            if (request.url().path() == "/api/fs/list")
+                return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (request.url().path() == "/api/fs/get") {
+                const auto name = body.value("path").toString().section('/', -1);
+                return new Reply(request, api({{"raw_url", "https://files.example.com/" + name}, {"size", 3}}), 200);
+            }
+            auto *reply = new Reply(request, "abc", 200, {}, true);
+            downloads.insert(request.url().fileName(), reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        MtManagerService mtService(nullptr, &network, dir.path());
+        Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer, {}, &mtService);
+        window.show();
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QSignalSpy mtReady(&mtService, &MtManagerService::ready);
+        QSignalSpy mtFailed(&mtService, &MtManagerService::failed);
+        QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("first.apk"), resourceEntry("second.apk")}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *mt = window.findChild<QPushButton *>("openListInstallMt");
+        auto *append = window.findChild<QPushButton *>("openListAddToInstallQueue");
+        auto *queue = window.findChild<QListView *>("openListQueueScroll");
+        QVERIFY(table && mt && append && queue);
+        const auto findRow = [table](const QString &name) {
+            for (int row = 0; row < table->model()->rowCount(); ++row) {
+                const auto index = table->model()->index(row, 0);
+                if (index.data().toString() == name) return index;
+            }
+            return QModelIndex();
+        };
+        const auto firstRow = findRow(QStringLiteral("first.apk"));
+        const auto secondRow = findRow(QStringLiteral("second.apk"));
+        QVERIFY(firstRow.isValid() && secondRow.isValid());
+        mt->click();
+        QTRY_VERIFY(mtDownload);
+        QVERIFY(window.isBusy() && table->isEnabled() && append->isVisible());
+        table->selectRow(firstRow.row());
+        QTRY_VERIFY(append->isEnabled());
+        append->click();
+        QCOMPARE(queue->model()->rowCount(), 1);
+        QCOMPARE(queue->model()->index(0, 0).data().toString(), QStringLiteral("first.apk"));
+        QVERIFY(downloads.isEmpty() && runner.calls.isEmpty());
+
+        mtDownload->finishNow();
+        QTRY_VERIFY(runner.active);
+        QCOMPARE(runner.calls.last().args, QStringList{"devices"});
+        runner.respond(deviceAuthorized ? "phone\tdevice" : "phone\tunauthorized");
+        if (!deviceAuthorized) {
+            QTRY_VERIFY(!window.isBusy());
+            QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+            QCOMPARE(table->selectionModel()->selectedRows().first().data().toString(), QStringLiteral("first.apk"));
+            QVERIFY(downloads.isEmpty());
+            QCOMPARE(runner.calls.size(), 1);
+            return;
+        }
+        if (mtDownloadOk) {
+            QCOMPARE(mtReady.size(), 1);
+            QTRY_VERIFY(runner.active);
+            runner.respond("phone\tdevice");
+            runner.denyApkRoot();
+            QCOMPARE(runner.calls.last().args.mid(0, 4), QStringList({"-s", "phone", "install", "-r"}));
+            QCOMPARE(runner.calls.last().args.last(), mtReady.first().at(1).toString());
+            const auto mtInstallCall = runner.calls.size();
+
+            QVERIFY(table->isEnabled());
+            emit table->doubleClicked(secondRow);
+            QCOMPARE(queue->model()->rowCount(), 2);
+            QTRY_VERIFY(downloads.value("second.apk"));
+            downloads.value("second.apk")->finishNow();
+            QTRY_VERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("软件/second.apk"))));
+            QCOMPARE(runner.calls.size(), mtInstallCall);
+            runner.respond("Success");
+        } else {
+            QCOMPARE(mtFailed.size(), 1);
+            QVERIFY(mtReady.isEmpty());
+        }
+
+        QTRY_VERIFY(downloads.value("first.apk"));
+        downloads.value("first.apk")->finishNow();
+        QStringList expected{QStringLiteral("first.apk")};
+        if (mtDownloadOk) expected.append(QStringLiteral("second.apk"));
+        for (const auto &name : expected) {
+            QTRY_VERIFY(runner.active);
+            runner.respond("phone\tdevice");
+            runner.denyApkRoot();
+            QCOMPARE(runner.calls.last().args.mid(0, 4), QStringList({"-s", "phone", "install", "-r"}));
+            QCOMPARE(QFileInfo(runner.calls.last().args.last()).fileName(), name);
+            runner.respond("Success");
+        }
+        QTRY_VERIFY(!window.isBusy());
+    }
     void mtDownloadCancel() {
         QTemporaryDir dir;
         Network network;
