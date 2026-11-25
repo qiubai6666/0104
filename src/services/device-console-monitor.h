@@ -23,6 +23,9 @@ public:
     QTimer *watchTimer;
     QPointer<QObject> owner;
     QMetaObject::Connection destroyedConnection;
+#ifdef ORANGE_DEVICE_POLL_MEASUREMENT
+    mutable int processSnapshots = 0;
+#endif
 private:
     void setSession(bool active);
     void setExternal(bool active);

@@ -117,6 +117,9 @@ void DeviceConsoleMonitor::onConsoleToolWatch()
 bool DeviceConsoleMonitor::externalFastbootRunning() const
 {
 #ifdef Q_OS_WIN
+#ifdef ORANGE_DEVICE_POLL_MEASUREMENT
+    ++processSnapshots;
+#endif
     return externalFastbootProcessRunning(
         manager->m_probe->adbProcess ? manager->m_probe->adbProcess->processId() : 0,
         manager->m_probe->fastbootProcess ? manager->m_probe->fastbootProcess->processId() : 0);

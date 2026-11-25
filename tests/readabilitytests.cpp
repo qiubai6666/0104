@@ -4,11 +4,14 @@
 #include "resourceextractor.h"
 #include "integritychecker.h"
 #include "startuppreparation.h"
+#include "widgets/menu-widgets.h"
 #include <QThread>
 #include <QTemporaryDir>
 
 #include <QCryptographicHash>
 #include <QDir>
+#include <QDirIterator>
+#include <QElapsedTimer>
 #include <QFile>
 #include <QFileInfo>
 #include <QLabel>
@@ -19,6 +22,10 @@
 #include <QVBoxLayout>
 #include <QXmlStreamReader>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 // 只测试本地界面和资源；资源仅释放到显式的项目 TEMP，不连接设备、访问网络或执行工具。
 class ReadabilityTests : public QObject
 {
@@ -27,6 +34,7 @@ class ReadabilityTests : public QObject
 private slots:
     void embeddedToolsMatchSourceFiles();
     void isolatedStartupResourceExtraction();
+    void measureStartupPreparation();
     void authorizationGatesBackgroundPreparation();
     void applicationNameUsesOrangeTools();
     void menuButtonsKeepOrderAndPresentation();
@@ -422,6 +430,116 @@ void ReadabilityTests::isolatedStartupResourceExtraction()
         QCOMPARE(QCryptographicHash::hash(extracted.readAll(), QCryptographicHash::Sha256),
                  QCryptographicHash::hash(embedded.readAll(), QCryptographicHash::Sha256));
     }
+}
+
+void ReadabilityTests::measureStartupPreparation()
+{
+    if (!qEnvironmentVariableIsSet("ORANGE_MEASURE_STARTUP"))
+        QSKIP("Set ORANGE_MEASURE_STARTUP to run the startup measurements.");
+#ifndef Q_OS_WIN
+    QSKIP("The locked-file sample requires Windows sharing rules.");
+#else
+    const QString root = QDir::fromNativeSeparators(QDir::tempPath());
+    QVERIFY2(root.contains("/TEMP/", Qt::CaseInsensitive), "Use a private project TEMP subdirectory.");
+    QTemporaryDir work(root + "/startup-bench-XXXXXX");
+    QVERIFY(work.isValid());
+    QHash<QString, qint64> resourceBytes;
+    QDirIterator files(":/qiubai/qiubai", QDir::Files, QDirIterator::Subdirectories);
+    while (files.hasNext()) {
+        const QFileInfo resource = files.nextFileInfo();
+        resourceBytes.insert(resource.filePath(), resource.size());
+    }
+    const auto groupBytes = [&resourceBytes](std::initializer_list<const char *> names) {
+        qint64 total = 0;
+        for (const char *name : names)
+            total += resourceBytes.value(QStringLiteral(":/qiubai/qiubai/") + QString::fromLatin1(name));
+        return total;
+    };
+    qint64 total = 0;
+    for (const qint64 size : resourceBytes) total += size;
+    qInfo() << "startup resource bytes" << total
+            << "scrcpy and its bundled libraries" << groupBytes({"scrcpy.exe", "scrcpy-server",
+                "avcodec-62.dll", "avformat-62.dll", "avutil-60.dll", "swresample-6.dll", "SDL3.dll"})
+            << "7zip" << groupBytes({"bin/7zip/7z.exe", "bin/7zip/7z.dll"});
+
+    class MeasuredBall final : public FloatingBall {
+    public:
+        qint64 firstPaint = -1;
+        const QElapsedTimer *startTime = nullptr;
+        void paintEvent(QPaintEvent *event) override {
+            FloatingBall::paintEvent(event);
+            if (firstPaint < 0) firstPaint = startTime->nsecsElapsed();
+        }
+    };
+    for (const QString &scenario : {QStringLiteral("cold"), QStringLiteral("locked-identical"),
+                                    QStringLiteral("changed")}) {
+        for (int sample = 0; sample < 5; ++sample) {
+            QTemporaryDir fixture(work.path() + "/sample-XXXXXX");
+            QVERIFY(fixture.isValid());
+            const QString target = fixture.filePath("qiubai");
+            const QString image = fixture.filePath("Neil.jpg");
+            if (scenario != "cold") QVERIFY(ResourceExtractor::extractResources(target, image));
+            HANDLE locked = INVALID_HANDLE_VALUE;
+            if (scenario == "locked-identical") {
+                const auto path = QDir::toNativeSeparators(target + "/adb.exe");
+                locked = CreateFileW(reinterpret_cast<LPCWSTR>(path.utf16()), GENERIC_READ,
+                                     FILE_SHARE_READ, nullptr, OPEN_EXISTING, 0, nullptr);
+                QVERIFY(locked != INVALID_HANDLE_VALUE);
+            } else if (scenario == "changed") {
+                QFile modified(target + "/source.properties");
+                QVERIFY(modified.open(QIODevice::WriteOnly));
+                QCOMPARE(modified.write("changed"), qint64(7));
+            }
+            const auto releaseLock = qScopeGuard([&] {
+                if (locked != INVALID_HANDLE_VALUE) CloseHandle(locked);
+            });
+
+            QElapsedTimer authorization;
+            qint64 extractionStart = 0;
+            qint64 extractionEnd = 0;
+            PasswordDialog dialog;
+            bool prepared = false;
+            bool success = false;
+            connect(&dialog, &PasswordDialog::passwordVerified, &dialog, [&] {
+                authorization.start();
+                StartupPreparation::start(true, &dialog, [&] {
+                    extractionStart = authorization.nsecsElapsed();
+                    StartupPreparation::Result result;
+                    result.success = ResourceExtractor::extractResources(target, image, &result.failedFiles);
+                    extractionEnd = authorization.nsecsElapsed();
+                    return result;
+                }, [&](const StartupPreparation::Result &result) {
+                    success = result.success;
+                    prepared = true;
+                    dialog.finishPreparation(success);
+                });
+            });
+            dialog.show();
+            dialog.findChild<QLineEdit *>()->setText(DEFAULT_PASSWORD);
+            QVERIFY(QMetaObject::invokeMethod(&dialog, "onOkClicked", Qt::DirectConnection));
+            // Wait in a nested event loop without QTRY's fixed polling delay on the measured path.
+            if (!prepared) {
+                QEventLoop loop;
+                connect(&dialog, &QDialog::finished, &loop, &QEventLoop::quit);
+                QTimer::singleShot(15000, &loop, &QEventLoop::quit);
+                loop.exec();
+            }
+            QVERIFY(prepared && success);
+            MeasuredBall ball;
+            ball.startTime = &authorization;
+            bool activated = false;
+            ball.activated = [&] { activated = true; };
+            ball.show();
+            QTRY_VERIFY_WITH_TIMEOUT(ball.firstPaint >= 0, 5000);
+            QTest::mouseClick(&ball, Qt::LeftButton);
+            QVERIFY(activated);
+            qInfo() << "startup" << scenario << sample + 1
+                    << "worker-wait-ms" << extractionStart / 1e6
+                    << "extraction-ms" << (extractionEnd - extractionStart) / 1e6
+                    << "authorization-to-paint-ms" << ball.firstPaint / 1e6;
+        }
+    }
+#endif
 }
 QTEST_MAIN(ReadabilityTests)
 #include "readabilitytests.moc"

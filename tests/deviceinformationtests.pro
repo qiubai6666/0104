@@ -2,6 +2,7 @@ QT += core gui widgets testlib
 CONFIG += c++17 testcase console
 CONFIG -= app_bundle
 TARGET = DeviceInformationTests
+DEFINES += ORANGE_DEVICE_POLL_MEASUREMENT
 SOURCES += $$PWD/../src/ui/device-check-window-ui.cpp
 HEADERS += $$PWD/../src/ui/widgets/device-check-widgets.h
 INCLUDEPATH += $$PWD/../src/app $$PWD/../src/ui $$PWD/../src/services

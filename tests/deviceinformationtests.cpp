@@ -34,6 +34,10 @@
 #include <cstdio>
 #include <memory>
 
+#ifdef Q_OS_WIN
+#include <qt_windows.h>
+#endif
+
 namespace {
 QString fixturePath;
 bool unavailable = false;
@@ -100,6 +104,18 @@ int commandCount(const QString &tool, const QString &verb) {
     }
     return count;
 }
+
+#ifdef Q_OS_WIN
+quint64 processCpuMicroseconds()
+{
+    FILETIME creation{}, exit{}, kernel{}, user{};
+    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return 0;
+    const auto ticks = [](const FILETIME &time) {
+        return (quint64(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    };
+    return (ticks(kernel) + ticks(user)) / 10;
+}
+#endif
 }
 QString ResourceExtractor::getResourcePath() { return fixturePath; }
 QString ResourceExtractor::getAdbPath() { return fixturePath + (unavailable ? "/missing-adb.exe" : "/adb.exe"); }
@@ -120,6 +136,70 @@ class DeviceInformationTests : public QObject {
         manager->resumeMonitoring();
     }
 private slots:
+    void measureDevicePolling_data() {
+        QTest::addColumn<QString>("scenario");
+        QTest::newRow("no-subscription") << QStringLiteral("no-subscription");
+        QTest::newRow("idle") << QStringLiteral("idle");
+        QTest::newRow("connected") << QStringLiteral("connected");
+        QTest::newRow("attach") << QStringLiteral("attach");
+    }
+    void measureDevicePolling() {
+        if (!qEnvironmentVariableIsSet("ORANGE_MEASURE_POLLING"))
+            QSKIP("Set ORANGE_MEASURE_POLLING to run the polling measurements.");
+#ifndef Q_OS_WIN
+        QSKIP("The process enumeration and CPU measurements require Windows.");
+#else
+        QFETCH(QString, scenario);
+        bool secondsProvided = false;
+        const int requested = qEnvironmentVariableIntValue("ORANGE_MEASURE_POLL_SECONDS", &secondsProvided);
+        const int sampleMs = 1000 * (secondsProvided ? qBound(1, requested, 300) : 300);
+        setting("mode", scenario == "connected" ? "adb" : "none");
+        const auto cpuStart = processCpuMicroseconds();
+        const int snapshots = manager->m_console->processSnapshots;
+        QElapsedTimer sample;
+        sample.start();
+        DeviceManager::MonitoringLease monitoring;
+        if (scenario != "no-subscription")
+            monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+        if (scenario == "attach") {
+            QList<qint64> delays;
+            QElapsedTimer attached;
+            const auto connection = connect(manager, &DeviceManager::deviceModeChanged,
+                this, [&](DeviceManager::DeviceMode mode) {
+                    if (mode == DeviceManager::ADB && attached.isValid()) delays.append(attached.elapsed());
+                });
+            const auto disconnectProbe = qScopeGuard([&] { disconnect(connection); });
+            for (int trial = 0; trial < 5; ++trial) {
+                QTest::qWait(200 + trial * 175);
+                attached.start();
+                setting("mode", "adb");
+                QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::ADB, 5000);
+                setting("mode", "none");
+                QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::None, 6500);
+            }
+            QCOMPARE(delays.size(), 5);
+            qInfo() << "poll simulated-attach-ms" << delays;
+            return;
+        }
+        QEventLoop loop;
+        QTimer::singleShot(sampleMs, &loop, &QEventLoop::quit);
+        loop.exec();
+        const qint64 elapsed = sample.elapsed();
+        const quint64 appCpu = processCpuMicroseconds() - cpuStart;
+        const int snapshotCount = manager->m_console->processSnapshots - snapshots;
+        monitoring.reset();
+        quint64 probeCpu = 0;
+        for (const QString &file : QDir(fixturePath).entryList({"probe-cpu-*.txt"}))
+            probeCpu += load(fixturePath + "/" + file).toULongLong();
+        const int adb = commandCount("adb", "devices");
+        const int fastboot = commandCount("fastboot", "devices");
+        qInfo() << "poll" << scenario << "wall-ms" << elapsed << "app-cpu-us" << appCpu
+                << "probe-cpu-us" << probeCpu << "adb" << adb << "fastboot" << fastboot
+                << "snapshots" << snapshotCount << "probes-per-minute" << (adb + fastboot) * 60000.0 / elapsed;
+        if (scenario == "no-subscription") QCOMPARE(adb + fastboot + snapshotCount, 0);
+        else QVERIFY(adb > 0);
+#endif
+    }
     void monitoringLeasesReleaseExactlyOnce() {
         auto *manager = DeviceManager::instance();
         auto full = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
@@ -1247,7 +1327,8 @@ private slots:
             });
         QVERIFY(finished);
         QCOMPARE(commandCount("fastboot", "getvar"), initialQueries);
-        QVERIFY(external.waitForFinished(5000));
+        // The fixture sleeps for 5 seconds before reporting the external command's result.
+        QVERIFY(external.waitForFinished(8000));
         manager->updateDeviceInfo();
         QTRY_VERIFY(commandCount("fastboot", "getvar") > initialQueries);
         QTRY_VERIFY(!manager->m_information->active());
@@ -2008,6 +2089,14 @@ int helperMain(QCoreApplication &app) {
     if (args.value(0) == "-s") { serial = args.value(1); args = args.mid(2); }
     const auto object = config();
     if (args.value(0) == "devices") {
+#ifdef Q_OS_WIN
+        const auto recordCpu = qScopeGuard([&] {
+            if (qEnvironmentVariableIsSet("ORANGE_MEASURE_POLLING")) {
+                save(fixturePath + "/probe-cpu-" + QUuid::createUuid().toString(QUuid::Id128) + ".txt",
+                     QByteArray::number(processCpuMicroseconds()));
+            }
+        });
+#endif
         QString output;
         if (object.contains(base + ".devices")) {
             output = object.value(base + ".devices").toString();

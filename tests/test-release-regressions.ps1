@@ -41,7 +41,19 @@ Assert-Check ($startup.Target -eq 'ReadabilityTests' -and ($startup.Arguments -j
 $deployment = $registry | Where-Object Phase -eq 'Deployment'
 Assert-Check ($deployment.Target -eq 'DeploymentSmoke') 'deployment probe remains a dedicated non-Qt-Test phase'
 Assert-Check (@($registry | Where-Object { $_.Phase -eq 'Regression' -and $_.Target -eq 'EncodedStringTests' }).Count -eq 1) 'encoding regression runs in both release entry points'
-Assert-Check (@($registry | Where-Object { $_.Phase -eq 'Regression' -and $_.Target -notin @('OugaTests','OpenListTests','ScreenCastTests','ScreenScalingTests','VisualFlashTests') -and $_.Arguments.Count }).Count -eq 0) 'other regression suites retain runner defaults'
+$nativeSuites = @('OugaTests','OpenListTests','ScreenCastTests','ScreenScalingTests','DeviceOperationTests','ScaledWindowContentTests','ScaledWindowDialogTests','VisualFlashTests')
+foreach ($entry in $registry | Where-Object Phase -eq 'Regression') {
+    $expectedArguments = if ($entry.Target -in $nativeSuites) { '-platform,windows' } else { '' }
+    Assert-Check (($entry.Arguments -join ',') -eq $expectedArguments) "$($entry.Target) retains its release platform"
+}
+foreach ($measurement in @(
+    @{ Target='OpenListTests'; Name='downloadQueueBenchmark' },
+    @{ Target='DeviceInformationTests'; Name='measureDevicePolling' },
+    @{ Target='ReadabilityTests'; Name='measureStartupPreparation' }
+)) {
+    $entry = $registry | Where-Object Target -eq $measurement.Target
+    Assert-Check ($measurement.Name -in $entry.ExcludedFunctions.Name) "$($measurement.Target) runs its timing measurements separately"
+}
 Assert-Check ((Get-ReleaseRegressionPlatform -Arguments @()) -eq 'offscreen') 'unspecified platform uses the isolated offscreen default'
 Assert-Check ((Get-ReleaseRegressionPlatform -Arguments @('-platform','windows')) -eq 'windows') 'explicit native platform propagates to the process environment'
 Must-Fail { Get-ReleaseRegressionPlatform -Arguments @('-platform') } '*requires a platform name*' 'missing platform value is rejected'
@@ -112,15 +124,16 @@ foreach ($entryPoint in @('release.ps1', 'build-protected-release.ps1')) {
 # Mock only the process boundary, exercising the real function selector and
 # isolated runners without building programs, contacting a server, or running ADB.
 $originalInvoker = ${function:Invoke-ReleaseTool}
-$script:functionListing = @('offlineAlpha()', 'liveGuestListing()', 'linkedDirectoryRejected()', 'realZipValidation()')
+$script:functionListing = @('offlineAlpha()', 'liveGuestListing()', 'linkedDirectoryRejected()', 'downloadQueueBenchmark()', 'realZipValidation()')
 $script:runnerMode = $false
 $script:failProcess = $false
 $script:reportSkip = $false
 try {
     function Invoke-ReleaseTool([string]$Tool, [string[]]$Arguments, [string]$Log) {
         if ($Arguments -contains '-functions') {
-            Assert-Check ($Arguments -contains '-platform' -and $Arguments -contains 'windows') 'function enumeration retains the suite platform'
-            if ($script:runnerMode) { Assert-Check ($env:QT_QPA_PLATFORM -eq 'windows') 'function enumeration inherits the native platform' }
+            $expectedPlatform = if ($script:runnerMode) { $script:expectedPlatform } else { 'windows' }
+            Assert-Check ((Get-ReleaseRegressionPlatform -Arguments $Arguments) -eq $expectedPlatform) 'function enumeration retains the suite platform'
+            if ($script:runnerMode) { Assert-Check ($env:QT_QPA_PLATFORM -eq $expectedPlatform) 'function enumeration inherits the selected platform' }
             $script:functionListing | Set-Content -LiteralPath $Log -Encoding utf8NoBOM
             return
         }
@@ -133,7 +146,9 @@ try {
         Assert-Check ($env:QT_QPA_PLATFORM -eq $script:expectedPlatform) 'test processes and their helpers inherit the suite platform'
         if ($script:expectedExcludedFunctions) {
             Assert-Check ($Arguments -contains 'offlineAlpha' -and $Arguments -contains 'realZipValidation' -and
-                $Arguments -notcontains 'liveGuestListing' -and $Arguments -notcontains 'linkedDirectoryRejected') 'runner executes all selected offline functions'
+                $Arguments -notcontains 'liveGuestListing' -and $Arguments -notcontains 'linkedDirectoryRejected' -and
+                $Arguments -notcontains 'downloadQueueBenchmark' -and $Arguments -notcontains 'measureDevicePolling' -and
+                $Arguments -notcontains 'measureStartupPreparation') 'runner executes all selected offline functions'
         } else {
             Assert-Check ($Arguments -notcontains 'offlineAlpha' -and $Arguments -notcontains 'realZipValidation') 'unfiltered suites run every test function'
         }
@@ -153,9 +168,8 @@ try {
     Assert-Check (Test-Path -LiteralPath (Join-Path $selectionBuild 'test-selection.json')) 'explicit exclusions are recorded with their reasons'
     $script:functionListing = @('offlineAlpha()', 'realZipValidation()')
     Must-Fail { Get-ReleaseRegressionArguments -Executable 'inert.exe' -Build $selectionBuild -RegistryEntry $openList } '*Excluded test function no longer exists*' 'stale exclusion fails instead of hiding coverage changes'
-    $script:functionListing = @('liveGuestListing()', 'linkedDirectoryRejected()')
+    $script:functionListing = @('liveGuestListing()', 'linkedDirectoryRejected()', 'downloadQueueBenchmark()')
     Must-Fail { Get-ReleaseRegressionArguments -Executable 'inert.exe' -Build $selectionBuild -RegistryEntry $openList } '*Release test selection is empty*' 'empty offline selection is rejected'
-    $script:functionListing = @('offlineAlpha()', 'liveGuestListing()', 'linkedDirectoryRejected()', 'realZipValidation()')
     $script:runnerMode = $true
     $source = $fixture
     $testArtifacts = Join-Path $stage 'runner-homes'
@@ -179,9 +193,12 @@ try {
             . ([scriptblock]::Create($functionAst.Extent.Text))
             foreach ($case in @(
                 @{ Id='openlist'; Entry=$openList; Platform='windows' },
+                @{ Id='polling'; Entry=($registry | Where-Object Target -eq 'DeviceInformationTests'); Platform='offscreen' },
+                @{ Id='startup'; Entry=($registry | Where-Object Target -eq 'ReadabilityTests'); Platform='offscreen' },
                 @{ Id='screencast'; Entry=$screenCast; Platform='windows' },
                 @{ Id='default'; Entry=($registry | Where-Object Target -eq 'ConfigDownloadTests'); Platform='offscreen' }
             )) {
+              $script:functionListing = @('offlineAlpha()', 'realZipValidation()') + @($case.Entry.ExcludedFunctions | ForEach-Object { $_.Name + '()' })
               foreach ($outcome in @('success','failure','skip')) {
                 $build = Join-Path $stage ($runner.Id + '-' + $case.Id + '-' + $outcome)
                 [IO.Directory]::CreateDirectory($build) | Out-Null

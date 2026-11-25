@@ -33,8 +33,11 @@ function Get-ReleaseRegressionRegistry {
         if ($definition[1] -eq 'OpenListTests') {
             $excluded = @(
                 [pscustomobject]@{ Name='liveGuestListing'; Reason='Requires explicit live cloud access; release verification stays offline.' },
-                [pscustomobject]@{ Name='linkedDirectoryRejected'; Reason='Requires Windows symbolic-link privilege/developer mode; run separately on a capable host.' }
+                [pscustomobject]@{ Name='linkedDirectoryRejected'; Reason='Requires Windows symbolic-link privilege/developer mode; run separately on a capable host.' },
+                [pscustomobject]@{ Name='downloadQueueBenchmark'; Reason='Requires a fixed queue size and an idle machine; run separately for comparative timing.' }
             )
+        } elseif ($definition[1] -eq 'DeviceInformationTests') {
+            $excluded = @([pscustomobject]@{ Name='measureDevicePolling'; Reason='Requires a fixed observation period for each polling scenario; run separately on an idle machine.' })
         }
         [pscustomobject]@{
             Project = $definition[0] + '.pro'; Target = $definition[1]
@@ -45,7 +48,7 @@ function Get-ReleaseRegressionRegistry {
         Project = 'readabilitytests.pro'; Target = 'ReadabilityTests'
         Phase = 'Startup'; Arguments = @('-platform', 'offscreen')
         Reason = 'Run against every application resource/protection variant before deployment.'
-        ExcludedFunctions = @()
+        ExcludedFunctions = @([pscustomobject]@{ Name='measureStartupPreparation'; Reason='Measures resource preparation with empty and occupied directories; run separately on an idle machine.' })
     }
     [pscustomobject]@{
         Project = 'deploymentsmoke.pro'; Target = 'DeploymentSmoke'
