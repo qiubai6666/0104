@@ -242,7 +242,9 @@ int helperMain(QCoreApplication &application)
         if (outputDir.isEmpty() || !QDir().mkpath(outputDir + "/payload")) return 92;
         const QString target = outputDir + "/payload/target.exe";
         QFile::remove(target);
-        return QFile::copy(application.applicationFilePath(), target) ? 0 : 93;
+        if (!QFile::copy(application.applicationFilePath(), target)) return 93;
+        if (readFile(directory + "/7z-behavior.txt") == "partial") return 1;
+        return 0;
     }
     if (base == "payload-dumper-go") {
         QString output;

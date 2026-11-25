@@ -80,6 +80,9 @@ private slots:
     void directoryPreparationInvalidatesCachedLookup();
     void cancelledLookupDoesNotReturnCachedProgram();
     void resolveToolReportsOfflinePhases();
+    void failedExtractionKeepsUsableVersion();
+    void interruptedPublicationRecoversOffline();
+    void unmarkedLegacyRequiresConfirmation();
     void statusCallbacksShareWorkAndRespectOwnerLifetime();
     void matchingLookupSharesWorkAndSurvivesOneOwner();
     void destroyedOwnerCancelsWorkWithoutCallback();
@@ -441,8 +444,20 @@ void ConfigDownloadTests::resolveToolReportsOfflinePhases()
     phases.clear();
     result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
     QVERIFY(result.error.isEmpty());
-    QVERIFY(!result.needsExtraction);
+    QVERIFY(result.needsExtraction);
+    QCOMPARE(result.path, archive);
+    QCOMPARE(phases, QList<Phase>({Phase::FindingExecutable, Phase::CheckingFile}));
+
+    const QString stage = dir.filePath("stage");
+    QVERIFY(QDir().mkpath(stage + "/nested"));
+    oldFile(stage + "/nested/tool.exe");
+    oldFile(stage + "/nested/library.dll");
+    QCOMPARE(ConfigIoService::publishExtraction(stage, app, "tool.exe", cancel).path, app + "/nested/tool.exe");
+    QVERIFY(QFile::remove(archive));
+    phases.clear();
+    result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
     QCOMPARE(result.path, app + "/nested/tool.exe");
+    QVERIFY(!result.needsExtraction);
     QCOMPARE(phases, QList<Phase>({Phase::FindingExecutable}));
 
     phases.clear();
@@ -450,6 +465,88 @@ void ConfigDownloadTests::resolveToolReportsOfflinePhases()
     result = ConfigIoService::resolveTool(url, archive, "zip", app, "tool.exe", cancel, {}, status);
     QVERIFY(result.cancelled);
     QVERIFY(phases.isEmpty());
+}
+
+void ConfigDownloadTests::failedExtractionKeepsUsableVersion()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    const QString first = dir.filePath("first");
+    const QString second = dir.filePath("second");
+    ConfigIoService::Cancel cancel{false};
+    QVERIFY(QDir().mkpath(first));
+    oldFile(first + "/tool.exe");
+    oldFile(first + "/library.dll");
+    QVERIFY(ConfigIoService::publishExtraction(first, app, "tool.exe", cancel).error.isEmpty());
+
+    QVERIFY(QDir().mkpath(second));
+    oldFile(second + "/tool.exe");
+    cancel = true;
+    QVERIFY(ConfigIoService::publishExtraction(second, app, "tool.exe", cancel).cancelled);
+    cancel = false;
+    auto current = [&] { return ConfigIoService::resolveTool({}, {}, "zip", app, "tool.exe", cancel, {}); };
+    QCOMPARE(current().path, app + "/tool.exe");
+    QCOMPARE(contents(app + "/library.dll"), QByteArray("keep old file"));
+    QVERIFY(!ConfigIoService::publishExtraction(second, app, "missing.exe", cancel).error.isEmpty());
+    QCOMPARE(current().path, app + "/tool.exe");
+    oldFile(second + "/new.dll");
+    QVERIFY(ConfigIoService::publishExtraction(second, app, "tool.exe", cancel).error.isEmpty());
+    QCOMPARE(current().path, app + "/tool.exe");
+    QVERIFY(QFileInfo::exists(app + "/new.dll"));
+}
+
+void ConfigDownloadTests::interruptedPublicationRecoversOffline()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    const QString stage = dir.filePath("stage");
+    ConfigIoService::Cancel cancel{false};
+    QVERIFY(QDir().mkdir(stage));
+    oldFile(stage + "/tool.exe");
+    QVERIFY(ConfigIoService::publishExtraction(stage, app, "tool.exe", cancel).error.isEmpty());
+    QFile journal(app + ".switch");
+    auto writeJournal = [&] {
+        QVERIFY(journal.open(QIODevice::WriteOnly));
+        QVERIFY(journal.write("orange-tool-switch-v1\ntool.exe") > 0);
+        journal.close();
+    };
+    writeJournal();
+    QVERIFY(QDir().rename(app, app + ".previous"));
+    auto result = ConfigIoService::resolveTool({}, {}, "zip", app, "tool.exe", cancel, {});
+    QCOMPARE(result.path, app + "/tool.exe");
+    QVERIFY(!result.legacyConfirmation);
+    QVERIFY(!QFileInfo::exists(journal.fileName()));
+    QVERIFY(!QFileInfo::exists(app + ".previous"));
+    writeJournal();
+    QVERIFY(QDir().mkdir(app + ".previous"));
+    oldFile(app + ".previous/old.dll");
+    result = ConfigIoService::resolveTool({}, {}, "zip", app, "tool.exe", cancel, {});
+    QCOMPARE(result.path, app + "/tool.exe");
+    QVERIFY(!QFileInfo::exists(app + ".previous"));
+    QVERIFY(!QFileInfo::exists(journal.fileName()));
+}
+
+void ConfigDownloadTests::unmarkedLegacyRequiresConfirmation()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString app = dir.filePath("app");
+    const QString archive = dir.filePath("missing.zip");
+    QVERIFY(QDir().mkdir(app));
+    QFile file(app + "/tool.exe");
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QCOMPARE(file.write("MZlegacy"), qint64(8));
+    file.close();
+    ConfigIoService::Cancel cancel{false};
+    for (int click = 0; click < 2; ++click) {
+        const auto result = ConfigIoService::resolveTool({}, archive, "zip", app, "tool.exe", cancel, {});
+        QCOMPARE(result.path, file.fileName());
+        QVERIFY(result.legacyConfirmation);
+        QVERIFY(result.error.isEmpty());
+    }
+    QVERIFY(!QFileInfo::exists(app + "/.orange-tool-complete"));
 }
 
 void ConfigDownloadTests::statusCallbacksShareWorkAndRespectOwnerLifetime()

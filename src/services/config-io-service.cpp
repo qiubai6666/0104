@@ -2,16 +2,19 @@
 #include "downloadfilewriter.h"
 #include <QCache>
 #include <QCoreApplication>
+#include <QDebug>
 #include <QDir>
 #include <QDirIterator>
 #include <QEventLoop>
 #include <QFileInfo>
 #include <QMap>
+#include <QLockFile>
 #include <QMutex>
 #include <QMutexLocker>
 #include <QNetworkAccessManager>
 #include <QNetworkRequest>
 #include <QPointer>
+#include <QSaveFile>
 #include <QThread>
 #include <QTimer>
 #include <memory>
@@ -171,6 +174,54 @@ bool removeTree(const QString &path, const Service::Cancel &cancel)
     while (entries.hasNext())
         if (cancel || !removeTree(entries.next(), cancel)) return false;
     return !cancel && QDir().rmdir(path);
+}
+QString completionMarker(const QString &directory)
+{
+    return QDir(directory).filePath(QStringLiteral(".orange-tool-complete"));
+}
+bool completedExtraction(const QString &directory, const QString &name)
+{
+    const QFileInfo root(directory);
+    if (!root.isDir() || root.isSymLink() || root.isJunction()) return false;
+    QFile marker(completionMarker(directory));
+    const QFileInfo info(marker);
+    return info.isFile() && !info.isSymLink() && marker.open(QIODevice::ReadOnly)
+        && marker.read(1024) == QByteArray("orange-tool-v1\n") + name.toUtf8() && marker.atEnd();
+}
+QString recoverExtraction(const QString &directory, const Service::Cancel &cancel)
+{
+    // The caller holds the publication lock. Only the journal authorizes handling the backup.
+    QFile journal(directory + ".switch");
+    const QFileInfo record(journal);
+    if (!record.exists() && !record.isSymLink()) return {};
+    const QByteArray prefix("orange-tool-switch-v1\n");
+    if (record.isSymLink() || !record.isFile() || record.size() > 1024 || !journal.open(QIODevice::ReadOnly))
+        return QStringLiteral("无法读取工具恢复记录：") + journal.fileName();
+    const QByteArray bytes = journal.readAll();
+    journal.close();
+    if (!bytes.startsWith(prefix) || bytes.size() == prefix.size()) return QStringLiteral("工具恢复记录无效：") + journal.fileName();
+    const QString backup = directory + ".previous";
+    const QFileInfo previous(backup);
+    const QFileInfo active(directory);
+    if (previous.isSymLink() || previous.isJunction() || (previous.exists() && !previous.isDir())
+        || active.isSymLink() || active.isJunction() || (active.exists() && !active.isDir()))
+        return QStringLiteral("工具恢复路径异常：") + directory;
+    if (previous.exists()) {
+        if (!active.exists()) {
+            if (!QDir().rename(backup, directory)) return QStringLiteral("无法恢复旧工具，请关闭占用程序：") + backup;
+            forgetExecutables(normalizedDirectory(directory));
+        } else if (completedExtraction(directory, QString::fromUtf8(bytes.mid(prefix.size())))) {
+            // A locked old file may outlive publication. Leave the journal and retry cleanup later.
+            if (!removeTree(backup, cancel)) {
+                qWarning() << "Tool backup cleanup deferred:" << backup;
+                return {};
+            }
+        } else {
+            return QStringLiteral("工具目录已变更，旧工具仍保存在：") + backup;
+        }
+    }
+    if (!journal.remove()) return QStringLiteral("无法移除工具恢复记录：") + journal.fileName();
+    return {};
 }
 }
 
@@ -368,23 +419,101 @@ ConfigIoService::Result ConfigIoService::prepareDirectory(const QString &directo
     } else if (!QDir().mkpath(directory)) result.error = QStringLiteral("无法创建解压目录：") + directory;
     return result;
 }
+ConfigIoService::Result ConfigIoService::publishExtraction(const QString &staging, const QString &directory,
+    const QString &name, const Cancel &cancel)
+{
+    Result result = findExecutable(staging, name, cancel);
+    if (result.cancelled) return result;
+    if (result.path.isEmpty()) { result.error = QStringLiteral("压缩包内找不到配置的程序：") + name; return result; }
+    const QString relative = QDir(staging).relativeFilePath(result.path);
+    result.path.clear();
+    QSaveFile marker(completionMarker(staging));
+    const auto contents = QByteArray("orange-tool-v1\n") + name.toUtf8();
+    const QFileInfo markerInfo(marker.fileName());
+    if (markerInfo.exists() || markerInfo.isSymLink() || !marker.open(QIODevice::WriteOnly)
+        || marker.write(contents) != contents.size() || !marker.commit()) {
+        result.error = QStringLiteral("无法写入工具包的完成标记。"); return result;
+    }
+    if (cancel) return cancelledResult();
+    QLockFile lock(directory + ".lock");
+    if (!lock.tryLock()) { result.error = QStringLiteral("工具正在由另一个任务更新，请稍后重试。"); return result; }
+    result.error = recoverExtraction(directory, cancel);
+    if (!result.error.isEmpty()) return result;
+    if (cancel) return cancelledResult();
+    QDir parent(QFileInfo(directory).absolutePath());
+    const QFileInfo old(directory);
+    const bool hadOldDirectory = old.exists();
+    if (old.isSymLink() || old.isJunction() || (hadOldDirectory && !old.isDir())) {
+        result.error = QStringLiteral("工具安装目录不可替换：") + directory; return result;
+    }
+    const QString backup = directory + ".previous";
+    const QString journalPath = directory + ".switch";
+    if (QFileInfo::exists(backup) || QFileInfo(backup).isSymLink() || QFileInfo::exists(journalPath)) {
+        result.error = QStringLiteral("工具备份目录仍在使用：") + backup; return result;
+    }
+    if (hadOldDirectory) {
+        QSaveFile journal(journalPath);
+        const auto record = QByteArray("orange-tool-switch-v1\n") + name.toUtf8();
+        if (!journal.open(QIODevice::WriteOnly) || journal.write(record) != record.size() || !journal.commit()) {
+            result.error = QStringLiteral("无法记录工具目录切换：") + journalPath; return result;
+        }
+    }
+    if (hadOldDirectory && !parent.rename(directory, backup)) {
+        QFile::remove(journalPath);
+        result.error = QStringLiteral("无法替换旧工具，请关闭后重试：") + directory; return result;
+    }
+    // Finish or roll back the switch even if cancellation arrives during the renames.
+    if (!parent.rename(staging, directory)) {
+        result.error = QStringLiteral("无法启用解压后的工具：") + directory;
+        if (hadOldDirectory) {
+            if (parent.rename(backup, directory)) QFile::remove(journalPath);
+            else result.error += QStringLiteral("\n旧工具保存在：") + backup;
+        }
+        return result;
+    }
+    forgetExecutables(normalizedDirectory(directory));
+    forgetExecutables(normalizedDirectory(staging));
+    if (hadOldDirectory) {
+        if (removeTree(backup, cancel)) QFile::remove(journalPath);
+        else qWarning() << "Tool backup cleanup deferred:" << backup;
+    }
+    result.path = QDir::cleanPath(directory + '/' + relative);
+    return result;
+}
 ConfigIoService::Result ConfigIoService::resolveTool(const QUrl &url, const QString &path,
     const QString &type, const QString &directory, const QString &name,
     const Cancel &cancel, const Progress &progress, const Status &status)
 {
     if (cancel) return cancelledResult();
     Result result;
-    if (QFile::exists(path)) {
-        if (type == "zip") {
-            if (status) status(Phase::FindingExecutable);
+    if (type == "zip") {
+        if (status) status(Phase::FindingExecutable);
+        const QFileInfo journal(directory + ".switch");
+        if (journal.exists() || journal.isSymLink()) {
+            QLockFile lock(directory + ".lock");
+            if (!lock.tryLock()) { result.error = QStringLiteral("工具正在切换版本，请稍后重试。"); return result; }
+            result.error = recoverExtraction(directory, cancel);
+            if (!result.error.isEmpty()) return result;
+        }
+        if (completedExtraction(directory, name)) {
             result = findExecutable(directory, name, cancel);
             if (result.cancelled || !result.path.isEmpty()) return result;
         }
+    }
+    if (QFile::exists(path)) {
         if (status) status(Phase::CheckingFile);
         if (cancel) return cancelledResult();
         if (hasExpectedSignature(path, type)) {
             result.path = path;
             result.needsExtraction = type == "zip";
+            return result;
+        }
+    }
+    if (type == "zip" && !QFileInfo::exists(completionMarker(directory))) {
+        result = findExecutable(directory, name, cancel);
+        if (result.cancelled) return result;
+        if (!result.path.isEmpty() && hasExpectedSignature(result.path, QStringLiteral("exe"))) {
+            result.legacyConfirmation = true;
             return result;
         }
     }

@@ -12,6 +12,8 @@
 #include "config-io-service.h"
 #include <QMap>
 #include <QTimer>
+#include <QTemporaryDir>
+#include <memory>
 
 class ConfigWindow : public QWidget
 {
@@ -47,9 +49,9 @@ private:
     void downloadConfig();
     void loadConfigFile();
     void refreshConfigButtonLabels();
-    void downloadFile(int id, bool retry = false);
+    void downloadFile(int id, bool retry = false, bool forceDownload = false);
     void restoreDownloadButton(int id);
-    void onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result);
+    void onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result, bool forceDownload = false);
     void onDownloadProgress(int id, qint64 bytesReceived, qint64 bytesTotal);
     void extractZipAndOpen(int id, const QString &zipPath, const QString &exeName);
     void openExecutable(const QString &exePath);
@@ -70,6 +72,7 @@ private:
     int pendingToolId;
     QString pendingToolDir;
     QString pendingExeName;
+    std::shared_ptr<QTemporaryDir> pendingStaging;
     bool loadingConfig = false;
 };
 

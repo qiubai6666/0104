@@ -302,7 +302,7 @@ void ConfigWindow::preloadConfigFile()
         });
 }
 
-void ConfigWindow::downloadFile(int id, bool retry)
+void ConfigWindow::downloadFile(int id, bool retry, bool forceDownload)
 {
     if (!ConfigIoService::accepting() || (!retry && activeDownloadPaths.contains(id))) return;
     if (!configData.contains(id)) {
@@ -336,13 +336,18 @@ void ConfigWindow::downloadFile(int id, bool retry)
     }
     const QString outputDir = extractionDirectory(id);
     if (!ConfigIoService::start("tool:" + filePath, this,
-        [url, filePath, outputDir, entry](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress,
+        [url, filePath, outputDir, entry, forceDownload](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &progress,
                                         const ConfigIoService::Status &status) {
+            if (forceDownload) {
+                auto result = ConfigIoService::download(url, filePath, entry.fileType, cancel, progress, status);
+                result.needsExtraction = true;
+                return result;
+            }
             return ConfigIoService::resolveTool(url, filePath, entry.fileType, outputDir, entry.fileName, cancel, progress, status);
-        }, [this, id, entry](const ConfigIoService::Result &result) {
-            onFileDownloadFinished(id, entry, result);
+        }, [this, id, entry, forceDownload](const ConfigIoService::Result &result) {
+            onFileDownloadFinished(id, entry, result, forceDownload);
         }, [this, id](qint64 done, qint64 total) { onDownloadProgress(id, done, total); },
-        entry.url + "|" + entry.fileType + "|" + entry.fileName,
+        entry.url + "|" + entry.fileType + "|" + entry.fileName + (forceDownload ? "|replace" : ""),
         [this, id](ConfigIoService::Phase phase) {
             if (!ConfigIoService::accepting() || !activeDownloadPaths.contains(id)
                 || id < 1 || id > buttons.size()) return;
@@ -380,14 +385,14 @@ void ConfigWindow::onDownloadProgress(int id, qint64 bytesReceived, qint64 bytes
     if (buttons[id - 1]->text() != value) buttons[id - 1]->setText(value);
 }
 
-void ConfigWindow::onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result)
+void ConfigWindow::onFileDownloadFinished(int id, const DownloadConfig &entry, const ConfigIoService::Result &result, bool forceDownload)
 {
     if (!ConfigIoService::accepting()) return;
     if (result.timedOut && retryCount.value(id, 0) < 3) {
         ++retryCount[id];
         buttons[id - 1]->setText("重试中...");
-        QTimer::singleShot(1000, this, [this, id] {
-            if (ConfigIoService::accepting()) downloadFile(id, true);
+        QTimer::singleShot(1000, this, [this, id, forceDownload] {
+            if (ConfigIoService::accepting()) downloadFile(id, true, forceDownload);
         });
         return;
     }
@@ -397,7 +402,17 @@ void ConfigWindow::onFileDownloadFinished(int id, const DownloadConfig &entry, c
             "文件下载失败：" + result.error, this);
         return;
     }
-    if (result.needsExtraction) {
+    if (result.legacyConfirmation) {
+        restoreDownloadButton(id);
+        QMessageBox choice(QMessageBox::Question, "旧版工具缓存",
+            "本机保留了旧版程序，但缺少可核对的安装记录和归档。", QMessageBox::Cancel, this);
+        const auto use = choice.addButton("仅本次使用旧版", QMessageBox::ActionRole);
+        const auto fetch = choice.addButton("重新下载", QMessageBox::AcceptRole);
+        choice.setDefaultButton(QMessageBox::Cancel);
+        choice.exec();
+        if (choice.clickedButton() == use) openExecutable(result.path);
+        else if (choice.clickedButton() == fetch) downloadFile(id, false, true);
+    } else if (result.needsExtraction) {
         extractZipAndOpen(id, result.path, entry.fileName);
     } else {
         restoreDownloadButton(id);
@@ -444,41 +459,31 @@ void ConfigWindow::extractZipAndOpen(int id, const QString &zipPath, const QStri
         return;
     }
 
-    const QString outputDir = extractionDirectory(id);
+    auto staging = std::make_shared<QTemporaryDir>(toolDirectory(id) + "/app-stage-XXXXXX");
+    if (!staging->isValid()) {
+        restoreDownloadButton(id);
+        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法准备解压", staging->errorString(), this);
+        return;
+    }
+    const QString outputDir = staging->path();
+    pendingStaging = staging;
     pendingToolId = id;
     pendingToolDir = outputDir;
     pendingExeName = exeName;
     activeDownloadPaths[id] = zipPath;
     buttons[id - 1]->setEnabled(false);
     buttons[id - 1]->setText("准备解压...");
-    if (!ConfigIoService::start("prepare:" + outputDir, this,
-        [outputDir](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
-            return ConfigIoService::prepareDirectory(outputDir, cancel);
-        }, [this, id, sevenZip, outputDir, zipPath](const ConfigIoService::Result &result) {
-            if (!ConfigIoService::accepting()) return;
-            if (!result.error.isEmpty() || DeviceOperationLease::busyFor(this)) {
-                pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
-                restoreDownloadButton(id);
-                if (!result.cancelled) UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法准备解压",
-                    result.error.isEmpty() ? QStringLiteral("设备通道已被占用，请稍后重试。") : result.error, this);
-                return;
-            }
-            if (extractProcess) extractProcess->deleteLater();
-            extractProcess = ProcessManager::createProcess(this);
-            extractProcess->setProcessChannelMode(QProcess::MergedChannels);
-            ProcessManager::connectBusiness(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
-                    this, &ConfigWindow::onExtractFinished);
-            ProcessManager::connectBusiness(extractProcess, &QProcess::errorOccurred, this, &ConfigWindow::onExtractError);
-            extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
-            buttons[id - 1]->setText("解压中...");
-            extractProcess->start(sevenZip, QStringList()
-                << "x" << "-y" << "-bd" << "-sccUTF-8"
-                << "-o" + QDir::toNativeSeparators(outputDir)
-                << "--" << QDir::toNativeSeparators(zipPath));
-        })) {
-        pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
-        restoreDownloadButton(id);
-    }
+    extractProcess = ProcessManager::createProcess(this);
+    // Keep files alive until the process has closed its handles, even during shutdown.
+    connect(extractProcess, &QObject::destroyed, [staging] {});
+    extractProcess->setProcessChannelMode(QProcess::MergedChannels);
+    ProcessManager::connectBusiness(extractProcess, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
+            this, &ConfigWindow::onExtractFinished);
+    ProcessManager::connectBusiness(extractProcess, &QProcess::errorOccurred, this, &ConfigWindow::onExtractError);
+    extractProcess->setWorkingDirectory(QFileInfo(sevenZip).absolutePath());
+    buttons[id - 1]->setText("解压中...");
+    extractProcess->start(sevenZip, {"x", "-y", "-bd", "-sccUTF-8", "-o" + QDir::toNativeSeparators(outputDir),
+                                    "--", QDir::toNativeSeparators(zipPath)});
 }
 
 void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus exitStatus)
@@ -492,10 +497,11 @@ void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus exitStat
     const int id = pendingToolId;
     const QString outputDir = pendingToolDir;
     const QString exeName = pendingExeName;
+    const auto staging = std::move(pendingStaging);
     extractProcess = nullptr;
     process->deleteLater();
     if (!ConfigIoService::accepting()) return;
-    if (exitStatus != QProcess::NormalExit || (exitCode != 0 && exitCode != 1)) {
+    if (exitStatus != QProcess::NormalExit || exitCode != 0) {
         pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
         restoreDownloadButton(id);
         QString detail = output;
@@ -505,26 +511,22 @@ void ConfigWindow::onExtractFinished(int exitCode, QProcess::ExitStatus exitStat
         if (detail.isEmpty()) {
             detail = QStringLiteral("没有更多输出。");
         }
-        UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压失败",
-            QString("解压失败（7z 退出码 %1）：\n%2").arg(exitCode).arg(detail), this);
+        if (UIHelper::showCenteredChoice("解压失败", QString("解压未完整完成（7z 退出码 %1）。\n%2")
+                .arg(exitCode).arg(detail), "重新下载", "关闭", this))
+            downloadFile(id, false, true);
         return;
     }
 
     buttons[id - 1]->setText("查找程序...");
     if (!ConfigIoService::start("find:" + outputDir + ":" + exeName, this,
-        [outputDir, exeName](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
-            return ConfigIoService::findExecutable(outputDir, exeName, cancel);
-        }, [this, id, outputDir, exeName](const ConfigIoService::Result &result) {
+        [staging, target = extractionDirectory(id), exeName](const ConfigIoService::Cancel &cancel, const ConfigIoService::Progress &) {
+            return ConfigIoService::publishExtraction(staging->path(), target, exeName, cancel);
+        }, [this, id](const ConfigIoService::Result &result) {
             pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
             restoreDownloadButton(id);
             if (result.cancelled || !ConfigIoService::accepting()) return;
             if (!result.path.isEmpty()) { openExecutable(result.path); return; }
-            const QString hint = result.programs.isEmpty()
-                ? QStringLiteral("压缩包内未发现 .exe 文件。")
-                : QStringLiteral("压缩包内找到：%1").arg(result.programs.join("、"));
-            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "解压后找不到文件",
-                QString("配置项 %1 期望文件：%2\n解压目录：%3\n%4")
-                    .arg(id).arg(exeName).arg(outputDir).arg(hint), this);
+            UIHelper::showCenteredMessageBox(QMessageBox::Warning, "无法启用工具", result.error, this);
         })) {
         pendingToolId = 0; pendingToolDir.clear(); pendingExeName.clear();
         restoreDownloadButton(id);
@@ -547,6 +549,7 @@ void ConfigWindow::onExtractError(QProcess::ProcessError error)
     }
 
     const QString errorMsg = process->errorString().trimmed();
+    pendingStaging.reset();
     const int id = pendingToolId;
     ProcessManager::disconnectBusiness(process);
     pendingToolId = 0;

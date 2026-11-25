@@ -201,19 +201,32 @@ void DeviceOperationTests::configZipExtractsToIsolatedDirectory()
         readFile(fixturePath + "/adb.exe"), QCryptographicHash::Sha256);
 
     ConfigWindow window;
+    QVERIFY(putFile(fixturePath + "/bin/7zip/7z-behavior.txt", "partial"));
+    window.downloadFile(5);
+    QTRY_VERIFY_WITH_TIMEOUT(lastMessage.contains(QStringLiteral("7z 退出码 1")), 10000);
+    QVERIFY(!QFileInfo::exists(appDir + "/payload/target.exe"));
+    QTRY_VERIFY_WITH_TIMEOUT(QDir(toolDir).entryList({"app-stage-*"}, QDir::Dirs).isEmpty(), 5000);
+    QVERIFY(putFile(fixturePath + "/bin/7zip/7z-behavior.txt", "success"));
     window.downloadFile(5);
     window.downloadFile(5); // Duplicate requests while lookup is pending are ignored.
     QCOMPARE(window.activeDownloadPaths.size(), 1);
     QVERIFY(!window.buttons[4]->isEnabled());
     QTRY_VERIFY_WITH_TIMEOUT(QFile::exists(appDir + "/payload/target-started.txt"), 10000);
 
-    const QJsonArray expected{"7z", "x", "-y", "-bd", "-sccUTF-8",
-        "-o" + QDir::toNativeSeparators(appDir), "--",
-        QDir::toNativeSeparators(toolDir + "/target.zip")};
-    QVERIFY2(audit().contains(QString::fromUtf8(
-                 QJsonDocument(expected).toJson(QJsonDocument::Compact))),
-             qPrintable(audit()));
-    QCOMPARE(audit().count(QString::fromUtf8(QJsonDocument(expected).toJson(QJsonDocument::Compact))), 1);
+    int extractions = 0;
+    for (const QString &line : audit().split('\n', Qt::SkipEmptyParts)) {
+        const auto args = QJsonDocument::fromJson(line.toUtf8()).array();
+        if (args.at(0).toString() != "7z" || args.at(1).toString() != "x") continue;
+        ++extractions;
+        QCOMPARE(args.size(), 8);
+        QVERIFY(args.at(5).toString().startsWith("-o"));
+        const auto stage = QDir::fromNativeSeparators(args.at(5).toString().mid(2));
+        QCOMPARE(QFileInfo(stage).absolutePath(), toolDir);
+        QVERIFY(QFileInfo(stage).fileName().startsWith("app-stage-"));
+        QVERIFY(!QFileInfo::exists(stage));
+        QCOMPARE(QDir::fromNativeSeparators(args.at(7).toString()), toolDir + "/target.zip");
+    }
+    QCOMPARE(extractions, 2); // One incomplete attempt, one retry despite the duplicate click.
     // 解压只影响本编号目录，根目录内置工具与其它编号保持不变。
     QCOMPARE(QCryptographicHash::hash(readFile(fixturePath + "/adb.exe"),
                                       QCryptographicHash::Sha256), adbHash);

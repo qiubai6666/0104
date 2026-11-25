@@ -20,6 +20,7 @@ public:
         bool timedOut = false;
         bool cancelled = false;
         bool needsExtraction = false;
+        bool legacyConfirmation = false;
     };
     enum class Phase { FindingExecutable, Connecting, CheckingFile };
     using Cancel = std::atomic_bool;
@@ -50,6 +51,8 @@ public:
     static Result findExecutable(const QString &directory, const QString &name,
                                  const Cancel &cancel);
     static Result prepareDirectory(const QString &directory, const Cancel &cancel);
+    static Result publishExtraction(const QString &staging, const QString &directory,
+                                    const QString &name, const Cancel &cancel);
     static bool hasExpectedSignature(const QString &path, const QString &type);
 };
 
