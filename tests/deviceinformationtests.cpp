@@ -1710,12 +1710,7 @@ private slots:
         QVERIFY(!window.deviceCard->findChild<QLabel *>(QStringLiteral("deviceAndroidVersion")));
         QCOMPARE(queryCount("ro.product.model"), 0);
         QCOMPARE(queryCount("ro.build.version.release"), 0);
-        // 完整字段只在详情浮层里出现，设备卡片不重复加载另一套查询。
-        QCOMPARE(window.detailsValueLabels.size(), 12);
-        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("设备型号")));
-        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("系统版本")));
-        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 厂商")));
-        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 名称")));
+        QVERIFY(!window.detailsSheet);
     }
     void extendedTimeoutDoesNotReuseRunningProcess_data() {
         QTest::addColumn<QString>("command");
@@ -1923,14 +1918,18 @@ private slots:
         QFETCH(bool, longKernel);
         if (longKernel) setting("uname.value", "6.1.0-android14-" + QString("orange-g1234567890-").repeated(4));
         DeviceCheckWindow window;
+        QVERIFY(!window.detailsSheet);
+        window.showDeviceDetails();
+        QVERIFY(!window.detailsSheet);
         window.show();
         QTRY_COMPARE(window.codenameValueLabel->text(), QStringLiteral("ALPHA"));
         QTRY_COMPARE(window.deviceNameLabel->text(), QStringLiteral("Model A"));
-        window.show();
+        QVERIFY(!window.detailsSheet);
         QTest::mouseDClick(window.deviceCard, Qt::LeftButton);
         QTRY_VERIFY(window.isDetailsOpen());
-        QVERIFY(window.detailsSheet->isVisible());
-        QCOMPARE(window.detailsSheet->geometry(), window.rect());
+        auto *const sheet = window.detailsSheet;
+        QVERIFY(sheet->isVisible());
+        QCOMPARE(sheet->geometry(), window.rect());
         QCOMPARE(window.detailsPanel->geometry(), QRect(0, 28, 296, 378));
         QCOMPARE(window.detailsSubLabel->text(), QStringLiteral("first · ADB 模式"));
         QCOMPARE(window.detailsValueLabels.size(), 12);
@@ -1957,6 +1956,8 @@ private slots:
         const QString kernel = window.detailsValueLabels.value(QStringLiteral("内核版本"))->text();
         QVERIFY2(longKernel ? kernel.size() > 30 : kernel == QStringLiteral("6.1.0-orange"),
                  qPrintable(kernel));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("设备型号")));
+        QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("系统版本")));
         QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 厂商")));
         QVERIFY(!window.detailsValueLabels.contains(QStringLiteral("CPU 名称")));
         for (auto *value : window.detailsValueLabels)
@@ -1978,6 +1979,7 @@ private slots:
         QTRY_VERIFY(!window.isDetailsOpen());
         QTest::mouseClick(window.detailsButton, Qt::LeftButton);
         QTRY_VERIFY(window.isDetailsOpen());
+        QCOMPARE(window.detailsSheet, sheet);
         QTest::keyClick(window.detailsCloseButton, Qt::Key_Escape);
         QTRY_VERIFY(!window.isDetailsOpen());
         QTest::mouseClick(window.detailsButton, Qt::LeftButton);

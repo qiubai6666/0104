@@ -1041,10 +1041,10 @@ void DeviceCheckWindow::updateDetailsScrollHint()
 
 void DeviceCheckWindow::showDeviceDetails()
 {
-    if (!detailsSheet || rebootDisplayPending
-        || DeviceManager::instance()->currentMode() == DeviceManager::None) return;
-    if (detailsSheet->isVisible()) return;
+    if (rebootDisplayPending || DeviceManager::instance()->currentMode() == DeviceManager::None) return;
+    if (detailsSheet && detailsSheet->isVisible()) return;
     closeRebootPopup(false);
+    if (!detailsSheet) buildDetailsSheet();
     updateDetailsContent();
     detailsSheet->setGeometry(rect());
     static_cast<DetailsOverlay *>(detailsSheet)->setRoundedTop(isWindow());

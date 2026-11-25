@@ -28,7 +28,6 @@ void DeviceCheckWindow::setupUI()
     buildBottomSlot(this);
 
     buildRebootPopup();
-    buildDetailsSheet();
     for (auto *button : findChildren<QPushButton *>())
         UIHelper::enableKeyboardFocusOutline(button);
 }
@@ -572,6 +571,7 @@ void DeviceCheckWindow::buildDetailsSheet()
     headLayout->addWidget(titleCopy, 1);
 
     detailsCloseButton = new QPushButton(head);
+    UIHelper::enableKeyboardFocusOutline(detailsCloseButton);
     detailsCloseButton->setObjectName(QStringLiteral("deviceDetailsClose"));
     detailsCloseButton->setAccessibleName(QStringLiteral("关闭设备详情"));
     detailsCloseButton->setFixedSize(28, 28);
