@@ -1,4 +1,5 @@
 #include "openlistwindow.h"
+#include "openlistinstaller.h"
 #include "../app/apptheme.h"
 #include "openlist-files-model.h"
 #include "uihelper.h"
@@ -45,6 +46,7 @@ public:
     void paint(QPainter *painter, const QStyleOptionViewItem &options, const QModelIndex &index) const override {
         using Status = OpenListQueueModel::Status;
         const auto status = Status(index.data(OpenListQueueModel::StatusRole).toInt());
+        const bool active = status == Status::Active || status == Status::Installing;
         const auto rect = options.rect;
         const QRect icon(rect.left(), rect.center().y() - 7, 14, 14);
         painter->save();
@@ -52,8 +54,8 @@ public:
         if (status == Status::Done || status == Status::Failed) {
             painter->drawPixmap(icon, status == Status::Done ? m_done : m_failed);
         } else {
-            painter->setPen(status == Status::Active ? QColor("#9CCAFB") : QColor("#DDE8F2"));
-            painter->setBrush(status == Status::Active ? QColor("#EEF7FF") : QColor("#F8FBFD"));
+            painter->setPen(active ? QColor("#9CCAFB") : QColor("#DDE8F2"));
+            painter->setBrush(active || status == Status::Downloaded ? QColor("#EEF7FF") : QColor("#F8FBFD"));
             painter->drawEllipse(icon.adjusted(0, 0, -1, -1));
         }
         QFont font = options.font;
@@ -65,9 +67,9 @@ public:
         const int sizeWidth = QFontMetrics(font).horizontalAdvance(size);
         const auto nameRect = rect.adjusted(20, 0, -sizeWidth - 6, 0);
         font.setPixelSize(10);
-        font.setWeight(status == Status::Active ? QFont::DemiBold : QFont::Normal);
+        font.setWeight(active ? QFont::DemiBold : QFont::Normal);
         painter->setFont(font);
-        painter->setPen(status == Status::Active ? QColor("#5D738A") : QColor("#8FA0B1"));
+        painter->setPen(active ? QColor("#5D738A") : QColor("#8FA0B1"));
         const QString title = QFontMetrics(font).elidedText(index.data().toString(), Qt::ElideMiddle, nameRect.width());
         painter->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, title);
         painter->restore();
@@ -353,7 +355,7 @@ void OpenListWindow::setupUi() {
         }
     };
     connect(m_up, &QPushButton::clicked, this, [this] {
-        if (m_busy) return;
+        if (!canBrowseFiles()) return;
         const int slash = m_currentDirectory.lastIndexOf('/');
         m_currentDirectory = slash > 0 ? m_currentDirectory.left(slash) : QString();
         m_search->clear(); render();
@@ -505,7 +507,15 @@ void OpenListWindow::setupUi() {
     runLayout->addWidget(m_queueScroll, 1);
     m_cancel = new QPushButton(QStringLiteral("取消下载"), m_runView); m_cancel->setObjectName("openListCancel");
     m_cancel->setEnabled(false); m_cancel->setCursor(Qt::PointingHandCursor);
-    runLayout->addSpacing(13); runLayout->addWidget(m_cancel);
+    m_addToInstallQueue = new QPushButton(QStringLiteral("添加到安装队列"), m_runView);
+    m_addToInstallQueue->setObjectName("openListAddToInstallQueue");
+    m_addToInstallQueue->setCursor(Qt::PointingHandCursor);
+    m_addToInstallQueue->hide();
+    auto *runActions = new QHBoxLayout;
+    runActions->setSpacing(6);
+    runActions->addWidget(m_addToInstallQueue, 1);
+    runActions->addWidget(m_cancel, 1);
+    runLayout->addSpacing(13); runLayout->addLayout(runActions);
     m_cancelNote = new QLabel(QStringLiteral("取消后，已下载完成的文件会保留在本地「软件」目录"), m_runView);
     m_cancelNote->setStyleSheet("font-size:9px;color:#93A5B8;"); m_cancelNote->setWordWrap(true);
     auto *noteHolder = new QVBoxLayout; noteHolder->setContentsMargins(0,9,0,0); noteHolder->addWidget(m_cancelNote);
@@ -695,9 +705,10 @@ void OpenListWindow::setupUi() {
         QListView#openListQueueScroll QScrollBar::add-line:vertical, QListView#openListQueueScroll QScrollBar::sub-line:vertical { height:0; }
         QListView#openListQueueScroll QScrollBar::add-page:vertical, QListView#openListQueueScroll QScrollBar::sub-page:vertical { background:transparent; }
         QFrame#openListTargetStrip { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #F7FBFF,stop:1 #F4F9FF); border:1px solid #E9F2FB; border-radius:10px; }
-        QPushButton#openListInstallSelected { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #4B97FA,stop:0.54 ${accent},stop:1 #226EDB); color:#FFFFFF; border:1px solid #2C7CE9; border-radius:10px; min-height:36px; font-size:11.5px; font-weight:600; }
-        QPushButton#openListInstallSelected:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5AA3FF,stop:0.54 #3B8BF2,stop:1 #2A77E3); }
-        QPushButton#openListInstallSelected:disabled { background:#EFF4F9; color:#A6B5C4; border-color:#E7EEF6; }
+        QPushButton#openListInstallSelected, QPushButton#openListAddToInstallQueue { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #4B97FA,stop:0.54 ${accent},stop:1 #226EDB); color:#FFFFFF; border:1px solid #2C7CE9; border-radius:10px; min-height:36px; font-size:11.5px; font-weight:600; }
+        QPushButton#openListInstallSelected:hover, QPushButton#openListAddToInstallQueue:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5AA3FF,stop:0.54 #3B8BF2,stop:1 #2A77E3); }
+        QPushButton#openListInstallSelected:disabled, QPushButton#openListAddToInstallQueue:disabled { background:#EFF4F9; color:#A6B5C4; border-color:#E7EEF6; }
+        QPushButton#openListAddToInstallQueue { min-height:31px; font-size:10px; }
         QPushButton#openListTransferSelected, QPushButton#openListTransferDesktop, QPushButton#openListBackToSelection { background:#FFFFFF; color:#536A81; border:1px solid #E1EBF5; border-radius:9px; min-height:30px; font-size:10.5px; }
         QPushButton#openListTransferSelected:hover, QPushButton#openListTransferDesktop:hover, QPushButton#openListBackToSelection:hover { color:${accent}; border-color:#C2DCFA; background:#F8FBFF; }
         QPushButton#openListTransferSelected:disabled, QPushButton#openListTransferDesktop:disabled { color:#B3C0CD; background:#FAFCFE; border-color:#EDF2F7; }
@@ -771,7 +782,6 @@ void OpenListWindow::render(bool preserveScroll) {
         m_selectedVisibleRows = m_filesModel->checkedRowCount();
     }
     m_table->verticalScrollBar()->setValue(scrollValue);
-    m_up->setEnabled(!m_busy && !m_currentDirectory.isEmpty());
     m_directory->setText(m_currentDirectory.isEmpty() ? QStringLiteral("秋白工作室")
                                                      : QStringLiteral("秋白工作室 / %1").arg(m_currentDirectory));
     updateFilesEnabled();
@@ -779,12 +789,16 @@ void OpenListWindow::render(bool preserveScroll) {
 }
 
 void OpenListWindow::updateFilesEnabled() {
-    const bool enabled = !m_busy && !m_searchTimer->isActive();
+    const bool browse = canBrowseFiles();
+    const bool enabled = browse && !m_searchTimer->isActive();
     m_table->setEnabled(enabled);
+    m_search->setEnabled(browse);
+    m_up->setEnabled(browse && !m_currentDirectory.isEmpty());
     m_selectAll->setEnabled(enabled);
-    m_installSelected->setEnabled(enabled);
-    m_transferSelected->setEnabled(enabled);
-    m_transferDesktop->setEnabled(enabled);
+    m_installSelected->setEnabled(enabled && !m_busy);
+    m_transferSelected->setEnabled(enabled && !m_busy);
+    m_transferDesktop->setEnabled(enabled && !m_busy);
+    m_addToInstallQueue->setEnabled(enabled && canAppendInstall() && !m_pickedPaths.isEmpty());
 }
 
 void OpenListWindow::updateCount() {
@@ -802,6 +816,7 @@ void OpenListWindow::updateCount() {
                              .arg(unknown ? QStringLiteral("大小未知") : QLocale().formattedDataSize(total)));
     }
     updateSelectionPanel(total, unknown);
+    m_addToInstallQueue->setEnabled(canAppendInstall() && !m_searchTimer->isActive() && !m_pickedPaths.isEmpty());
 }
 
 void OpenListWindow::updateDevice() {
@@ -967,6 +982,7 @@ void OpenListWindow::showTaskView(TaskView view) {
 
 void OpenListWindow::showRunProgress() {
     if (!m_busy || (!m_activeDownloads && !m_mtTask) || (!m_mtTask && m_cancelled)) return;
+    if (m_installingBatch && m_installer->busy()) return;
     if (!m_mtTask && m_queue.size() > 1) {
         updateBatchProgress();
         return;
@@ -1005,6 +1021,7 @@ void OpenListWindow::updateBatchProgress() {
     m_runFileName->setText(m_batchMode == BatchMode::DesktopTransfer ? QStringLiteral("下载到电脑桌面")
                                                                   : QStringLiteral("批量下载"));
     m_runFileSub->setText(activity);
+    m_progress->setRange(0, 100);
     m_progress->setValue(percent);
     m_runPercent->setText(QStringLiteral("%1%").arg(percent));
     m_runStatsLeft->setText(QStringLiteral("已处理 %1/%2 项").arg(m_processedDownloads).arg(m_queue.size()));
@@ -1016,8 +1033,7 @@ void OpenListWindow::rebuildQueue(bool reset) {
     if (reset) {
         m_changedQueueRows.clear();
         m_queueModel->setEntries(m_queue);
-        m_queueScroll->setMaximumHeight(13 + m_queue.size() * 23);
-        m_queueScroll->setVisible(!m_queue.isEmpty());
+        updateQueueVisibility();
         return;
     }
     if (m_changedQueueRows.isEmpty()) return;
@@ -1034,6 +1050,11 @@ void OpenListWindow::rebuildQueue(bool reset) {
         if (slot.index >= 0) firstActive = qMin(firstActive, slot.index);
     if (firstActive < m_queue.size())
         m_queueScroll->scrollTo(m_queueModel->index(firstActive), QAbstractItemView::EnsureVisible);
+}
+
+void OpenListWindow::updateQueueVisibility() {
+    m_queueScroll->setMaximumHeight(13 + m_queue.size() * 23);
+    m_queueScroll->setVisible(!m_queue.isEmpty());
 }
 
 bool OpenListWindow::acceptsLog(const LogEntry &entry) const {

@@ -49,6 +49,7 @@ private:
     qint64 m_selectedBytes = 0;
     int m_selectedUnknownSizes = 0;
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
+    QSet<QString> m_installPaths;
     QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
     using QueueStatus = OpenListQueueModel::Status;
     struct DownloadResult { QueueStatus status = QueueStatus::Pending; QString file; };
@@ -60,9 +61,9 @@ private:
     };
     QList<OpenList::Entry> m_queue;
     QList<DownloadResult> m_downloadResults;
-    QList<int> m_installQueue;
     std::array<DownloadSlot, MaxBatchDownloads> m_downloadSlots{};
     int m_activeDownloads = 0, m_processedDownloads = 0;
+    int m_initialQueueSize = 0, m_initialDownloadsRemaining = 0;
     QTimer *m_batchTimer = nullptr;
     QString m_serial;
     QString m_desktopDirectory;
@@ -80,6 +81,7 @@ private:
     QLabel *m_statusPill = nullptr;                 // 任务面板状态 pill。
     QLabel *m_selectionMeta = nullptr;              // 已选资源统计。
     QPushButton *m_selectAll = nullptr, *m_clearSelection = nullptr, *m_backToSelection = nullptr;
+    QPushButton *m_addToInstallQueue = nullptr;
     QWidget *m_idleView = nullptr, *m_selectionList = nullptr, *m_selectionEmpty = nullptr;
     class QScrollArea *m_selectionScroll = nullptr;
     class QListView *m_queueScroll = nullptr;
@@ -115,9 +117,12 @@ private:
     void rebuildEntryIndexes();
     void pruneSelection();
     void activate(int row);
+    bool canAppendInstall() const;
+    bool canBrowseFiles() const;
     void startSelection(BatchMode mode);
-    void startBatch(const QList<OpenList::Entry> &entries, BatchMode mode = BatchMode::Install);
-    bool prepareQueue(const QList<OpenList::Entry> &entries, BatchMode mode);
+    bool startBatch(const QList<OpenList::Entry> &entries, BatchMode mode = BatchMode::Install);
+    bool appendInstallEntries(const QList<OpenList::Entry> &entries);
+    bool prepareTransferQueue(const QList<OpenList::Entry> &entries);
     void appendSelection(const OpenList::Entry &selection, const QString &targetPath, QSet<QString> &paths);
     void markSelected(const QString &path);
     void markDeselected(const QString &path);
@@ -168,6 +173,7 @@ private:
     RunProgress m_pendingProgress;
     bool m_hasPendingProgress = false;
     void rebuildQueue(bool reset = false);
+    void updateQueueVisibility();
     QSet<int> m_changedQueueRows;
     void appendLogHtml(const LogEntry &entry);
     void renderLog();

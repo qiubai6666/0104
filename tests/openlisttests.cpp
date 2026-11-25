@@ -2903,6 +2903,107 @@ private slots:
         QTRY_VERIFY(!window.isBusy());
         QCOMPARE(installed,QStringList({QStringLiteral("third.apk"),QStringLiteral("first.apk")}));
     }
+    void addFilesWhileDownloadingAndInstalling() {
+        QTemporaryDir dir; QVERIFY(dir.isValid());
+        Network network;
+        QStringList requested;
+        QHash<QString, QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &body) {
+            if (request.url().path() == "/api/fs/list")
+                return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (request.url().path() == "/api/fs/get") {
+                const QString name = body.value("path").toString().section('/', -1);
+                requested.append(name);
+                return new Reply(request, api({{"raw_url", "https://files.example.com/" + name}, {"size", 3}}), 200);
+            }
+            auto *reply = new Reply(request, "abc", 200, {}, true);
+            downloads.insert(request.url().fileName(), reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer);
+        window.show();
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        QTRY_COMPARE(listed.size(), 1);
+        emit service.listingReady({resourceEntry("first.apk"), resourceEntry("folder", true),
+                                   resourceEntry("folder/second.apk"), resourceEntry("third.apk"),
+                                   resourceEntry("unsubmitted.apk")}, {});
+        auto *table = window.findChild<QTableView *>("openListFiles");
+        auto *search = window.findChild<QLineEdit *>("openListSearch");
+        auto *up = window.findChild<QPushButton *>("openListUp");
+        auto *install = window.findChild<QPushButton *>("openListInstallSelected");
+        auto *append = window.findChild<QPushButton *>("openListAddToInstallQueue");
+        auto *queue = window.findChild<QListView *>("openListQueueScroll");
+        QVERIFY(table && search && up && install && append && queue);
+
+        table->selectRow(0);
+        install->click();
+        QVERIFY(window.isBusy());
+        runner.respond("phone\tdevice");
+        QTRY_VERIFY(downloads.value("first.apk"));
+        QCOMPARE(queue->model()->rowCount(), 1);
+        QSignalSpy resets(queue->model(), &QAbstractItemModel::modelReset);
+        QVERIFY(table->isEnabled() && search->isEnabled() && append->isVisible());
+
+        emit table->doubleClicked(table->model()->index(1, 0));
+        QCOMPARE(table->model()->rowCount(), 1);
+        QVERIFY(up->isEnabled());
+        QCOMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("second.apk"));
+        table->selectRow(0);
+        QTRY_VERIFY(append->isEnabled());
+        append->click();
+        QVERIFY(table->selectionModel()->selectedRows().isEmpty());
+        QCOMPARE(queue->model()->rowCount(), 2);
+        QTRY_VERIFY(downloads.value("second.apk"));
+
+        emit table->doubleClicked(table->model()->index(0, 0));
+        QCOMPARE(queue->model()->rowCount(), 2);
+        QCOMPARE(requested, QStringList({"first.apk", "second.apk"}));
+        up->click();
+
+        downloads.value("first.apk")->finishNow();
+        QTRY_COMPARE(runner.calls.size(), 2);
+        runner.respond("phone\tdevice");
+        runner.denyApkRoot();
+        QVERIFY(runner.active);
+        QCOMPARE(runner.calls.last().args.mid(0, 4), QStringList({"-s", "phone", "install", "-r"}));
+        QCOMPARE(QFileInfo(runner.calls.last().args.last()).fileName(), QStringLiteral("first.apk"));
+        const int firstInstallCall = runner.calls.size();
+
+        search->setText("third.apk");
+        QTRY_COMPARE(table->model()->rowCount(), 1);
+        QVERIFY(table->isEnabled());
+        emit table->doubleClicked(table->model()->index(0, 0));
+        QCOMPARE(queue->model()->rowCount(), 3);
+        QTRY_VERIFY(downloads.value("third.apk"));
+        downloads.value("third.apk")->finishNow();
+        QTRY_VERIFY(QFileInfo::exists(dir.filePath(QStringLiteral("软件/third.apk"))));
+        QCOMPARE(runner.calls.size(), firstInstallCall);
+        QVERIFY(runner.active);
+
+        runner.respond("Success");
+        QTest::qWait(30);
+        QCOMPARE(runner.calls.size(), firstInstallCall);
+        QVERIFY(window.isBusy());
+        search->setText("unsubmitted.apk");
+        QTRY_COMPARE(table->model()->index(0, 0).data().toString(), QStringLiteral("unsubmitted.apk"));
+        table->selectRow(0);
+        downloads.value("second.apk")->finishNow();
+        for (const QString &name : {QStringLiteral("second.apk"), QStringLiteral("third.apk")}) {
+            QTRY_VERIFY(runner.active);
+            runner.respond("phone\tdevice");
+            runner.denyApkRoot();
+            QCOMPARE(runner.calls.last().args.mid(0, 4), QStringList({"-s", "phone", "install", "-r"}));
+            QCOMPARE(QFileInfo(runner.calls.last().args.last()).fileName(), name);
+            runner.respond("Success");
+        }
+        QTRY_VERIFY(!window.isBusy());
+        QCOMPARE(resets.size(), 0);
+        QCOMPARE(requested, QStringList({"first.apk", "second.apk", "third.apk"}));
+        QCOMPARE(table->selectionModel()->selectedRows().size(), 1);
+    }
     void parallelDownloadLimitRefillsAndCancelsAllActiveFiles() {
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
         QList<QPointer<Reply>> downloads;
