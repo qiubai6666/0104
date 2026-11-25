@@ -5,6 +5,7 @@
 #include <QPixmap>
 #include <array>
 #include "openlistservice.h"
+#include "openlist-queue-model.h"
 #include "devicemanager.h"
 #include "../services/mtmanagerservice.h"
 class OpenListInstaller;
@@ -49,7 +50,7 @@ private:
     int m_selectedUnknownSizes = 0;
     QSet<QString> m_usedLocalFiles; // 本次批量已占用的本地路径，避免同名云端文件互相复用。
     QHash<QString, QString> m_transferPaths; // 文件夹展开后的目标相对路径（包含所选文件夹本身）。
-    enum class QueueStatus { Unset, Pending, Active, Done, Failed };
+    using QueueStatus = OpenListQueueModel::Status;
     struct DownloadResult { QueueStatus status = QueueStatus::Pending; QString file; };
     static constexpr int MaxBatchDownloads = 8;
     struct DownloadSlot {
@@ -81,8 +82,9 @@ private:
     QPushButton *m_selectAll = nullptr, *m_clearSelection = nullptr, *m_backToSelection = nullptr;
     QWidget *m_idleView = nullptr, *m_selectionList = nullptr, *m_selectionEmpty = nullptr;
     class QScrollArea *m_selectionScroll = nullptr;
-    class QScrollArea *m_queueScroll = nullptr;
-    QWidget *m_runView = nullptr, *m_queueBox = nullptr, *m_successView = nullptr;
+    class QListView *m_queueScroll = nullptr;
+    OpenListQueueModel *m_queueModel = nullptr;
+    QWidget *m_runView = nullptr, *m_successView = nullptr;
     QLabel *m_runTile = nullptr, *m_runFileName = nullptr, *m_runFileSub = nullptr, *m_runPercent = nullptr, *m_runStatsLeft = nullptr, *m_runStatsRight = nullptr;
     QLabel *m_successOrb = nullptr, *m_successTitle = nullptr, *m_successMessage = nullptr, *m_successStats = nullptr;
     QLabel *m_targetName = nullptr, *m_targetState = nullptr;
@@ -165,15 +167,8 @@ private:
     struct RunProgress { qint64 received = 0, total = 0; double speed = 0; QString footer; };
     RunProgress m_pendingProgress;
     bool m_hasPendingProgress = false;
-    void rebuildQueue();
-    struct QueueRow {
-        QWidget *widget = nullptr;
-        QLabel *state = nullptr, *name = nullptr, *size = nullptr;
-        QString path, title;
-        qint64 bytes;
-        QueueStatus status;
-    };
-    QList<QueueRow> m_queueRows;
+    void rebuildQueue(bool reset = false);
+    QSet<int> m_changedQueueRows;
     void appendLogHtml(const LogEntry &entry);
     void renderLog();
     void setLogFilter(LogFilter filter);

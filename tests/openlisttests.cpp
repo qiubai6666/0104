@@ -10,6 +10,7 @@
 #include <QTemporaryDir>
 #include <QStandardPaths>
 #include <QDateTime>
+#include <QElapsedTimer>
 #include <QUuid>
 #include <QSignalSpy>
 #include <QFile>
@@ -19,6 +20,7 @@
 #include <QLabel>
 #include <QGroupBox>
 #include <QLineEdit>
+#include <QListView>
 #include <QScrollArea>
 #include <QScrollBar>
 #include <QScreen>
@@ -35,6 +37,7 @@
 #include <algorithm>
 #ifdef Q_OS_WIN
 #include <windows.h>
+#include <psapi.h>
 #include <io.h>
 #include <fcntl.h>
 #endif
@@ -589,7 +592,132 @@ private slots:
         QTRY_VERIFY(selectAll->isChecked());
     }
 
-    void progressCoalescesAndQueueRowsAreReused() {
+    void downloadQueueBenchmark() {
+        const int count = qEnvironmentVariableIntValue("ORANGE_QUEUE_BENCHMARK");
+        if (count != 1000 && count != 10000) QSKIP("Set ORANGE_QUEUE_BENCHMARK to 1000 or 10000");
+        QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
+        QList<QPointer<Reply>> downloads;
+        network.handler = [&](const QNetworkRequest &request, const QJsonObject &body) {
+            if (request.url().path() == "/api/fs/list")
+                return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+            if (request.url().path() == "/api/fs/get")
+                return new Reply(request, api({{"raw_url", "https://files.example.com/" + body.value("path").toString().section('/', -1)}, {"size", 3}}), 200);
+            auto *reply = new Reply(request, QByteArray("abc"), 200, {}, true);
+            downloads.append(reply);
+            return reply;
+        };
+        OpenListService service(nullptr, &network, dir.filePath("downloads"));
+        OpenListWindow window(nullptr, &service, nullptr, dir.filePath("desktop"));
+        QSignalSpy listed(&service, &OpenListService::listingReady);
+        window.show();
+        QTRY_COMPARE(listed.size(), 1);
+        auto *view = window.findChild<QAbstractScrollArea *>("openListQueueScroll");
+        auto *files = window.findChild<QTableView *>("openListFiles");
+        auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
+        auto *cancel = window.findChild<QPushButton *>("openListCancel");
+        QVERIFY(view && files && transfer && cancel);
+        auto privateBytes = []() -> qint64 {
+#ifdef Q_OS_WIN
+            PROCESS_MEMORY_COUNTERS_EX info{};
+            if (GetProcessMemoryInfo(GetCurrentProcess(), reinterpret_cast<PROCESS_MEMORY_COUNTERS *>(&info), sizeof(info)))
+                return qint64(info.PrivateUsage);
+#endif
+            return 0;
+        };
+        // Select one folder so the selection panel is independent of the number of queue rows.
+        const qint64 emptyBytes = privateBytes();
+        QList<OpenList::Entry> entries{resourceEntry("batch", true)};
+        for (int i = 1; i < count; ++i)
+            entries.append(resourceEntry(QStringLiteral("batch/item-%1").arg(i, 5, 10, QLatin1Char('0')), i > 16));
+        emit service.listingReady(entries, {});
+        files->selectRow(0);
+        QCoreApplication::processEvents();
+        class PaintProbe final : public QObject {
+        public:
+            QElapsedTimer timer;
+            double millis = -1;
+            bool posted = false;
+            bool eventFilter(QObject *, QEvent *event) override {
+                if (!posted && event->type() == QEvent::Paint) {
+                    posted = true;
+                    QTimer::singleShot(0, this, [this] {
+                        millis = timer.nsecsElapsed() / 1e6;
+                        qInfo() << "QUEUE_PAINT" << millis;
+                    });
+                }
+                return false;
+            }
+        } probe;
+        view->viewport()->installEventFilter(&probe);
+        QElapsedTimer beatClock, totalClock;
+        double maxBeat = 0;
+        QTimer beat;
+        beat.setInterval(5);
+        const auto beatNow = [&] {
+            maxBeat = qMax(maxBeat, beatClock.nsecsElapsed() / 1e6);
+            beatClock.restart();
+        };
+        connect(&beat, &QTimer::timeout, &window, beatNow);
+        qInfo() << "QUEUE_SUBMIT";
+        beatClock.start(); beat.start(); totalClock.start(); probe.timer.start();
+        transfer->click();
+        QTRY_VERIFY_WITH_TIMEOUT(probe.millis >= 0 && downloads.size() == 8, 120000);
+        const qint64 deltaBytes = privateBytes() - emptyBytes;
+        const int rowWidgets = qobject_cast<QScrollArea *>(view)
+            ? static_cast<QScrollArea *>(view)->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).size()
+            : view->viewport()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).size();
+        auto visits = [&] { return view->property("queueRowsInspected").toLongLong(); };
+        auto *list = qobject_cast<QListView *>(view);
+        qint64 notified = 0;
+        if (list) connect(list->model(), &QAbstractItemModel::dataChanged, &window,
+            [&](const QModelIndex &first, const QModelIndex &last) { notified += last.row() - first.row() + 1; });
+        auto notifications = [&] { return list ? notified : view->property("queueRowsNotified").toLongLong(); };
+        const qint64 beforeBytes = visits();
+        for (int i = 0; i < 80; ++i) emit downloads[0]->downloadProgress(1, 3);
+        QTest::qWait(75);
+        const qint64 byteVisits = visits() - beforeBytes;
+        const qint64 beforeOne = visits(), notificationsBeforeOne = notifications();
+        downloads[0]->finishNow();
+        QTRY_COMPARE(downloads.size(), 9);
+        const qint64 oneVisits = visits() - beforeOne, oneNotified = notifications() - notificationsBeforeOne;
+        const qint64 beforeGroup = visits(), notificationsBeforeGroup = notifications();
+        for (int i = 1; i <= 4; ++i) downloads[i]->finishNow();
+        QTRY_COMPARE(downloads.size(), 13);
+        const qint64 groupVisits = visits() - beforeGroup, groupNotified = notifications() - notificationsBeforeGroup;
+        QVERIFY(cancel->isEnabled());
+        auto *scroll = view->verticalScrollBar();
+        QVERIFY(scroll->maximum() > 0);
+        scroll->setValue(scroll->maximum() / 2);
+        QCoreApplication::processEvents();
+        QVERIFY(scroll->value() > 0);
+        const bool shortRun = qEnvironmentVariableIntValue("ORANGE_QUEUE_SHORT_BENCHMARK") == 1;
+        if (shortRun) {
+            cancel->click();
+            QTRY_VERIFY(!window.isBusy());
+        } else {
+            for (int i = 5; i < 13; ++i) downloads[i]->finishNow();
+            QTRY_COMPARE_WITH_TIMEOUT(downloads.size(), 16, 120000);
+            for (int i = 13; i < 16; ++i) downloads[i]->finishNow();
+            QTRY_VERIFY_WITH_TIMEOUT(!window.isBusy(), 180000);
+        }
+        beatNow();
+        const QJsonObject sample{{"count", count}, {"firstPaintMs", probe.millis},
+            {"privateBytesDelta", deltaBytes}, {"rowWidgets", rowWidgets}, {"maxHeartbeatMs", maxBeat},
+            {"byteVisits", byteVisits}, {"oneVisits", oneVisits}, {"groupVisits", groupVisits},
+            {"oneNotified", oneNotified}, {"groupNotified", groupNotified}, {"totalMs", totalClock.elapsed()},
+            {"shortRun", shortRun}, {"dpi", window.screen()->logicalDotsPerInch()}, {"dpr", window.devicePixelRatioF()}};
+        qInfo().noquote() << "QUEUE_SAMPLE" << QJsonDocument(sample).toJson(QJsonDocument::Compact);
+        QCOMPARE(byteVisits, 0);
+        if (list) {
+            QCOMPARE(rowWidgets, 0);
+            QCOMPARE(oneVisits, 2);
+            QCOMPARE(oneNotified, 2);
+            QCOMPARE(groupVisits, 8);
+            QCOMPARE(groupNotified, 8);
+        }
+    }
+
+    void progressCoalescesAndQueueChangesAreLocal() {
         QTemporaryDir dir; QVERIFY(dir.isValid()); Network network;
         QList<QPointer<Reply>> downloads;
         network.handler = [&](const QNetworkRequest &r, const QJsonObject &body) {
@@ -609,13 +737,15 @@ private slots:
         auto *table = window.findChild<QTableView *>("openListFiles");
         auto *transfer = window.findChild<QPushButton *>("openListTransferDesktop");
         auto *progress = window.findChild<QProgressBar *>("openListProgress");
-        auto *queue = window.findChild<QScrollArea *>("openListQueueScroll");
+        auto *queue = window.findChild<QListView *>("openListQueueScroll");
         QVERIFY(table && transfer && progress && queue);
         table->selectAll(); transfer->click();
         QTRY_COMPARE(downloads.size(), 2);
-        const auto rows = queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly);
-        QCOMPARE(rows.size(), 2);
-        QPointer<QWidget> firstRow(rows.first());
+        auto *model = queue->model();
+        QCOMPARE(model->rowCount(), 2);
+        QPersistentModelIndex firstRow(model->index(0, 0));
+        QCOMPARE(firstRow.data().toString(), "first.txt");
+        QSignalSpy rowChanges(model, &QAbstractItemModel::dataChanged);
         QSignalSpy changes(progress, &QProgressBar::valueChanged);
         for (int i = 1; i <= 80; ++i) emit downloads[0]->downloadProgress(i, 100);
         QCOMPARE(progress->value(), 0);
@@ -624,8 +754,11 @@ private slots:
         emit downloads[0]->downloadProgress(99, 100);
         downloads[0]->finishNow();
         QTRY_COMPARE(progress->value(), 50); // Finished slot contributes only one file, with no stale progress.
-        QVERIFY(firstRow);
-        QCOMPARE(queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).first(), firstRow.data());
+        QVERIFY(firstRow.isValid());
+        QCOMPARE(rowChanges.size(), 1);
+        QCOMPARE(rowChanges.first().at(0).value<QModelIndex>(), QModelIndex(firstRow));
+        QCOMPARE(rowChanges.first().at(1).value<QModelIndex>(), QModelIndex(firstRow));
+        QCOMPARE(firstRow.data(OpenListQueueModel::StatusRole).toInt(), int(OpenListQueueModel::Status::Done));
         emit downloads[1]->downloadProgress(50, 100);
         QTRY_COMPARE(progress->value(), 75);
         downloads[1]->finishNow();
@@ -638,11 +771,8 @@ private slots:
         emit service.listingReady({updatedFirst, updatedSecond}, {});
         table->selectAll(); transfer->click();
         QVERIFY(window.isBusy());
-        QVERIFY(firstRow);
-        bool freshSize = false;
-        for (auto *label : firstRow->findChildren<QLabel *>())
-            freshSize |= label->text() == QLocale().formattedDataSize(5);
-        QVERIFY(freshSize); // Reused paths must still pick up changed listing metadata.
+        QVERIFY(!firstRow.isValid());
+        QCOMPARE(model->index(0, 0).data(OpenListQueueModel::SizeRole).toString(), QLocale().formattedDataSize(5));
         window.findChild<QPushButton *>("openListCancel")->click();
         QTRY_VERIFY(!window.isBusy());
     }
@@ -3267,7 +3397,7 @@ private slots:
         runner.respond(QStringLiteral("phone\tdevice\n"));
         QTest::qWait(40);
 
-        auto *queue = w.findChild<QScrollArea *>("openListQueueScroll");
+        auto *queue = w.findChild<QListView *>("openListQueueScroll");
         auto *cancel = w.findChild<QPushButton *>("openListCancel");
         auto *recent = w.findChild<QWidget *>("openListRecent");
         QVERIFY(queue && cancel && recent);
@@ -3275,7 +3405,7 @@ private slots:
         QVERIFY(cancel->isVisible());
         QVERIFY(!recent->isVisible());
         QTRY_VERIFY(queue->verticalScrollBar()->isVisible());
-        QCOMPARE(queue->widget()->findChildren<QWidget *>(QString(), Qt::FindDirectChildrenOnly).size(), 20);
+        QCOMPARE(queue->model()->rowCount(), 20);
         const QRect queueRect(queue->mapTo(&w, QPoint(0, 0)), queue->size());
         const QRect cancelRect(cancel->mapTo(&w, QPoint(0, 0)), cancel->size());
         QVERIFY(!queueRect.intersects(cancelRect));

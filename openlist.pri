@@ -8,4 +8,5 @@ HEADERS += $$PWD/src/services/openlistservice.h \
            $$PWD/src/services/openlistinstaller.h \
            $$PWD/src/services/mtmanagerservice.h \
            $$PWD/src/ui/openlistwindow.h \
-           $$PWD/src/ui/openlist-files-model.h
+           $$PWD/src/ui/openlist-files-model.h \
+           $$PWD/src/ui/openlist-queue-model.h

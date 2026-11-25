@@ -571,6 +571,7 @@ void OpenListWindow::startDownload(int index, DownloadSlot &slot) {
     slot.fraction = slot.speed = 0;
     ++m_activeDownloads;
     m_downloadResults[index].status = QueueStatus::Active;
+    m_changedQueueRows.insert(index);
     const bool single = m_queue.size() == 1;
     if (single) {
         m_runFileName->setText(entry.name);
@@ -603,6 +604,7 @@ void OpenListWindow::connectDownloadSlot(DownloadSlot &slot) {
     });
 }
 void OpenListWindow::settleDownload(int index, const QString &file, const QString &error) {
+    m_changedQueueRows.insert(index);
     ++m_processedDownloads;
     if (error.isEmpty()) {
         m_downloadResults[index] = {QueueStatus::Done, file};
@@ -662,7 +664,7 @@ void OpenListWindow::setBusy(bool busy) {
         showTaskView(TaskView::Running);
         m_runPercent->setText(QStringLiteral("…"));
         m_runStatsLeft->setText(QString()); m_runStatsRight->setText(QString());
-        rebuildQueue();
+        rebuildQueue(true);
     } else {
         stylePill(m_statusPill, QStringLiteral("● 就绪"), "#3D9666", "#EFFAF4", "#DCF3E6");
         m_footerDot->setStyleSheet("background:#28B770;border-radius:3px;");

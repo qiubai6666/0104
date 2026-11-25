@@ -14,6 +14,7 @@
 #include <QItemSelectionModel>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListView>
 #include <QLocale>
 #include <QPainter>
 #include <QPlainTextEdit>
@@ -35,6 +36,45 @@ constexpr int SelectionRowHeight = 26;
 constexpr int SelectionRowSpacing = 4;
 constexpr int SelectionTopMargin = 5;
 constexpr int MaxVisibleSelectionRows = 3;
+
+class QueueDelegate final : public QStyledItemDelegate {
+public:
+    QueueDelegate(QPixmap done, QPixmap failed, QObject *parent)
+        : QStyledItemDelegate(parent), m_done(std::move(done)), m_failed(std::move(failed)) {}
+    QSize sizeHint(const QStyleOptionViewItem &, const QModelIndex &) const override { return {1, 23}; }
+    void paint(QPainter *painter, const QStyleOptionViewItem &options, const QModelIndex &index) const override {
+        using Status = OpenListQueueModel::Status;
+        const auto status = Status(index.data(OpenListQueueModel::StatusRole).toInt());
+        const auto rect = options.rect;
+        const QRect icon(rect.left(), rect.center().y() - 7, 14, 14);
+        painter->save();
+        painter->setRenderHint(QPainter::Antialiasing);
+        if (status == Status::Done || status == Status::Failed) {
+            painter->drawPixmap(icon, status == Status::Done ? m_done : m_failed);
+        } else {
+            painter->setPen(status == Status::Active ? QColor("#9CCAFB") : QColor("#DDE8F2"));
+            painter->setBrush(status == Status::Active ? QColor("#EEF7FF") : QColor("#F8FBFD"));
+            painter->drawEllipse(icon.adjusted(0, 0, -1, -1));
+        }
+        QFont font = options.font;
+        font.setPixelSize(9);
+        painter->setFont(font);
+        painter->setPen(QColor("#B0BECB"));
+        const QString size = index.data(OpenListQueueModel::SizeRole).toString();
+        painter->drawText(rect, Qt::AlignVCenter | Qt::AlignRight, size);
+        const int sizeWidth = QFontMetrics(font).horizontalAdvance(size);
+        const auto nameRect = rect.adjusted(20, 0, -sizeWidth - 6, 0);
+        font.setPixelSize(10);
+        font.setWeight(status == Status::Active ? QFont::DemiBold : QFont::Normal);
+        painter->setFont(font);
+        painter->setPen(status == Status::Active ? QColor("#5D738A") : QColor("#8FA0B1"));
+        const QString title = QFontMetrics(font).elidedText(index.data().toString(), Qt::ElideMiddle, nameRect.width());
+        painter->drawText(nameRect, Qt::AlignVCenter | Qt::AlignLeft, title);
+        painter->restore();
+    }
+private:
+    QPixmap m_done, m_failed;
+};
 
 // 点击语义：普通单击只保留当前资源；只有按住 Ctrl 才切换多选。
 // Shift 不参与范围选择，避免出现未按 Ctrl 的多选。
@@ -445,28 +485,22 @@ void OpenListWindow::setupUi() {
     m_runStatsRight = new QLabel(m_runView); m_runStatsRight->setStyleSheet("font-size:9px;color:#9BABBC;");
     runStats->addWidget(m_runStatsLeft); runStats->addStretch(); runStats->addWidget(m_runStatsRight);
     runLayout->addLayout(runStats);
-    m_queueBox = new QWidget(m_runView);
-    m_queueBox->setStyleSheet(QStringLiteral(
-        "QLabel[queuePart=\"state\"][queueState=\"pending\"] { border:1px solid #DDE8F2; background:#F8FBFD; border-radius:7px; }"
-        "QLabel[queuePart=\"state\"][queueState=\"active\"] { border:1px solid #9CCAFB; background:#EEF7FF; border-radius:7px; }"
-        "QLabel[queuePart=\"state\"][queueState=\"done\"] { border:0; background:transparent; }"
-        "QLabel[queuePart=\"state\"][queueState=\"failed\"] { border:0; background:transparent; }"
-        "QLabel[queuePart=\"name\"] { font-size:9.5px; color:#8FA0B1; }"
-        "QLabel[queuePart=\"name\"][queueState=\"active\"] { color:#5D738A; font-weight:600; }"));
-    auto *queueLayout = new QVBoxLayout(m_queueBox); queueLayout->setContentsMargins(0,13,0,0); queueLayout->setSpacing(5);
-    // 队列放滚动区：文件较多时固定占用剩余空间并滚动，避免把取消按钮挤出或与列表重叠。
-    m_queueScroll = new QScrollArea(m_runView);
+    m_queueScroll = new QListView(m_runView);
     m_queueScroll->setObjectName("openListQueueScroll");
-    m_queueScroll->setWidgetResizable(true);
     m_queueScroll->setFrameShape(QFrame::NoFrame);
     m_queueScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
-    m_queueScroll->setVerticalScrollBarPolicy(Qt::ScrollBarAsNeeded);
+    m_queueScroll->setVerticalScrollMode(QAbstractItemView::ScrollPerPixel);
+    m_queueScroll->setSelectionMode(QAbstractItemView::NoSelection);
     m_queueScroll->setFocusPolicy(Qt::NoFocus);
+    m_queueScroll->setUniformItemSizes(true);
     m_queueScroll->setMinimumHeight(1);
     m_queueScroll->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Expanding);
-    m_queueScroll->setMaximumHeight(0);
-    m_queueScroll->setWidget(m_queueBox);
-    m_queueScroll->setVisible(false);
+    m_queueModel = new OpenListQueueModel(m_queueScroll);
+    m_queueScroll->setModel(m_queueModel);
+    m_queueScroll->setItemDelegate(new QueueDelegate(
+        tilePixmap("check", QColor("#FFFFFF"), QColor("#25B970"), QColor(), 14, 7),
+        tilePixmap("x", QColor("#FFFFFF"), QColor("#DA4B4B"), QColor(), 14, 7), m_queueScroll));
+    m_queueScroll->hide();
     runLayout->addWidget(m_queueScroll, 1);
     m_cancel = new QPushButton(QStringLiteral("取消下载"), m_runView); m_cancel->setObjectName("openListCancel");
     m_cancel->setEnabled(false); m_cancel->setCursor(Qt::PointingHandCursor);
@@ -653,12 +687,12 @@ void OpenListWindow::setupUi() {
         QScrollArea#openListSelectionScroll QScrollBar::handle:vertical:hover { background:#BFD5EA; }
         QScrollArea#openListSelectionScroll QScrollBar::add-line:vertical, QScrollArea#openListSelectionScroll QScrollBar::sub-line:vertical { height:0; }
         QScrollArea#openListSelectionScroll QScrollBar::add-page:vertical, QScrollArea#openListSelectionScroll QScrollBar::sub-page:vertical { background:transparent; }
-        QScrollArea#openListQueueScroll, QScrollArea#openListQueueScroll > QWidget > QWidget { background:transparent; border:0; }
-        QScrollArea#openListQueueScroll QScrollBar:vertical { background:transparent; width:5px; margin:1px 0; }
-        QScrollArea#openListQueueScroll QScrollBar::handle:vertical { background:#D9E6F3; border-radius:2px; min-height:24px; }
-        QScrollArea#openListQueueScroll QScrollBar::handle:vertical:hover { background:#BFD5EA; }
-        QScrollArea#openListQueueScroll QScrollBar::add-line:vertical, QScrollArea#openListQueueScroll QScrollBar::sub-line:vertical { height:0; }
-        QScrollArea#openListQueueScroll QScrollBar::add-page:vertical, QScrollArea#openListQueueScroll QScrollBar::sub-page:vertical { background:transparent; }
+        QListView#openListQueueScroll { background:transparent; border:0; }
+        QListView#openListQueueScroll QScrollBar:vertical { background:transparent; width:5px; margin:1px 0; }
+        QListView#openListQueueScroll QScrollBar::handle:vertical { background:#D9E6F3; border-radius:2px; min-height:24px; }
+        QListView#openListQueueScroll QScrollBar::handle:vertical:hover { background:#BFD5EA; }
+        QListView#openListQueueScroll QScrollBar::add-line:vertical, QListView#openListQueueScroll QScrollBar::sub-line:vertical { height:0; }
+        QListView#openListQueueScroll QScrollBar::add-page:vertical, QListView#openListQueueScroll QScrollBar::sub-page:vertical { background:transparent; }
         QFrame#openListTargetStrip { background:qlineargradient(x1:0,y1:0,x2:1,y2:0,stop:0 #F7FBFF,stop:1 #F4F9FF); border:1px solid #E9F2FB; border-radius:10px; }
         QPushButton#openListInstallSelected { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #4B97FA,stop:0.54 ${accent},stop:1 #226EDB); color:#FFFFFF; border:1px solid #2C7CE9; border-radius:10px; min-height:36px; font-size:11.5px; font-weight:600; }
         QPushButton#openListInstallSelected:hover { background:qlineargradient(x1:0,y1:0,x2:1,y2:1,stop:0 #5AA3FF,stop:0.54 #3B8BF2,stop:1 #2A77E3); }
@@ -977,84 +1011,28 @@ void OpenListWindow::updateBatchProgress() {
     m_status->setText(QStringLiteral("%1 · 已处理 %2/%3 项").arg(activity).arg(m_processedDownloads).arg(m_queue.size()));
 }
 
-void OpenListWindow::rebuildQueue() {
-    auto *layout = static_cast<QVBoxLayout*>(m_queueBox->layout());
-    bool sameQueue = m_queueRows.size() == m_queue.size();
-    for (int i = 0; sameQueue && i < m_queue.size(); ++i)
-        sameQueue = m_queueRows[i].path == m_queue[i].remotePath;
-    if (!sameQueue) {
-        while (QLayoutItem *item = layout->takeAt(0)) {
-            if (auto *widget = item->widget()) widget->deleteLater();
-            delete item;
-        }
-        m_queueRows.clear();
-    }
-    if (m_queue.isEmpty()) {
-        m_queueBox->setVisible(false);
-        m_queueScroll->setVisible(false);
-        m_queueScroll->setMaximumHeight(0);
+void OpenListWindow::rebuildQueue(bool reset) {
+    if (reset) {
+        m_changedQueueRows.clear();
+        m_queueModel->setEntries(m_queue);
+        m_queueScroll->setMaximumHeight(13 + m_queue.size() * 23);
+        m_queueScroll->setVisible(!m_queue.isEmpty());
         return;
     }
-    m_queueScroll->setVisible(true);
-    m_queueBox->setVisible(true);
-    constexpr int QueueRowHeight = 18;
-    QPointer<QWidget> activeRow;
-    for (int i = 0; i < m_queue.size(); ++i) {
-        const QueueStatus status = m_downloadResults.at(i).status;
-        if (i >= m_queueRows.size()) {
-            auto *row = new QWidget(m_queueBox);
-            row->setFixedHeight(QueueRowHeight);
-            auto *rowLayout = new QHBoxLayout(row); rowLayout->setContentsMargins(0,0,0,0); rowLayout->setSpacing(6);
-            auto *state = new QLabel(row); state->setFixedSize(14,14); state->setAlignment(Qt::AlignCenter);
-            auto *name = new QLabel(row);
-            state->setProperty("queuePart", "state");
-            name->setProperty("queuePart", "name");
-            auto *size = new QLabel(row);
-            size->setStyleSheet("font-size:9px;color:#B0BECB;");
-            rowLayout->addWidget(state); rowLayout->addWidget(name,1); rowLayout->addWidget(size);
-            layout->addWidget(row);
-            m_queueRows.append({row, state, name, size, m_queue[i].remotePath, QString(), -2, QueueStatus::Unset});
-        }
-        auto &queueRow = m_queueRows[i];
-        if (queueRow.title != m_queue[i].name) {
-            queueRow.title = m_queue[i].name;
-            queueRow.name->setText(QFontMetrics(queueRow.name->font()).elidedText(queueRow.title, Qt::ElideMiddle, 180));
-        }
-        if (queueRow.bytes != m_queue[i].size) {
-            queueRow.bytes = m_queue[i].size;
-            queueRow.size->setText(queueRow.bytes >= 0 ? QLocale().formattedDataSize(queueRow.bytes) : QStringLiteral("—"));
-        }
-        if (!activeRow && status == QueueStatus::Active) activeRow = queueRow.widget;
-        if (queueRow.status == status) continue;
-        queueRow.status = status;
-        auto *state = queueRow.state;
-        state->clear();
-        if (status == QueueStatus::Done) {
-            state->setPixmap(tilePixmap("check", QColor("#FFFFFF"), QColor("#25B970"), QColor(), 14, 7));
-        } else if (status == QueueStatus::Failed) {
-            state->setPixmap(tilePixmap("x", QColor("#FFFFFF"), QColor("#DA4B4B"), QColor(), 14, 7));
-        }
-        const char *stateName = status == QueueStatus::Done ? "done" : status == QueueStatus::Failed ? "failed"
-            : status == QueueStatus::Active ? "active" : "pending";
-        for (QLabel *label : {state, queueRow.name}) {
-            label->setProperty("queueState", stateName);
-            label->style()->unpolish(label);
-            label->style()->polish(label);
-            label->update();
-        }
-    }
-    layout->activate();
-    // 内容高度由任务面板剩余空间约束；超出时滚动查看，不再压缩行或覆盖按钮。
-    const int queueRows = m_queue.size();
-    const int naturalHeight = 13 + queueRows * QueueRowHeight + qMax(0, queueRows - 1) * 5;
-    m_queueScroll->setMaximumHeight(naturalHeight);
-    m_queueScroll->setMinimumHeight(1);
-    if (activeRow) {
-        QTimer::singleShot(0, m_queueScroll, [this, activeRow] {
-            if (activeRow && m_queueScroll && m_queueScroll->isVisible())
-                m_queueScroll->ensureWidgetVisible(activeRow, 0, 6);
-        });
-    }
+    if (m_changedQueueRows.isEmpty()) return;
+#ifdef ORANGE_OPENLIST_TESTS
+    m_queueScroll->setProperty("queueRowsInspected",
+        m_queueScroll->property("queueRowsInspected").toLongLong() + m_changedQueueRows.size());
+#endif
+    for (int row : std::as_const(m_changedQueueRows))
+        m_queueModel->setStatus(row, m_downloadResults.at(row).status);
+    m_changedQueueRows.clear();
+
+    int firstActive = m_queue.size();
+    for (const auto &slot : m_downloadSlots)
+        if (slot.index >= 0) firstActive = qMin(firstActive, slot.index);
+    if (firstActive < m_queue.size())
+        m_queueScroll->scrollTo(m_queueModel->index(firstActive), QAbstractItemView::EnsureVisible);
 }
 
 bool OpenListWindow::acceptsLog(const LogEntry &entry) const {
