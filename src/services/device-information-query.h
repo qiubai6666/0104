@@ -43,11 +43,8 @@ public:
     DeviceSnapshot pendingSnapshot;
 private:
     void startFastbootBatch();
-    void collectFastbootResult(int index, QProcess *child, quint64 batchGeneration, bool success);
-    void applyFastbootValue(int index, const QString &output);
-    QVector<QProcess *> extraProcesses;
-    QStringList batchResults;
-    int outstanding = 0;
+    void finishFastbootBatch(quint64 batchGeneration, QProcess::ExitStatus status, int exitCode);
+    void applyFastbootValues(const QString &output, bool oemSucceeded);
     DeviceManager *manager;
 };
 #endif

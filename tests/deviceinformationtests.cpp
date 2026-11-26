@@ -323,13 +323,15 @@ private slots:
             QVERIFY(ready);
         }
     }
-    void slowFastbootBatchStartsAllQueriesAndFinishesNaturally() {
+    void slowFastbootBatchUsesOneProcessAndFinishesNaturally() {
         setting("product.delay", 5400);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(queryCount("product"), 1);
         QTRY_COMPARE(queryCount("current-slot"), 1);
         QTRY_COMPARE(queryCount("unlocked"), 1);
         QTRY_COMPARE(queryCount("device-info"), 1);
+        QCOMPARE(commandCount("fastboot", "getvar"), 1);
+        QCOMPARE(commandCount("fastboot", "oem"), 0);
         QVERIFY(manager->m_information->process->state() == QProcess::Running);
         QVERIFY(!manager->m_information->stepTimer->isActive());
         manager->updateDeviceInfo();
@@ -365,6 +367,15 @@ private slots:
         QCOMPARE(queryCount("product"), 1);
         QCOMPARE(queryCount("current-slot"), 1);
         QCOMPARE(queryCount("unlocked"), 1);
+    }
+    void fastbootTransportFailureAfterGetvarsKeepsCompletedFields() {
+        setting("device-info.value", "FAILED (AdbWriteEndpointSync failed: timeout (121))");
+        setting("device-info.code", 1);
+        select(DeviceManager::Fastboot);
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
+        QVERIFY(manager->m_faultedFastbootSerials.contains("first"));
+        manager->updateDeviceInfo();
+        QCOMPARE(commandCount("fastboot", "getvar"), 1);
     }
     void fastbootFaultKeepsSnapshotAndWaitsForExplicitRefresh() {
         setting("mode", "fastboot");
@@ -934,7 +945,8 @@ private slots:
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta", "b", QStringLiteral("未解锁")));
         setting("unlocked.value", "other: yes"); manager->updateDeviceInfo();
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta", "b", QStringLiteral("未知")));
-        setting("unlocked.value", "unlocked: yes"); setting("unlocked.code", 1); manager->updateDeviceInfo();
+        setting("unlocked.value", "getvar:unlocked FAILED (remote: 'unlocked: yes')");
+        setting("unlocked.code", 1); manager->updateDeviceInfo();
         QTRY_VERIFY(!manager->m_information->active());
         QCOMPARE(compact(manager->deviceSnapshot()), snapshot("beta", "b", QStringLiteral("未知")));
     }
@@ -977,9 +989,11 @@ private slots:
         setting("unlocked.value", "(bootloader) unlocked: " + getvarValue);
         select(DeviceManager::Fastboot);
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("alpha", "a", expected));
-        QCOMPARE(commandCount("fastboot", "getvar"), 3);
-        QCOMPARE(commandCount("fastboot", "oem"), 1);
-        QVERIFY(audit().join('\n').contains(QStringLiteral("\"-s\",\"first\",\"oem\",\"device-info\"")));
+        QCOMPARE(commandCount("fastboot", "getvar"), 1);
+        QCOMPARE(commandCount("fastboot", "oem"), 0);
+        QVERIFY(audit().contains(QStringLiteral(
+            "[\"fastboot\",\"-s\",\"first\",\"getvar\",\"product\",\"getvar\",\"current-slot\","
+            "\"getvar\",\"unlocked\",\"oem\",\"device-info\"]")));
     }
     void adbUsesVioletIdentityAndVersionSources_data() {
         QTest::addColumn<QString>("codename"); QTest::addColumn<QString>("displayId");
@@ -2080,6 +2094,40 @@ private slots:
 };
 
 // Fake helpers read only their own TEMP fixture. No USB, shell, network or flashing.
+int fakeFastbootQuery(QCoreApplication &app, const QJsonObject &object,
+                      const QStringList &args, bool second) {
+    QStringList keys;
+    for (qsizetype i = 0; i < args.size(); i += 2) {
+        const auto verb = args.at(i);
+        const auto key = args.value(i + 1);
+        if (key.isEmpty() || (verb != "getvar" && (verb != "oem" || i + 2 != args.size()))) return 91;
+        keys.append(key);
+    }
+    if (keys.isEmpty()) return 91;
+
+    const QHash<QString, QString> defaults{
+        {"product", second ? "product: beta" : "product: alpha"},
+        {"current-slot", "current-slot: a"},
+        {"unlocked", "unlocked: yes"},
+        {"device-info", "OKAY [  0.001s]"}
+    };
+    std::function<void(qsizetype)> run;
+    run = [&](qsizetype index) {
+        const QString key = keys.at(index);
+        const auto value = object.value(key + ".value").toString(defaults.value(key));
+        const int code = object.value(key + ".code").toInt();
+        FILE *stream = object.value(key + ".stdout").toBool() ? stdout : stderr;
+        QTimer::singleShot(object.value(key + ".delay").toInt(), &app, [&, index, value, code, stream] {
+            std::fprintf(stream, "%s\n", value.toLocal8Bit().constData());
+            std::fflush(stream);
+            if (index + 1 == keys.size()) app.exit(code);
+            else run(index + 1);
+        });
+    };
+    QTimer::singleShot(0, &app, [&] { run(0); });
+    return app.exec();
+}
+
 int helperMain(QCoreApplication &app) {
     fixturePath = app.applicationDirPath();
     const QString base = QFileInfo(app.applicationFilePath()).baseName();
@@ -2128,6 +2176,7 @@ int helperMain(QCoreApplication &app) {
         return code;
     }
     const bool second = serial != "first";
+    if (base == "fastboot") return fakeFastbootQuery(app, object, args, second);
     if (base == "adb" && args.value(0) == "shell"
         && args.value(1).contains("__ORANGE_INFO_PROPS__")) {
         if (object.contains("batch.output")) {
@@ -2177,7 +2226,7 @@ int helperMain(QCoreApplication &app) {
         return app.exec();
     }
 
-    QString key = base == "adb" ? args.value(2) : args.value(1);
+    QString key = args.value(2);
     QString value;
     if (base == "adb" && args.value(0) == "shell" && args.value(1) == "getprop" && args.size() == 2) {
         key = "getprop";
@@ -2194,22 +2243,17 @@ int helperMain(QCoreApplication &app) {
         key = "getenforce"; value = "Permissive";
     } else if (base == "adb" && args.value(0) == "shell" && args.value(1) == "cat") {
         key = "proc.version"; value = "Linux version 6.1.0-orange #1 SMP Tue Oct 6 10:00:00 CST 2026";
-    } else if (key == "ro.product.device" || key == "product") value = second ? "beta" : "alpha";
+    } else if (key == "ro.product.device") value = second ? "beta" : "alpha";
     else if (key == "ro.product.model") value = second ? "Model B" : "Model A";
     else if (key == "ro.build.version.release") value = second ? "17" : "16";
     else if (key == "ro.boot.slot_suffix") value = "_a";
-    else if (key == "current-slot") value = "a";
     else if (key == "ro.boot.verifiedbootstate") value = "orange";
-    else if (key == "unlocked") value = "yes";
-    if (base == "fastboot") value = key == "device-info" ? "FAILED (remote: 'unknown command')"
-        : "(bootloader) " + key + ": " + value;
     value = object.value(key + ".value").toString(value);
     const int delay = object.value(key + ".delay").toInt();
-    const int code = object.value(key + ".code").toInt(key == "device-info" ? 1 : 0);
-    const bool useStderr = base == "fastboot" && !object.value(key + ".stdout").toBool();
-    QTimer::singleShot(delay, &app, [&app, useStderr, value, code]() {
+    const int code = object.value(key + ".code").toInt();
+    QTimer::singleShot(delay, &app, [&app, value, code]() {
         const QByteArray bytes = value.toLocal8Bit();
-        std::fprintf(useStderr ? stderr : stdout, "%s\n", bytes.constData());
+        std::fprintf(stdout, "%s\n", bytes.constData());
         app.exit(code);
     });
     return app.exec();

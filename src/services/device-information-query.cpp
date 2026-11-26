@@ -120,21 +120,17 @@ DeviceInformationQuery::DeviceInformationQuery(DeviceManager *manager)
 DeviceInformationQuery::~DeviceInformationQuery()
 {
     stepTimer->stop(); watchdog->stop();
-    for (const auto &child : processes()) AsyncProcess::dispose(child);
+    AsyncProcess::dispose(process);
 }
 
 QVector<QPointer<QProcess>> DeviceInformationQuery::processes() const
 {
-    QVector<QPointer<QProcess>> children{process};
-    for (auto *child : extraProcesses) children.append(child);
-    return children;
+    return {process};
 }
 
 bool DeviceInformationQuery::released() const
 {
-    for (const auto &child : processes())
-        if (child->state() != QProcess::NotRunning) return false;
-    return true;
+    return process->state() == QProcess::NotRunning;
 }
 
 void DeviceInformationQuery::suspend()
@@ -142,7 +138,7 @@ void DeviceInformationQuery::suspend()
     ++generation;
     stepTimer->stop(); watchdog->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
-    for (const auto &child : processes()) ProcessManager::disconnectBusiness(child);
+    ProcessManager::disconnectBusiness(process);
 }
 
 void DeviceInformationQuery::complete()
@@ -159,14 +155,12 @@ bool DeviceInformationQuery::cancelInfoQuery()
     waitingForFastbootResponse = false;
     const bool stillConnected = mode == Fastboot && manager->m_currentMode == Fastboot
         && manager->m_deviceSerials.contains(serial);
-    for (const auto &child : processes()) {
-        if (FastbootProcessTrace::isOpen(child)) {
-            const QString output = QString::fromLocal8Bit(child->readAllStandardError() + child->readAllStandardOutput());
-            FastbootProcessTrace::finish(child, output, QStringLiteral("query-cancelled"));
-        }
-        // Retire results from a hidden window or old selection without interrupting its USB transaction.
-        if (!stillConnected && child->state() != QProcess::NotRunning) child->kill();
+    if (FastbootProcessTrace::isOpen(process)) {
+        const QString output = QString::fromLocal8Bit(process->readAllStandardError() + process->readAllStandardOutput());
+        FastbootProcessTrace::finish(process, output, QStringLiteral("query-cancelled"));
     }
+    // Retire results from a hidden window or old selection without interrupting its USB transaction.
+    if (!stillConnected && !released()) process->kill();
     return released();
 }
 
@@ -334,80 +328,64 @@ void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
 
 void DeviceInformationQuery::startFastbootBatch()
 {
-    const int count = kFastbootVariables.size() + 1;
-    while (extraProcesses.size() + 1 < count) {
-        auto *child = ProcessManager::createProcess(this);
-        ProcessManager::setRole(child, ProcessManager::Role::Monitor);
-        extraProcesses.append(child);
-    }
-    batchResults = QStringList(count, QString());
-    outstanding = count;
-    const auto children = processes();
+    QStringList args{"-s", serial};
+    for (const auto &variable : kFastbootVariables) args << "getvar" << variable;
+    // Fastboot's OEM command consumes all remaining arguments.
+    args << "oem" << "device-info";
+    process->setWorkingDirectory(ResourceExtractor::getResourcePath());
+    FastbootProcessTrace::begin(process, QStringLiteral("device-information"), serial, args);
     const quint64 batchGeneration = generation;
-    for (int index = 0; index < count; ++index) {
-        QProcess *child = children.at(index);
-        child->setWorkingDirectory(ResourceExtractor::getResourcePath());
-        QStringList args{"-s", serial};
-        if (index < kFastbootVariables.size()) args << "getvar" << kFastbootVariables.at(index);
-        else args << "oem" << "device-info";
-        FastbootProcessTrace::begin(child, QStringLiteral("device-information"), serial, args);
-        const auto collect = [this, index, child, batchGeneration](bool ok) {
-            collectFastbootResult(index, child, batchGeneration, ok);
-        };
-        ProcessManager::connectBusiness(child, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [collect](int code, QProcess::ExitStatus status) { collect(code == 0 && status == QProcess::NormalExit); });
-        ProcessManager::connectBusiness(child, &QProcess::errorOccurred, this, [collect](QProcess::ProcessError error) {
-            if (error == QProcess::FailedToStart) collect(false);
+    ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
+        [this, batchGeneration](int code, QProcess::ExitStatus status) {
+            finishFastbootBatch(batchGeneration, status, code);
         });
-        child->start(ResourceExtractor::getFastbootPath(), args);
-    }
+    ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
+        [this, batchGeneration](QProcess::ProcessError error) {
+            if (error == QProcess::FailedToStart) finishFastbootBatch(batchGeneration, QProcess::CrashExit, -1);
+        });
+    process->start(ResourceExtractor::getFastbootPath(), args);
 }
 
-void DeviceInformationQuery::collectFastbootResult(int index, QProcess *child, quint64 batchGeneration, bool success)
+void DeviceInformationQuery::finishFastbootBatch(quint64 batchGeneration, QProcess::ExitStatus status, int exitCode)
 {
     if (batchGeneration != generation || !active() || manager->paused()) return;
-    ProcessManager::disconnectBusiness(child);
-    const QString output = QString::fromLocal8Bit(child->readAllStandardError() + '\n' + child->readAllStandardOutput());
-    FastbootProcessTrace::finish(child, output);
-    if (FastbootDiagnostics::isTransportFailure(output)) {
+    ProcessManager::disconnectBusiness(process);
+    const QString output = QString::fromLocal8Bit(process->readAllStandardError() + '\n' + process->readAllStandardOutput());
+    FastbootProcessTrace::finish(process, output);
+    const bool transportFailure = FastbootDiagnostics::isTransportFailure(output);
+    if (transportFailure)
         manager->markFastbootInfoFault(serial, FastbootDiagnostics::failureName(FastbootDiagnostics::classify(output)));
-    } else if (success) {
-        batchResults[index] = output;
-    }
-    if (--outstanding != 0) return;
     if (waitingForFastbootResponse) {
         waitingForFastbootResponse = false;
         manager->setDetectionWarning({});
         if (batchGeneration != generation) return;
     }
-    // Apply in a fixed order so a valid OEM response always takes precedence.
-    for (int i = 0; i < batchResults.size(); ++i) applyFastbootValue(i, batchResults.at(i));
+    // The final OEM command can fail after successful getvars.
+    if (status == QProcess::NormalExit) applyFastbootValues(output, exitCode == 0 && !transportFailure);
     if (manager->m_faultedFastbootSerials.contains(serial)) publishDetailsFallback();
     else manager->publishSnapshot(pendingSnapshot);
 }
 
-void DeviceInformationQuery::applyFastbootValue(int step, const QString &output)
+void DeviceInformationQuery::applyFastbootValues(const QString &output, bool oemSucceeded)
 {
-    if (step == kFastbootVariables.size()) {
-        // Prefer a successful OEM response over getvar unlocked.
-        const auto unlock = fastbootOemUnlockState(output);
-        if (unlock != UnlockState::Unknown) pendingSnapshot.unlockState = unlock;
-        return;
-    }
-    const QRegularExpression field("^(?:\\(bootloader\\)\\s*)?" + kFastbootVariables.at(step) + ":\\s*(.*)$");
-    for (const QString &line : output.split('\n')) {
+    static const QRegularExpression field(QStringLiteral(R"(^(?:\(bootloader\)\s*)?(product|current-slot|unlocked):\s*(.*)$)"));
+    for (const QString &line : output.split(QLatin1Char('\n'))) {
         const auto match = field.match(line.trimmed());
         if (!match.hasMatch()) continue;
-        const QString value = match.captured(1).trimmed();
-        if (step == 0) pendingSnapshot.codename = value;
-        else if (step == 1) {
+        const auto key = match.capturedView(1);
+        const auto value = match.capturedView(2).trimmed();
+        if (key == "product") pendingSnapshot.codename = value.toString();
+        else if (key == "current-slot") {
             if (value == "a") pendingSnapshot.slot = Slot::A;
             else if (value == "b") pendingSnapshot.slot = Slot::B;
-        } else if (step == 2) {
+        } else {
             if (value == "yes") pendingSnapshot.unlockState = UnlockState::Unlocked;
             else if (value == "no") pendingSnapshot.unlockState = UnlockState::Locked;
         }
-        break;
+    }
+    if (oemSucceeded) {
+        const auto unlock = fastbootOemUnlockState(output);
+        if (unlock != UnlockState::Unknown) pendingSnapshot.unlockState = unlock;
     }
 }
 
