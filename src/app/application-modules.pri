@@ -60,8 +60,7 @@ HEADERS += \
     $$PWD/../services/config-io-service.h \
     $$PWD/../services/application-shutdown.h \
     $$PWD/../services/fastboot-process-trace.h \
-    $$PWD/../services/img-extraction-service.h \
-    $$PWD/../services/fastbootdiagnostics.h
+    $$PWD/../services/img-extraction-service.h
 
 include($$PWD/../services/devicemanager.pri)
 include($$PWD/../../ouga.pri)

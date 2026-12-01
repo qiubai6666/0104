@@ -991,7 +991,7 @@ private slots:
         QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceCodenameValue"))->text(),
                  QStringLiteral("TEST"));
         QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceSlotValue"))->text(),
-                 QStringLiteral("a"));
+                 QStringLiteral("A"));
         QCOMPARE(device.findChild<QLabel *>(QStringLiteral("deviceUnlockValue"))->text(),
                  QStringLiteral("已解锁"));
         QVERIFY(device.findChild<QPushButton *>(QStringLiteral("deviceDetailsButton"))->isVisible());
@@ -1911,14 +1911,17 @@ private slots:
         QSKIP("Windows-only native window tracking");
 #endif
     }
-    void navigationBarReducesInactivePolling_data() {
+    void navigationBarUsesWindowEvents_data() {
         QTest::addColumn<bool>("minimized");
-        QTest::newRow("hidden") << false;
-        QTest::newRow("minimized") << true;
+        QTest::addColumn<bool>("nativeEvents");
+        QTest::newRow("hidden") << false << true;
+        QTest::newRow("minimized") << true << true;
+        QTest::newRow("polling-fallback") << false << false;
     }
-    void navigationBarReducesInactivePolling() {
+    void navigationBarUsesWindowEvents() {
 #ifdef Q_OS_WIN
         QFETCH(bool, minimized);
+        QFETCH(bool, nativeEvents);
         QProcess helper;
         helper.start(QCoreApplication::applicationFilePath(), {QStringLiteral("--fake-cast-window")});
         const auto stopHelper = qScopeGuard([&] {
@@ -1931,21 +1934,24 @@ private slots:
         HWND cast = windowByTitle(static_cast<DWORD>(helper.processId()), L"FakeCastWindow");
         QVERIFY(cast);
         HWND nav = reinterpret_cast<HWND>(navbar.winId());
-        const int followInterval = navbar.m_pollTimer.interval();
-        QVERIFY(followInterval <= 20);
+        QVERIFY(navbar.m_windowEvents);
+        QCOMPARE(navbar.m_pollTimer.interval(), 200);
+        if (nativeEvents) {
+            // The watchdog cannot account for any movement or visibility change in these rows.
+            navbar.m_pollTimer.stop();
+        } else {
+            navbar.stopWindowEvents();
+            navbar.updatePlacement();
+            QVERIFY(navbar.m_followTimer.isActive());
+            QVERIFY(navbar.m_followTimer.interval() <= 20);
+        }
 
         ShowWindow(cast, minimized ? SW_MINIMIZE : SW_HIDE);
         QTRY_VERIFY_WITH_TIMEOUT(!navbar.isVisible(), 1000);
         QVERIFY(navbar.hasCastWindow());
-        QVERIFY(navbar.m_pollTimer.isActive());
-        QVERIFY(navbar.m_pollTimer.interval() >= 100);
-        QSignalSpy checks(&navbar.m_pollTimer, &QTimer::timeout);
-        QTest::qWait(650);
-        QVERIFY(checks.count() >= 1);
-        QVERIFY2(checks.count() <= 5, "Hidden cast windows must not keep the 16 ms polling rate");
+        QTRY_VERIFY(!navbar.m_followTimer.isActive());
 
-        // Restore and move before the next slow poll: geometry must be read
-        // again, then following must remain active for subsequent movement.
+        // Re-read geometry when the window becomes visible and follow subsequent movement.
         QElapsedTimer restored;
         restored.start();
         ShowWindow(cast, minimized ? SW_RESTORE : SW_SHOWNOACTIVATE);
@@ -1954,15 +1960,24 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(navbar.isVisible() && navigationPlacementMatches(nav, cast), 750);
         QVERIFY2(restored.elapsed() < 750, "Restoring a cast window must promptly resume navigation");
         qInfo() << "Navigation restore latency:" << restored.elapsed() << "ms";
-        QCOMPARE(navbar.m_pollTimer.interval(), followInterval);
         QVERIFY(SetWindowPos(cast, nullptr, 220, 160, 400, 580, SWP_NOACTIVATE | SWP_NOZORDER));
         QTRY_VERIFY_WITH_TIMEOUT(navigationPlacementMatches(nav, cast), 500);
+        if (nativeEvents) {
+            QTRY_VERIFY(!navbar.m_followTimer.isActive());
+            QSignalSpy checks(&navbar.m_followTimer, &QTimer::timeout);
+            QTest::qWait(250);
+            QCOMPARE(checks.count(), 0);
+        } else {
+            QVERIFY(navbar.m_followTimer.isActive());
+        }
 
         navbar.detach();
         QVERIFY(!navbar.isTracking());
         QVERIFY(!navbar.isVisible());
         QVERIFY(!navbar.m_pollTimer.isActive());
+        QVERIFY(!navbar.m_followTimer.isActive());
         QVERIFY(!navbar.m_attachTimer.isActive());
+        QVERIFY(!navbar.m_windowEvents);
         helper.kill();
         QVERIFY(helper.waitForFinished(3000));
 #else
@@ -1999,7 +2014,8 @@ private slots:
         QVERIFY(replacement != cast);
         QTRY_VERIFY_WITH_TIMEOUT(navbar.m_castHwnd == replacement && navbar.isVisible(), 1500);
         QTRY_VERIFY_WITH_TIMEOUT(navigationPlacementMatches(nav, replacement), 1000);
-        QVERIFY(navbar.m_pollTimer.interval() <= 20);
+        QVERIFY(navbar.m_windowEvents);
+        QCOMPARE(navbar.m_pollTimer.interval(), 200);
         QVERIFY((GetWindowLongPtrW(nav, GWL_EXSTYLE) & WS_EX_TOPMOST) == 0);
         QVERIFY(!navbar.m_attachTimer.isActive());
 

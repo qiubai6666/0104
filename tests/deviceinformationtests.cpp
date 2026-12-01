@@ -9,6 +9,7 @@
 #include "devicecheckwindow.h"
 #include "uihelper.h"
 #include "deviceoperationlease.h"
+#include "fastbootdiagnostics.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
 #include <QApplication>
@@ -349,6 +350,7 @@ private slots:
         QCOMPARE(manager->m_fullModeRefCount, 0);
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
         QCOMPARE(manager->m_connectionRefCount, 0);
+        FastbootDiagnostics::flush();
         fixture.reset();
     }
     void pauseDiscardsPendingProbeSnapshot() {
@@ -715,6 +717,7 @@ private slots:
         QTRY_VERIFY_WITH_TIMEOUT(!verification, 5000);
         QCOMPARE(callbacks, 0);
         if (fastboot) {
+            FastbootDiagnostics::flush();
             int started = 0, finished = 0;
             for (const QByteArray &line : load(logPath).split('\n')) {
                 const QJsonObject entry = QJsonDocument::fromJson(line).object();
@@ -790,6 +793,7 @@ private slots:
             QTRY_COMPARE(process->state(), QProcess::NotRunning);
             QTRY_VERIFY(!ProcessManager::registration(process).fastbootTrace.open);
         }
+        FastbootDiagnostics::flush();
         int started = 0, finished = 0;
         for (const QByteArray &line : load(logPath).split('\n')) {
             const QJsonObject entry = QJsonDocument::fromJson(line).object();

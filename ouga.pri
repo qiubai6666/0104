@@ -27,3 +27,4 @@ HEADERS *= $$PWD/src/ui/log-update-buffer.h
 RESOURCES += $$PWD/src/ui/ouga.qrc
 
 include($$PWD/ougacodecs.pri)
+include($$PWD/src/services/fastbootdiagnostics.pri)

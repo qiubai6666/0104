@@ -7,6 +7,7 @@
 #include <QApplication>
 #include <QColor>
 #include <QDebug>
+#include <QHash>
 #include <QPainter>
 #include <QPainterPath>
 #include <QPen>
@@ -17,6 +18,7 @@
 #include <QVBoxLayout>
 
 #ifdef Q_OS_WIN
+#include <array>
 #include <windows.h>
 #include <dwmapi.h>
 #endif
@@ -29,9 +31,8 @@ constexpr int kButtonSize = 36;
 constexpr int kPlacementGap = 8; // 与投屏窗口的间隙（物理像素）
 constexpr int kPlacementSaveDelayMs = 500;
 
-// 可见窗口保持拖动/缩放刷新率；不可见时只低频检查恢复，不做定位和 Z 序更新。
-constexpr int kFollowIntervalMs = 16;
-constexpr int kInactiveIntervalMs = 200;
+constexpr int kFallbackFollowIntervalMs = 16;
+constexpr int kWindowCheckIntervalMs = 200;
 constexpr int kAttachIntervalMs = 100;
 // Win32 把最小化窗口放在 -32000 附近；这类窗口不能当作投屏画面。
 constexpr int kMinimizedCoordinate = -10000;
@@ -261,6 +262,67 @@ bool restoreMonitor(const QString &name, MONITORINFOEXW &monitor)
 #endif
 }
 
+#ifdef Q_OS_WIN
+class ScreenCastNavBar::WindowEvents
+{
+public:
+    ~WindowEvents()
+    {
+        for (auto hook : m_hooks) {
+            if (hook) {
+                routes.remove(hook);
+                UnhookWinEvent(hook);
+            }
+        }
+    }
+
+    bool start(ScreenCastNavBar *nav, DWORD pid)
+    {
+        m_hooks[0] = SetWinEventHook(EVENT_OBJECT_DESTROY, EVENT_OBJECT_LOCATIONCHANGE,
+                                    nullptr, onEvent, pid, 0, WINEVENT_OUTOFCONTEXT);
+        m_hooks[1] = SetWinEventHook(EVENT_SYSTEM_MINIMIZESTART, EVENT_SYSTEM_MINIMIZEEND,
+                                    nullptr, onEvent, pid, 0, WINEVENT_OUTOFCONTEXT);
+        m_hooks[2] = SetWinEventHook(EVENT_SYSTEM_FOREGROUND, EVENT_SYSTEM_FOREGROUND,
+                                    nullptr, onEvent, 0, 0, WINEVENT_OUTOFCONTEXT);
+        if (!m_hooks[0] || !m_hooks[1] || !m_hooks[2]) return false;
+        for (auto hook : m_hooks) routes.insert(hook, nav);
+        return true;
+    }
+
+private:
+    static void CALLBACK onEvent(HWINEVENTHOOK hook, DWORD event, HWND window,
+                                 LONG object, LONG child, DWORD, DWORD)
+    {
+        auto *nav = routes.value(hook);
+        if (!nav || object != OBJID_WINDOW || child != CHILDID_SELF) return;
+        if (event != EVENT_SYSTEM_FOREGROUND && window != nav->m_castHwnd) return;
+
+        switch (event) {
+        case EVENT_OBJECT_DESTROY:
+            nav->m_castDestroyed = true;
+            break;
+        case EVENT_SYSTEM_FOREGROUND:
+        case EVENT_SYSTEM_MINIMIZESTART:
+        case EVENT_SYSTEM_MINIMIZEEND:
+        case EVENT_OBJECT_HIDE:
+        case EVENT_OBJECT_SHOW:
+            nav->m_checkStacking = true;
+            break;
+        case EVENT_OBJECT_LOCATIONCHANGE:
+            break;
+        default:
+            return;
+        }
+        // OUTOFCONTEXT delivers on the installing UI thread. Defer native
+        // queries and window changes until the accessibility callback returns.
+        if (!nav->m_followTimer.isActive()) nav->m_followTimer.start();
+    }
+
+    std::array<HWINEVENTHOOK, 3> m_hooks{};
+    static inline thread_local QHash<HWINEVENTHOOK, ScreenCastNavBar *> routes;
+};
+#endif
+
 ScreenCastNavBar::ScreenCastNavBar(QWidget *parent)
     : QWidget(parent, Qt::Tool | Qt::FramelessWindowHint)
 {
@@ -275,10 +337,13 @@ ScreenCastNavBar::ScreenCastNavBar(QWidget *parent)
     setCursor(Qt::PointingHandCursor);
     buildButtons();
 
+#ifdef Q_OS_WIN
     m_attachTimer.setInterval(kAttachIntervalMs);
     connect(&m_attachTimer, &QTimer::timeout, this, &ScreenCastNavBar::tryAttach);
-    m_pollTimer.setInterval(kFollowIntervalMs);
-    connect(&m_pollTimer, &QTimer::timeout, this, &ScreenCastNavBar::updatePlacement);
+    m_pollTimer.setInterval(kWindowCheckIntervalMs);
+    connect(&m_pollTimer, &QTimer::timeout, this, [this] { updatePlacement(); });
+    connect(&m_followTimer, &QTimer::timeout, this, [this] { updatePlacement(false); });
+#endif
     m_saveTimer.setSingleShot(true);
     m_saveTimer.setInterval(kPlacementSaveDelayMs);
     connect(&m_saveTimer, &QTimer::timeout, this, &ScreenCastNavBar::persistPendingPlacement);
@@ -416,7 +481,6 @@ void ScreenCastNavBar::attachToSession(qint64 pid, const QString &deviceSerial,
     m_deviceSerial = deviceSerial.trimmed();
     m_topMostPreference = topMostPreference;
     m_hasLaunchPlacement = hasLaunchPlacement;
-    m_pollTimer.setInterval(kFollowIntervalMs);
     m_attachTimer.start();
     tryAttach(); // 窗口可能已经创建，立即尝试一次
 #else
@@ -431,6 +495,7 @@ void ScreenCastNavBar::detach()
 {
 #ifdef Q_OS_WIN
     captureCurrentGeometry();
+    stopWindowEvents();
 #endif
     persistPendingPlacement();
 #ifdef Q_OS_WIN
@@ -555,6 +620,12 @@ void ScreenCastNavBar::tryAttach()
     if (void *found = findCastWindow()) {
         m_attachTimer.stop();
         m_castHwnd = found;
+        auto events = std::make_unique<WindowEvents>();
+        if (events->start(this, static_cast<DWORD>(m_targetPid))) {
+            m_windowEvents = std::move(events);
+            m_followTimer.setSingleShot(true);
+            m_followTimer.setInterval(0);
+        }
         if (m_autoFitHwnd != found) {
             m_autoFitHwnd = found;
             // The first scrcpy window already applied its remembered layout before showing.
@@ -572,43 +643,41 @@ void ScreenCastNavBar::tryAttach()
 void ScreenCastNavBar::suspendPlacement()
 {
     if (isVisible()) hide();
-    if (m_pollTimer.interval() != kInactiveIntervalMs)
-        m_pollTimer.setInterval(kInactiveIntervalMs);
+    if (!m_windowEvents) m_followTimer.stop();
 }
 
-void ScreenCastNavBar::updatePlacement()
+void ScreenCastNavBar::stopWindowEvents()
 {
-    HWND cast = static_cast<HWND>(m_castHwnd);
-    if (!m_targetPid) {
+    m_windowEvents.reset();
+    m_followTimer.stop();
+    m_followTimer.setSingleShot(false);
+    m_followTimer.setInterval(kFallbackFollowIntervalMs);
+    m_checkStacking = false;
+    m_castDestroyed = false;
+    m_castVisible = false;
+    m_castCovered = false;
+}
+
+void ScreenCastNavBar::updatePlacement(bool checkStacking)
+{
+    if (!m_targetPid) return;
+    const HWND cast = static_cast<HWND>(m_castHwnd);
+    DWORD windowPid = 0;
+    const bool valid = cast && !m_castDestroyed && GetWindowThreadProcessId(cast, &windowPid)
+        && windowPid == static_cast<DWORD>(m_targetPid);
+    if (!valid) {
+        // scrcpy 退出、重建窗口或句柄被其他进程复用时，重新按进程查找。
+        m_castHwnd = nullptr;
+        m_autoFitHwnd = nullptr;
+        stopWindowEvents();
         if (isVisible()) hide();
-        return;
-    }
-    if (!cast) {
         m_pollTimer.stop();
         if (!m_attachTimer.isActive()) m_attachTimer.start();
-        if (isVisible()) hide();
         return;
     }
-    if (!IsWindow(cast)) {
-        // scrcpy 退出或重建窗口：重新按进程查找，避免导航条从此停在原地。
-        m_castHwnd = nullptr;
-        m_autoFitHwnd = nullptr;
-        if (isVisible()) hide();
-        m_pollTimer.stop();
-        m_attachTimer.start();
-        return;
-    }
-    DWORD windowPid = 0;
-    GetWindowThreadProcessId(cast, &windowPid);
-    if (windowPid != static_cast<DWORD>(m_targetPid)) {
-        // 窗口句柄被系统复用给其他进程：不能继续跟随。
-        m_castHwnd = nullptr;
-        m_autoFitHwnd = nullptr;
-        if (isVisible()) hide();
-        m_pollTimer.stop();
-        m_attachTimer.start();
-        return;
-    }
+    checkStacking = checkStacking || m_checkStacking || !m_castVisible;
+    m_checkStacking = false;
+    m_castVisible = false;
     if (!IsWindowVisible(cast) || IsIconic(cast) || isCloaked(cast)) {
         suspendPlacement();
         return;
@@ -636,19 +705,21 @@ void ScreenCastNavBar::updatePlacement()
     RECT client{};
     if (trackGeometry && GetClientRect(cast, &client))
         observeWindowGeometry(outerRect, fromNativeRect(client).size(), workArea, info.szDevice);
-    const bool castTopMost = syncCastTopMost(cast);
+    m_castVisible = true;
     HWND nav = reinterpret_cast<HWND>(winId());
-    if (isCastCovered(cast, nav, castRect, fromNativeRect(info.rcMonitor))) {
-        suspendPlacement();
-        if (hasTopMostStyle(nav) != castTopMost)
+    bool castTopMost = false;
+    if (checkStacking) {
+        castTopMost = syncCastTopMost(cast);
+        m_castCovered = isCastCovered(cast, nav, castRect, fromNativeRect(info.rcMonitor));
+        if (m_castCovered && hasTopMostStyle(nav) != castTopMost)
             setWindowTopMost(nav, castTopMost);
+    }
+    if (m_castCovered) {
+        suspendPlacement();
         return;
     }
     const QRect placement = computePlacement(castRect, workArea, physicalNavSize(cast, info));
-    // 恢复时使用本轮重新读取的工作区和 DPI 定位，再恢复连续跟随。
-    // 不缓存显示器信息，跨屏移动、缩放和显示设置变更仍逐帧生效。
-    if (m_pollTimer.interval() != kFollowIntervalMs)
-        m_pollTimer.setInterval(kFollowIntervalMs);
+    if (!m_windowEvents && !m_followTimer.isActive()) m_followTimer.start();
 
     // 位置全部走原生 SetWindowPos（物理像素），绕开 Qt 逻辑像素换算。
     if (!isVisible()) {
@@ -665,7 +736,7 @@ void ScreenCastNavBar::updatePlacement()
                      placement.width(), placement.height(),
                      SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER);
     }
-    raiseAboveCast(nav, cast, castTopMost);
+    if (checkStacking) raiseAboveCast(nav, cast, castTopMost);
 }
 
 bool ScreenCastNavBar::syncCastTopMost(void *castWindow)

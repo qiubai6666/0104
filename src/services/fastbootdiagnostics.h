@@ -1,16 +1,7 @@
 #ifndef FASTBOOTDIAGNOSTICS_H
 #define FASTBOOTDIAGNOSTICS_H
 
-#include <QDateTime>
-#include <QDir>
-#include <QFile>
-#include <QFileInfo>
-#include <QJsonDocument>
-#include <QJsonObject>
-#include <QMutex>
-#include <QMutexLocker>
 #include <QRegularExpression>
-#include <QStandardPaths>
 #include <QStringList>
 
 // Shared by polling and every flash entry point; no USB operations are performed here.
@@ -87,53 +78,9 @@ struct CommandTrace {
     QString reason, output;
 };
 
-inline QString logPath()
-{
-    const QString overridePath = qEnvironmentVariable("ORANGE_DEVICE_CHANNEL_LOG_PATH");
-    if (!overridePath.isEmpty()) return overridePath;
-    return QStandardPaths::writableLocation(QStandardPaths::AppLocalDataLocation)
-        + QStringLiteral("/logs/device-channel.log");
-}
-
-inline QStringList displayArguments(const QStringList &arguments)
-{
-    QStringList safe;
-    for (const QString &argument : arguments) {
-        // Local image and script locations are unnecessary for diagnosing transport.
-        safe.append(QFileInfo(argument).isAbsolute() ? QFileInfo(argument).fileName() : argument);
-    }
-    return safe;
-}
-
-inline void record(const CommandTrace &trace)
-{
-    static QMutex mutex;
-    QMutexLocker<QMutex> guard(&mutex);
-    const QString path = logPath();
-    if (!QDir().mkpath(QFileInfo(path).absolutePath())) return;
-    const qint64 limit = 2 * 1024 * 1024;
-    QByteArray output = trace.output.toUtf8();
-    if (output.size() > 16384)
-        output = output.left(8192) + "\n[output truncated]\n" + output.right(8192);
-    QJsonObject entry;
-    entry.insert(QStringLiteral("time"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
-    entry.insert(QStringLiteral("source"), trace.source);
-    entry.insert(QStringLiteral("serial"), trace.serial);
-    entry.insert(QStringLiteral("command"), displayArguments(trace.arguments).join(QLatin1Char(' ')));
-    entry.insert(QStringLiteral("pid"), double(trace.pid));
-    entry.insert(QStringLiteral("elapsedMs"), double(trace.elapsedMs));
-    entry.insert(QStringLiteral("exitCode"), trace.exitCode);
-    entry.insert(QStringLiteral("reason"), trace.reason);
-    entry.insert(QStringLiteral("output"), QString::fromUtf8(output));
-    const QByteArray line = QJsonDocument(entry).toJson(QJsonDocument::Compact) + '\n';
-    if (QFileInfo(path).size() + line.size() > limit) {
-        const QString previous = path + QStringLiteral(".1");
-        if (QFile::exists(previous) && !QFile::remove(previous)) return;
-        if (QFile::exists(path) && !QFile::rename(path, previous)) return;
-    }
-    QFile file(path);
-    if (file.open(QIODevice::WriteOnly | QIODevice::Append)) file.write(line);
-}
+void record(const CommandTrace &trace);
+// Wait for queued writes to finish. Call only when stopping producers or reading test logs.
+void flush();
 
 inline void recordEvent(const QString &source, const QString &serial, const QString &reason)
 {

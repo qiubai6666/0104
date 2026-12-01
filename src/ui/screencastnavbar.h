@@ -4,6 +4,7 @@
 #include <QWidget>
 #include <QTimer>
 #include <QVariantMap>
+#include <memory>
 #include <optional>
 
 class QPushButton;
@@ -61,9 +62,11 @@ private:
     void updatePinButton(bool topMost);
     void persistPendingPlacement();
 #ifdef Q_OS_WIN
+    class WindowEvents;
     void *findCastWindow() const;
     void tryAttach();
-    void updatePlacement();
+    void updatePlacement(bool checkStacking = true);
+    void stopWindowEvents();
     void suspendPlacement();
     // 每个新投屏窗口只适配一次：之后用户手动拖拽缩放不再被覆盖。
     void applyAutoFit(void *castWindow);
@@ -74,6 +77,12 @@ private:
     bool syncCastTopMost(void *castWindow);
     // 把导航条插到投屏窗口正上方：既不浮到无关应用之上，也不会被画面盖住。
     void raiseAboveCast(void *navWindow, void *castWindow, bool castTopMost);
+    std::unique_ptr<WindowEvents> m_windowEvents;
+    QTimer m_followTimer;
+    bool m_checkStacking = false;
+    bool m_castDestroyed = false;
+    bool m_castVisible = false;
+    bool m_castCovered = false;
 #endif
     QTimer m_attachTimer;
     QTimer m_pollTimer;

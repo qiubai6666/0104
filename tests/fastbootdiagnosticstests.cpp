@@ -1,5 +1,11 @@
 #include "fastbootdiagnostics.h"
 #include "deviceoperationlease.h"
+#include <QDateTime>
+#include <QDir>
+#include <QFileInfo>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QProcess>
 #include <QTemporaryDir>
 #include <QtTest>
 
@@ -70,6 +76,7 @@ private slots:
         trace.output = "AdbWriteEndpointSync failed (121)";
         record(trace);
         recordEvent("flash", "test-serial", "stopped-after-monitor-fault");
+        flush();
         QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
         const QJsonObject first = QJsonDocument::fromJson(file.readLine()).object();
         QCOMPARE(first["reason"].toString(), QString("usb-timeout-121"));
@@ -92,6 +99,7 @@ private slots:
         trace.source = "test"; trace.reason = "usb-timeout-121";
         trace.output = "first-error-121\n" + QString(40000, 'x') + "\nlast-output";
         record(trace);
+        flush();
         QVERIFY(QFileInfo::exists(path + ".1"));
         QVERIFY(QFileInfo(path).size() < 40000);
         QFile file(path); QVERIFY(file.open(QIODevice::ReadOnly));
@@ -99,6 +107,32 @@ private slots:
         QVERIFY(output.startsWith("first-error-121"));
         QVERIFY(output.endsWith("last-output"));
         QVERIFY(output.contains("truncated"));
+    }
+    void drainsOnExitAndKeepsThePathAndOrderOfEachEvent() {
+        QTemporaryDir directory(QDir::tempPath() + "/fastboot-log-exit-XXXXXX");
+        QVERIFY(directory.isValid());
+        const QString firstPath = directory.filePath("first/device-channel.log");
+        const QString secondPath = directory.filePath("second/device-channel.log");
+        QProcess child;
+        const QDateTime before = QDateTime::currentDateTimeUtc();
+        child.start(QCoreApplication::applicationFilePath(), {"--record-on-exit", firstPath, secondPath});
+        QVERIFY2(child.waitForFinished(10000), qPrintable(child.errorString()));
+        QCOMPARE(child.exitStatus(), QProcess::NormalExit);
+        QCOMPARE(child.exitCode(), 0);
+        const QDateTime after = QDateTime::currentDateTimeUtc();
+
+        for (const QString &path : {firstPath, secondPath}) {
+            QFile file(path);
+            QVERIFY(file.open(QIODevice::ReadOnly));
+            for (int reason = path == firstPath ? 0 : 1; reason < 128; reason += 2) {
+                const auto entry = QJsonDocument::fromJson(file.readLine()).object();
+                QCOMPARE(entry.value("reason").toString(), QString::number(reason));
+                const auto time = QDateTime::fromString(entry.value("time").toString(), Qt::ISODateWithMs);
+                QVERIFY(time.isValid());
+                QVERIFY(time >= before && time <= after);
+            }
+            QVERIFY(file.atEnd());
+        }
     }
     void commandCheckIsSharedAndKindAware() {
         DeviceOperationLease::setCommandCheck([](DeviceOperationLease::OperationKind kind) {
@@ -109,5 +143,18 @@ private slots:
         QVERIFY(DeviceOperationLease::commandError(DeviceOperationLease::OperationKind::Generic).isEmpty());
     }
 };
-QTEST_GUILESS_MAIN(FastbootDiagnosticsTests)
+int main(int argc, char **argv)
+{
+    QCoreApplication application(argc, argv);
+    const QStringList arguments = application.arguments();
+    if (arguments.size() == 4 && arguments[1] == "--record-on-exit") {
+        for (int reason = 0; reason < 128; ++reason) {
+            qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", arguments[2 + (reason % 2)].toUtf8());
+            recordEvent("test", "serial", QString::number(reason));
+        }
+        return 0;
+    }
+    FastbootDiagnosticsTests tests;
+    return QTest::qExec(&tests, argc, argv);
+}
 #include "fastbootdiagnosticstests.moc"
