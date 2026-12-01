@@ -12,5 +12,6 @@ HEADERS += \
     $$PWD/../services/visualflashtable.h \
     $$PWD/../services/visualflashservice.h \
     $$PWD/partitiontablemodel.h \
+    $$PWD/visualflashpartitiondelegate.h \
     $$PWD/visualflashwindow.h
 HEADERS *= $$PWD/log-update-buffer.h

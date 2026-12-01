@@ -636,9 +636,101 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
         QStringLiteral("VisualFlashBackupAllButton"));
     QVERIFY(backupAll);
     QVERIFY(backupAll->isEnabled());
-    const QModelIndex checkIndex = table->model()->index(0, PartitionTableModel::SelectColumn);
-    QVERIFY(table->model()->setData(checkIndex, Qt::Checked, Qt::CheckStateRole));
-    QCOMPARE(table->model()->data(checkIndex, Qt::CheckStateRole).toInt(), int(Qt::Checked));
+
+    auto *workspace = repair.toolWorkspace;
+    auto *contentView = static_cast<ScaledWindowContent *>(
+        workspace->findChild<QGraphicsView *>("scaledWindowView"));
+    QVERIFY(contentView);
+    QVERIFY(QTest::qWaitForWindowExposed(workspace));
+    const auto clickContent = [contentView, workspace](QWidget *widget, const QPoint &point) {
+        QTest::mouseClick(contentView->viewport(), Qt::LeftButton, Qt::NoModifier,
+            contentView->viewport()->mapFrom(workspace, contentView->mapFromContent(widget, point)));
+    };
+    auto *headerCheck = table->horizontalHeader()->findChild<QCheckBox *>(
+        QStringLiteral("VisualFlashSelectVisibleHeader"));
+    QVERIFY(headerCheck);
+    QVERIFY(headerCheck->isVisible());
+    QCOMPARE(headerCheck->checkState(), Qt::Unchecked);
+
+    const int bootRow = first->m_model->rowOf(QStringLiteral("boot_a"));
+    QVERIFY(bootRow >= 0);
+    const auto proxyIndex = [first, bootRow](int column) {
+        return first->m_proxy->mapFromSource(first->m_model->index(bootRow, column));
+    };
+    const QRect checkCell = table->visualRect(proxyIndex(PartitionTableModel::SelectColumn));
+    const QRect nameCell = table->visualRect(proxyIndex(PartitionTableModel::NameColumn));
+    QVERIFY(table->viewport()->rect().contains(checkCell));
+    QVERIFY(table->viewport()->rect().contains(nameCell));
+
+    // Exercise the whole click area through the same scaled view used by the tool workspace.
+    clickContent(table->viewport(), QPoint(checkCell.left() + 3, checkCell.center().y()));
+    QVERIFY(first->m_model->entryAt(bootRow).selected);
+    QCOMPARE(headerCheck->checkState(), Qt::PartiallyChecked);
+    clickContent(table->viewport(), QPoint(nameCell.right() - 3, nameCell.center().y()));
+    QVERIFY(!first->m_model->entryAt(bootRow).selected);
+    QTest::keyClick(contentView, Qt::Key_Space);
+    QVERIFY(first->m_model->entryAt(bootRow).selected);
+    QCOMPARE(headerCheck->checkState(), Qt::PartiallyChecked);
+
+    auto *search = first->findChild<QLineEdit *>(QStringLiteral("VisualFlashSearchEdit"));
+    auto *selectAll = first->findChild<QPushButton *>(QStringLiteral("VisualFlashSelectAllButton"));
+    auto *clearSelection =
+        first->findChild<QPushButton *>(QStringLiteral("VisualFlashClearSelectionButton"));
+    QVERIFY(search);
+    QVERIFY(selectAll);
+    QVERIFY(clearSelection);
+    search->setText(QStringLiteral("system"));
+    QCOMPARE(table->model()->rowCount(), 1);
+    QCOMPARE(headerCheck->checkState(), Qt::Unchecked);
+    const int systemRow = first->m_model->rowOf(QStringLiteral("system"));
+    QVERIFY(systemRow >= 0);
+
+    clickContent(headerCheck, QPoint(3, headerCheck->height() / 2));
+    QVERIFY(first->m_model->entryAt(systemRow).selected);
+    QVERIFY(first->m_model->entryAt(bootRow).selected);
+    QCOMPARE(headerCheck->checkState(), Qt::Checked);
+    clickContent(selectAll, selectAll->rect().center());
+    QVERIFY(!first->m_model->entryAt(systemRow).selected);
+    QVERIFY(first->m_model->entryAt(bootRow).selected);
+    QCOMPARE(headerCheck->checkState(), Qt::Unchecked);
+
+    clickContent(headerCheck, QPoint(3, headerCheck->height() / 2));
+    QCOMPARE(first->m_model->selectedCount(), 2);
+    clickContent(clearSelection, clearSelection->rect().center());
+    QCOMPARE(first->m_model->selectedCount(), 0);
+    QCOMPARE(headerCheck->checkState(), Qt::Unchecked);
+
+    auto *logPanel = first->findChild<QWidget *>(QStringLiteral("VisualFlashLogPanel"));
+    auto *log = first->findChild<QPlainTextEdit *>(QStringLiteral("VisualFlashLogTextBox"));
+    auto *logToggle = first->findChild<QPushButton *>(QStringLiteral("VisualFlashLogToggleButton"));
+    QVERIFY(logPanel);
+    QVERIFY(log);
+    QVERIFY(logToggle);
+    QVERIFY(logToggle->isVisible());
+    QVERIFY(log->isHidden());
+
+    const QSize compactSize = contentView->content()->size();
+    contentView->resizeContent(QSize(1180, compactSize.height()));
+    QTRY_VERIFY(log->isVisible());
+    QVERIFY(logToggle->isHidden());
+    const auto pageRect = [first](QWidget *widget) {
+        return QRect(widget->mapTo(first, QPoint(0, 0)), widget->size());
+    };
+    QTRY_VERIFY(pageRect(logPanel).left() > pageRect(table).right());
+    const QString snapshots = qEnvironmentVariable("ORANGE_UI_SNAPSHOT_DIR");
+    if (!snapshots.isEmpty() && QGuiApplication::platformName() == QStringLiteral("windows")) {
+        QVERIFY(QDir().mkpath(snapshots));
+        QVERIFY(workspace->grab().save(snapshots + "/visual-flash-wide.png"));
+    }
+
+    contentView->resizeContent(compactSize);
+    QTRY_VERIFY(logToggle->isVisible());
+    QVERIFY(log->isHidden());
+    QTRY_VERIFY(pageRect(logPanel).top() > pageRect(table).bottom());
+    clickContent(logToggle, logToggle->rect().center());
+    QVERIFY(log->isVisible());
+    clickContent(logToggle, logToggle->rect().center());
+    QVERIFY(log->isHidden());
 
     // operation 是 first 的子对象，必须在其作用域结束后再销毁窗口，
     // 否则 deleteChildren 会重复释放栈上的 QObject。

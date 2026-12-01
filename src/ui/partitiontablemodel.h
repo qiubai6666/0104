@@ -45,6 +45,7 @@ public:
     int rowOf(const QString &name) const;
 
     void setAllSelected(bool selected);
+    void setRowsSelected(const QVector<int> &sourceRows, bool selected);
     void setProtectPartitions(bool protect);
     bool protectPartitions() const { return m_protectPartitions; }
     bool setImage(int row, const QString &path);

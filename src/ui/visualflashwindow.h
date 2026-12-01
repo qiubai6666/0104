@@ -10,11 +10,13 @@
 #include <QWidget>
 
 class QCheckBox;
+class QBoxLayout;
 class QLabel;
 class QLineEdit;
 class QPlainTextEdit;
 class QProgressBar;
 class QPushButton;
+class QResizeEvent;
 class QTableView;
 class PartitionFilterProxy;
 class PartitionTableModel;
@@ -36,11 +38,16 @@ public:
 protected:
     void showEvent(QShowEvent *event) override;
     void hideEvent(QHideEvent *event) override;
+    void resizeEvent(QResizeEvent *event) override;
     void closeEvent(QCloseEvent *event) override;
 
 private:
     friend class DeviceOperationTests;
     void setupUi();
+    void setupPartitionTable(QWidget *parent);
+    void updateLogLayout();
+    void setProgressStatus(const QString &status);
+    void resetProgress();
     void updateMonitoringReference();
     void updateDeviceCard();
     void updateSummary();
@@ -63,7 +70,7 @@ private:
     bool validateSnapshot(const VisualFlash::TableSnapshot &snapshot, quint64 generation);
     void onServiceFinished(bool success, const QString &summary);
     QVector<VisualFlash::PartitionEntry> selectedItems() const;
-    bool allVisibleSelected() const;
+    Qt::CheckState visibleCheckState() const;
     void setVisibleSelection(bool selected);
 
     VisualFlashService *m_service = nullptr;
@@ -74,25 +81,38 @@ private:
     QTableView *m_table = nullptr;
     QLineEdit *m_search = nullptr;
     QCheckBox *m_protect = nullptr;
+    QCheckBox *m_selectHeader = nullptr;
     QPushButton *m_refresh = nullptr;
     QPushButton *m_reload = nullptr;
     QPushButton *m_selectAll = nullptr;
     QPushButton *m_clearSelection = nullptr;
+    QPushButton *m_clearLog = nullptr;
     QPushButton *m_write = nullptr;
     QPushButton *m_erase = nullptr;
     QPushButton *m_readback = nullptr;
     QPushButton *m_backupAll = nullptr;
     QPushButton *m_stop = nullptr;
     QLabel *m_deviceName = nullptr;
+    QLabel *m_deviceSerial = nullptr;
     QLabel *m_modeBadge = nullptr;
     QLabel *m_slotLabel = nullptr;
     QLabel *m_unlockLabel = nullptr;
     QLabel *m_summary = nullptr;
+    QLabel *m_selectedDetails = nullptr;
+    QLabel *m_partitionCount = nullptr;
+    QLabel *m_tableHint = nullptr;
+    QLabel *m_boundCount = nullptr;
     QLabel *m_warning = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_progressInfo = nullptr;
+    QLabel *m_percent = nullptr;
     QProgressBar *m_progress = nullptr;
     QPlainTextEdit *m_log = nullptr;
+    QBoxLayout *m_workspaceLayout = nullptr;
+    QBoxLayout *m_footerActions = nullptr;
+    QWidget *m_logPanel = nullptr;
+    QPushButton *m_logToggle = nullptr;
+    bool m_compactLogExpanded = false;
     LogUpdateBuffer *m_logUpdates = nullptr;
 
     QHash<QString, QTextBlock> m_stepBlocks;

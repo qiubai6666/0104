@@ -29,6 +29,16 @@ QColor statusColor(VisualFlash::RowStatus status)
     return QColor(QStringLiteral("#475569"));
 }
 
+QString protectionHint(const VisualFlash::PartitionEntry &entry)
+{
+    if (entry.hardBlocked) {
+        return VisualFlash::frpPartition(entry.name)
+                   ? QStringLiteral("该分区不允许写入，仅可回读或擦除（擦除需二次确认）。")
+                   : QStringLiteral("该分区受保护，仅允许回读。");
+    }
+    return QStringLiteral("保护分区：关闭「保护分区」后才能写入或擦除。");
+}
+
 }  // namespace
 
 PartitionTableModel::PartitionTableModel(QObject *parent)
@@ -51,6 +61,7 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
     if (!index.isValid() || index.row() < 0 || index.row() >= m_entries.size())
         return QVariant();
     const VisualFlash::PartitionEntry &entry = m_entries.at(index.row());
+    const bool protectedPartition = entry.hardBlocked || (entry.softProtected && m_protectPartitions);
 
     switch (role) {
     case Qt::CheckStateRole:
@@ -65,12 +76,17 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         case SlotColumn:   return entry.slot.isEmpty() ? QStringLiteral("-") : entry.slot;
         case ImageColumn:
             return entry.imagePath.isEmpty()
-                       ? QStringLiteral("双击选择镜像")
+                       ? QStringLiteral("选择镜像")
                        : QFileInfo(entry.imagePath).fileName();
-        case StatusColumn: return VisualFlash::rowStatusText(entry.status);
+        case StatusColumn:
+            return entry.status == VisualFlash::RowStatus::Idle && protectedPartition
+                       ? QStringLiteral("受保护") : VisualFlash::rowStatusText(entry.status);
         default: break;
         }
         return QVariant();
+    case Qt::AccessibleTextRole:
+        if (index.column() == SelectColumn) return QStringLiteral("选择分区 %1").arg(entry.name);
+        break;
     case Qt::TextAlignmentRole:
         if (index.column() == SizeColumn)
             return int(Qt::AlignRight | Qt::AlignVCenter);
@@ -78,11 +94,11 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
             return int(Qt::AlignHCenter | Qt::AlignVCenter);
         return int(Qt::AlignLeft | Qt::AlignVCenter);
     case Qt::ForegroundRole:
-        if (index.column() == StatusColumn) return QBrush(statusColor(entry.status));
-        if (index.column() == SelectColumn && entry.hardBlocked)
-            return QBrush(QColor(QStringLiteral("#94A3B8")));
-        if (index.column() == ImageColumn && entry.imagePath.isEmpty())
-            return QBrush(QColor(QStringLiteral("#94A3B8")));
+        if (index.column() == StatusColumn) {
+            if (entry.status == VisualFlash::RowStatus::Idle && protectedPartition)
+                return QBrush(AppTheme::AmberInk);
+            return QBrush(statusColor(entry.status));
+        }
         return QVariant();
     case Qt::FontRole:
         if (index.column() == NameColumn) {
@@ -92,25 +108,22 @@ QVariant PartitionTableModel::data(const QModelIndex &index, int role) const
         }
         return QVariant();
     case Qt::ToolTipRole:
-        if (index.column() == SelectColumn || index.column() == StatusColumn) {
-            if (!entry.note.isEmpty()) return entry.note;
-            if (entry.hardBlocked)
-                return VisualFlash::frpPartition(entry.name)
-                           ? QStringLiteral("该分区不允许写入，仅可回读或擦除（擦除需二次确认）。")
-                           : QStringLiteral("该分区受保护，仅允许回读。");
-            if (entry.softProtected)
-                return QStringLiteral("保护分区：关闭「保护分区」后才能写入或擦除。");
-            return QVariant();
-        }
-        if (index.column() == NameColumn) {
-            QString tip = entry.blockPath;
-            if (!entry.note.isEmpty()) tip += QLatin1Char('\n') + entry.note;
-            return tip;
+        if (index.column() == SelectColumn || index.column() == NameColumn || index.column() == StatusColumn) {
+            QString tip = index.column() == NameColumn ? entry.blockPath : QString();
+            QString detail = entry.note;
+            if (entry.status == VisualFlash::RowStatus::Idle && entry.softProtected && !protectedPartition)
+                detail.clear();
+            if (detail.isEmpty() && protectedPartition) detail = protectionHint(entry);
+            if (!detail.isEmpty()) {
+                if (!tip.isEmpty()) tip += QLatin1Char('\n');
+                tip += detail;
+            }
+            return tip.isEmpty() ? QVariant() : QVariant(tip);
         }
         if (index.column() == ImageColumn) {
             return entry.imagePath.isEmpty()
-                       ? QStringLiteral("双击选择要写入的镜像文件。")
-                       : entry.imagePath;
+                       ? QStringLiteral("点击为 %1 选择镜像文件。").arg(entry.name)
+                       : QStringLiteral("点击更换镜像\n%1").arg(entry.imagePath);
         }
         return QVariant();
     case LogicalRole:
@@ -152,7 +165,7 @@ bool PartitionTableModel::setData(const QModelIndex &index, const QVariant &valu
         if (entry.selected == selected) return false;
         entry.selected = selected;
         emit dataChanged(this->index(index.row(), SelectColumn),
-                         this->index(index.row(), NameColumn), {Qt::CheckStateRole, Qt::FontRole});
+                         this->index(index.row(), StatusColumn), {Qt::CheckStateRole, Qt::FontRole});
         emit selectionChanged();
         return true;
     }
@@ -209,7 +222,23 @@ void PartitionTableModel::setAllSelected(bool selected)
 {
     if (m_entries.isEmpty()) return;
     for (VisualFlash::PartitionEntry &entry : m_entries) entry.selected = selected;
-    emit dataChanged(index(0, SelectColumn), index(m_entries.size() - 1, NameColumn),
+    emit dataChanged(index(0, SelectColumn), index(m_entries.size() - 1, StatusColumn),
+                     {Qt::CheckStateRole, Qt::FontRole});
+    emit selectionChanged();
+}
+
+void PartitionTableModel::setRowsSelected(const QVector<int> &sourceRows, bool selected)
+{
+    int firstChanged = rowCount();
+    int lastChanged = -1;
+    for (int row : sourceRows) {
+        if (row < 0 || row >= rowCount() || m_entries[row].selected == selected) continue;
+        m_entries[row].selected = selected;
+        firstChanged = qMin(firstChanged, row);
+        lastChanged = qMax(lastChanged, row);
+    }
+    if (lastChanged < 0) return;
+    emit dataChanged(index(firstChanged, SelectColumn), index(lastChanged, StatusColumn),
                      {Qt::CheckStateRole, Qt::FontRole});
     emit selectionChanged();
 }
@@ -218,8 +247,10 @@ void PartitionTableModel::setProtectPartitions(bool protect)
 {
     if (m_protectPartitions == protect) return;
     m_protectPartitions = protect;
-    emit dataChanged(index(0, SelectColumn), index(m_entries.size() - 1, StatusColumn),
-                     {Qt::ToolTipRole});
+    if (!m_entries.isEmpty()) {
+        emit dataChanged(index(0, SelectColumn), index(m_entries.size() - 1, StatusColumn),
+                         {Qt::DisplayRole, Qt::ForegroundRole, Qt::ToolTipRole});
+    }
     emit selectionChanged();
 }
 

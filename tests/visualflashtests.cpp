@@ -626,7 +626,7 @@ void VisualFlashTests::modelTracksSelectionAndStatus()
     QCOMPARE(model.index(1, PartitionTableModel::ImageColumn)
                  .data(Qt::DisplayRole)
                  .toString(),
-             QStringLiteral("双击选择镜像"));
+             QStringLiteral("选择镜像"));
     model.setData(model.index(0, PartitionTableModel::SelectColumn), Qt::Checked,
                   Qt::CheckStateRole);
     QCOMPARE(model.boundCount(), 1);
