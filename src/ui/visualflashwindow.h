@@ -18,6 +18,7 @@ class QProgressBar;
 class QPushButton;
 class QResizeEvent;
 class QTableView;
+class QTimer;
 class PartitionFilterProxy;
 class PartitionTableModel;
 class VisualFlashService;
@@ -49,10 +50,11 @@ private:
     void setProgressStatus(const QString &status);
     void resetProgress();
     void updateMonitoringReference();
+    void onDeviceChanged();
     void updateDeviceCard();
     void updateSummary();
     void updateActions();
-    void readTable();
+    void scheduleTableRead();
     void autoReadTable();
     void appendLog(const QString &text);
     void beginStep(const QString &partition, const QString &action);
@@ -83,7 +85,6 @@ private:
     QCheckBox *m_protect = nullptr;
     QCheckBox *m_selectHeader = nullptr;
     QPushButton *m_refresh = nullptr;
-    QPushButton *m_reload = nullptr;
     QPushButton *m_selectAll = nullptr;
     QPushButton *m_clearSelection = nullptr;
     QPushButton *m_clearLog = nullptr;
@@ -102,7 +103,6 @@ private:
     QLabel *m_partitionCount = nullptr;
     QLabel *m_tableHint = nullptr;
     QLabel *m_boundCount = nullptr;
-    QLabel *m_warning = nullptr;
     QLabel *m_status = nullptr;
     QLabel *m_progressInfo = nullptr;
     QLabel *m_percent = nullptr;
@@ -120,10 +120,13 @@ private:
     quint64 m_snapshotGeneration = 0;
     QString m_readbackDirectory;
     QString m_backupDirectory;
-    bool m_autoReadDone = false;
     DeviceManager::MonitoringLease m_monitoring;
+    QTimer *m_tableReadTimer = nullptr;
+    QString m_detectedSerial;
+    DeviceManager::DeviceMode m_detectedMode = DeviceManager::None;
+    bool m_tableReadPending = false;
     bool m_tableRead = false;
-    int m_autoReadAttempts = 0;
+    bool m_readTargetChanged = false;
 };
 
 #endif  // VISUALFLASHWINDOW_H

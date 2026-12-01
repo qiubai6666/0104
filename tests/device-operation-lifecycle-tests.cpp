@@ -289,7 +289,6 @@ void DeviceOperationTests::hiddenVisualFlashDefersAutomaticRead()
     QCOMPARE(manager->m_fullModeRefCount, 0);
     QTest::qWait(250);
     QVERIFY(!window.isBusy());
-    QVERIFY(!window.m_autoReadDone);
     QCOMPARE(window.m_model->rowCount(), 0);
     window.show();
     QTRY_COMPARE_WITH_TIMEOUT(window.m_model->rowCount(), 3, 5000);

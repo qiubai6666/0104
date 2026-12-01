@@ -5,7 +5,6 @@ using namespace DeviceOperationTestSupport;
 void DeviceOperationTests::visualFlashLogKeepsPartitionResultsInOrder()
 {
     VisualFlashWindow window;
-    window.m_autoReadDone = true;
     window.show();
     auto *service = window.m_service;
     emit service->log(QStringLiteral("before steps"));

@@ -593,7 +593,7 @@ void DeviceOperationTests::xiaomiMenuAndSingleWindow()
 
 void DeviceOperationTests::visualFlashMenuAndSingleWindow()
 {
-    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "none"));
     RepairWindow repair;
     QCOMPARE(repair.buttons.size(), 8);
     QCOMPARE(repair.buttons[RepairWindow::VisualFlash]->text(), QString("可视刷写"));
@@ -616,8 +616,12 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
                             .arg(table->horizontalHeader()->length())
                             .arg(table->viewport()->width())));
 
-    // 自动读表走伪 adb 的分区表输出；勾选后模型必须能读回 Checked。
-    QTRY_VERIFY_WITH_TIMEOUT(table->model()->rowCount() == 3, 5000);
+    auto *manager = DeviceManager::instance();
+    QCOMPARE(manager->currentMode(), DeviceManager::None);
+    QCOMPARE(table->model()->rowCount(), 0);
+    QVERIFY(!first->findChild<QPushButton *>(QStringLiteral("VisualFlashReadTableButton")));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 3, 5000);
     QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
 
     bool systemMounted = false;
@@ -706,6 +710,11 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     QVERIFY(logPanel);
     QVERIFY(log);
     QVERIFY(logToggle);
+    QVERIFY(!first->findChild<QLabel *>(QStringLiteral("VisualFlashWarningLabel")));
+    const QString readTableLog = log->toPlainText();
+    QVERIFY(readTableLog.contains(QStringLiteral("提示：已忽略 2 个非分区条目：slot_metadata、sda")));
+    QVERIFY(readTableLog.contains(
+        QStringLiteral("提示：检测到 1 个分区正在挂载使用（ADB 模式下不可写入/擦除）：system")));
     QVERIFY(logToggle->isVisible());
     QVERIFY(log->isHidden());
 
@@ -731,6 +740,27 @@ void DeviceOperationTests::visualFlashMenuAndSingleWindow()
     QVERIFY(log->isVisible());
     clickContent(logToggle, logToggle->rect().center());
     QVERIFY(log->isHidden());
+
+    search->clear();
+    QVERIFY(putFile(fixturePath + "/mode.txt", "none"));
+    QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::None, 5000);
+    QTRY_COMPARE_WITH_TIMEOUT(table->model()->rowCount(), 0, 5000);
+    QVERIFY(putFile(fixturePath + "/serial.txt", "replacement-device"));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "adb"));
+    QTRY_COMPARE_WITH_TIMEOUT(first->m_snapshot.serial, QStringLiteral("replacement-device"), 5000);
+    QCOMPARE(table->model()->rowCount(), 3);
+    QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
+
+    QVERIFY(putFile(fixturePath + "/getvar-all-output.txt",
+                    "(bootloader) product: mock\n"
+                    "(bootloader) partition-size:vendor_a: 0x1000\n"
+                    "Finished. Total time: 0.1s\n"));
+    QVERIFY(putFile(fixturePath + "/mode.txt", "fastboot"));
+    QTRY_VERIFY_WITH_TIMEOUT(first->m_snapshot.mode.startsWith(QStringLiteral("Fastboot")), 10000);
+    QCOMPARE(first->m_snapshot.serial, QStringLiteral("replacement-device"));
+    QCOMPARE(table->model()->rowCount(), 1);
+    QCOMPARE(first->m_model->entryAt(0).name, QStringLiteral("vendor_a"));
+    QTRY_VERIFY_WITH_TIMEOUT(!first->isBusy(), 5000);
 
     // operation 是 first 的子对象，必须在其作用域结束后再销毁窗口，
     // 否则 deleteChildren 会重复释放栈上的 QObject。

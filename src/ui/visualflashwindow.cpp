@@ -3,8 +3,10 @@
 #include "log-update-buffer.h"
 
 #include "devicemanager.h"
+#include "deviceoperationlease.h"
 #include "elidedlabel.h"
 #include "partitiontablemodel.h"
+#include "processmanager.h"
 #include "uihelper.h"
 #include "visualflashpartitiondelegate.h"
 #include "visualflashservice.h"
@@ -195,10 +197,6 @@ QString visualFlashStyle()
             color:${accentStrong}; background:#EBF3FF; padding:3px 8px;
             border-radius:5px; font-weight:700;
         }
-        QLabel[role="warning"] {
-            color:#80540D; background:#FFF3DA; border:1px solid #EFD7A5;
-            border-radius:6px; padding:6px 9px;
-        }
         QLineEdit#VisualFlashSearchEdit {
             min-height:19px; padding:5px 5px 5px 3px; color:#294560;
             border:1px solid #D9E4F0; border-radius:6px; background:#F5F8FC;
@@ -222,7 +220,6 @@ QString visualFlashStyle()
         QPushButton[tone="quiet"]:hover:enabled, QPushButton[tone="quiet"]:focus:enabled {
             background:#EAF2FC; border-color:#BCD3F1; color:${accentStrong};
         }
-        QPushButton[tone="soft"] { color:${accentStrong}; background:#EBF3FF; border-color:#D7E7FD; }
         QPushButton[tone="primary"] { color:#FFFFFF; background:${accentStrong}; border-color:${accentStrong}; }
         QPushButton[tone="primary"]:hover:enabled { color:#FFFFFF; background:#1955AD; border-color:#1955AD; }
         QPushButton[tone="primary"]:focus:enabled { border-color:#8FB8FC; }
@@ -287,6 +284,9 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
     m_model = new PartitionTableModel(this);
     m_proxy = new PartitionFilterProxy(this);
     m_proxy->setSourceModel(m_model);
+    m_tableReadTimer = new QTimer(this);
+    m_tableReadTimer->setSingleShot(true);
+    connect(m_tableReadTimer, &QTimer::timeout, this, &VisualFlashWindow::autoReadTable);
 
     setupUi();
     updateDeviceCard();
@@ -294,7 +294,13 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
     updateActions();
 
     connect(m_service, &VisualFlashService::log, this, &VisualFlashWindow::appendLog);
-    connect(m_service, &VisualFlashService::tableReady, this, &VisualFlashWindow::applyTable);
+    connect(m_service, &VisualFlashService::tableReady, this,
+            [this](const VisualFlash::TableSnapshot &table) {
+        const auto mode = table.mode == QStringLiteral("ADB") ? DeviceManager::ADB
+                                                               : DeviceManager::Fastboot;
+        if (!m_readTargetChanged && table.serial == m_detectedSerial && mode == m_detectedMode)
+            applyTable(table);
+    });
     connect(m_service, &VisualFlashService::itemStarted, this, &VisualFlashWindow::beginStep);
     connect(m_service, &VisualFlashService::itemFinished, this,
             [this](const QString &partition, bool success, const QString &detail) {
@@ -327,24 +333,15 @@ VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
     connect(m_service, &VisualFlashService::finished, this,
             &VisualFlashWindow::onServiceFinished);
 
-    connect(DeviceManager::instance(), &DeviceManager::deviceModeChanged, this,
-            [this](DeviceManager::DeviceMode mode) {
-        updateDeviceCard();
-        if (m_service->isBusy()) return;
-        const bool wasAdb = m_snapshot.mode == QStringLiteral("ADB");
-        if (!m_snapshot.partitions.isEmpty() && wasAdb != (mode == DeviceManager::ADB))
-            resetTable(QStringLiteral("设备模式已变化，分区表已清空，请重新读取。"));
-        updateActions();
+    auto *manager = DeviceManager::instance();
+    connect(manager, &DeviceManager::deviceModeChanged, this, &VisualFlashWindow::onDeviceChanged);
+    connect(manager, &DeviceManager::deviceListChanged, this, &VisualFlashWindow::onDeviceChanged);
+    connect(manager, &DeviceManager::deviceSelectionChanged, this, &VisualFlashWindow::onDeviceChanged);
+    connect(DeviceOperationLease::instance(), &DeviceOperationLease::changed, this, [this](bool held) {
+        if (!held) scheduleTableRead();
     });
-    connect(DeviceManager::instance(), &DeviceManager::deviceListChanged, this,
-            [this] { updateDeviceCard(); });
-    connect(DeviceManager::instance(), &DeviceManager::deviceSelectionChanged, this,
-            [this](const QString &serial) {
-        updateDeviceCard();
-        if (!m_service->isBusy() && !m_snapshot.serial.isEmpty() &&
-            serial != m_snapshot.serial)
-            resetTable(QStringLiteral("目标设备已切换，分区表已清空，请重新读取。"));
-    });
+    connect(ProcessManager::events(), &ProcessManager::deviceProcessesChanged,
+            this, &VisualFlashWindow::scheduleTableRead);
 }
 
 VisualFlashWindow::~VisualFlashWindow()
@@ -416,10 +413,8 @@ void VisualFlashWindow::setupUi()
     deviceLayout->addSpacing(6);
     m_refresh = button(QStringLiteral("刷新设备"), "VisualFlashRefreshButton", "quiet");
     setMenuIcon(m_refresh, QStringLiteral("refresh"), secondary);
-    m_reload = button(QStringLiteral("读取分区表"), "VisualFlashReadTableButton", "soft");
-    setMenuIcon(m_reload, QStringLiteral("hard-drive"), accent);
+    m_refresh->setToolTip(QStringLiteral("刷新设备状态并重新读取分区表。"));
     deviceLayout->addWidget(m_refresh);
-    deviceLayout->addWidget(m_reload);
     root->addWidget(device);
 
     m_workspaceLayout = new QBoxLayout(QBoxLayout::TopToBottom);
@@ -510,12 +505,6 @@ void VisualFlashWindow::setupUi()
     m_workspaceLayout->addWidget(m_logPanel);
     root->addLayout(m_workspaceLayout, 1);
 
-    m_warning = label(QString(), "warning", this);
-    m_warning->setObjectName(QStringLiteral("VisualFlashWarningLabel"));
-    m_warning->setWordWrap(true);
-    m_warning->hide();
-    root->addWidget(m_warning);
-
     auto *footer = new QFrame(this);
     footer->setObjectName(QStringLiteral("VisualFlashFooter"));
     auto *footerLayout = new QVBoxLayout(footer);
@@ -529,7 +518,7 @@ void VisualFlashWindow::setupUi()
     m_status = new ElidedLabel(progressStrip);
     m_status->setObjectName(QStringLiteral("VisualFlashStatusLabel"));
     m_status->setProperty("role", QStringLiteral("deviceValue"));
-    setProgressStatus(QStringLiteral("准备就绪"));
+    setProgressStatus(QStringLiteral("等待单台已授权设备"));
     m_status->setMinimumWidth(102);
     progressRow->addWidget(m_status, 1);
 
@@ -594,10 +583,12 @@ void VisualFlashWindow::setupUi()
 
     connect(m_refresh, &QPushButton::clicked, this, [this] {
         DeviceManager::instance()->refreshDevices();
-        updateDeviceCard();
         appendLog(QStringLiteral("已请求刷新设备列表。"));
+        if (!m_detectedSerial.isEmpty()) {
+            m_tableReadPending = true;
+            scheduleTableRead();
+        }
     });
-    connect(m_reload, &QPushButton::clicked, this, &VisualFlashWindow::readTable);
     connect(m_search, &QLineEdit::textChanged, this,
             [this](const QString &text) {
                 m_proxy->setSearchText(text);
@@ -767,6 +758,29 @@ void VisualFlashWindow::setVisibleSelection(bool selected)
     m_model->setRowsSelected(sourceRows, selected);
 }
 
+void VisualFlashWindow::onDeviceChanged()
+{
+    auto *manager = DeviceManager::instance();
+    const QString serial = manager->uniqueDeviceSerial();
+    const auto mode = manager->currentMode();
+    if (serial != m_detectedSerial || mode != m_detectedMode) {
+        m_detectedSerial = serial;
+        m_detectedMode = mode;
+        m_tableReadPending = !serial.isEmpty();
+        if (m_tableRead) m_readTargetChanged = true;
+        if (!m_snapshot.serial.isEmpty())
+            resetTable(QStringLiteral("目标设备或连接状态已变化，已清空分区表。"));
+        if (!isBusy()) {
+            resetProgress();
+            setProgressStatus(m_tableReadPending ? QStringLiteral("等待自动读取分区表…")
+                                                 : QStringLiteral("等待单台已授权设备"));
+        }
+        scheduleTableRead();
+    }
+    updateDeviceCard();
+    updateActions();
+}
+
 void VisualFlashWindow::updateDeviceCard()
 {
     DeviceManager *manager = DeviceManager::instance();
@@ -833,7 +847,7 @@ void VisualFlashWindow::updateSummary()
         if (visibleSelected < count)
             hint += QStringLiteral(" · %1 个已选项在筛选结果外").arg(count - visibleSelected);
     } else {
-        hint = total == 0 ? QStringLiteral("连接设备后读取分区表")
+        hint = total == 0 ? QStringLiteral("检测到单台已授权设备后自动读取分区表")
                           : QStringLiteral("空格勾选 · 在镜像列按 Enter 选择文件");
     }
     m_tableHint->setText(hint);
@@ -861,7 +875,6 @@ void VisualFlashWindow::updateActions()
     m_search->setEnabled(!busy);
     m_protect->setEnabled(!busy);
     m_refresh->setEnabled(!busy);
-    m_reload->setEnabled(!busy);
     m_table->setEnabled(!busy);
     const bool canSelect = !busy && m_proxy->rowCount() > 0;
     m_selectAll->setEnabled(canSelect);
@@ -904,22 +917,34 @@ void VisualFlashWindow::updateActions()
     m_selectHeader->setToolTip(selectText);
 }
 
-void VisualFlashWindow::readTable()
+void VisualFlashWindow::scheduleTableRead()
 {
-    if (m_service->isBusy()) return;
-    QString error;
-    if (!m_service->readTable(&error)) {
-        appendLog(error);
-        setProgressStatus(error);
-        resetProgress();
+    if (isVisible() && m_tableReadPending && !m_tableReadTimer->isActive())
+        m_tableReadTimer->start(0);
+}
+
+void VisualFlashWindow::autoReadTable()
+{
+    if (!isVisible() || !m_tableReadPending || isBusy() || DeviceOperationLease::busyFor(m_service)
+        || ProcessManager::hasActiveDeviceProcesses() || DeviceOperationLease::applicationShuttingDown())
         return;
-    }
+
+    m_tableReadPending = false;
     m_tableRead = true;
+    m_readTargetChanged = false;
+    if (!m_snapshot.serial.isEmpty()) resetTable(QString());
     setProgressStatus(QStringLiteral("正在读取分区表…"));
     m_progress->setRange(0, 0);
     m_progress->setFormat(QStringLiteral("读取分区表中"));
     m_percent->setText(QStringLiteral("—"));
     m_progressInfo->setText(QStringLiteral("用时 0 秒"));
+    QString error;
+    if (!m_service->readTable(&error)) {
+        m_tableRead = false;
+        appendLog(error);
+        setProgressStatus(error);
+        resetProgress();
+    }
     updateActions();
 }
 
@@ -937,25 +962,6 @@ void VisualFlashWindow::resetProgress()
     m_progressInfo->setText(QStringLiteral("用时 0 秒"));
 }
 
-void VisualFlashWindow::autoReadTable()
-{
-    if (!isVisible()) {
-        m_autoReadDone = false;
-        return;
-    }
-    if (m_service->isBusy()) return;
-    // 刚打开时全模式监控可能还在首次探测，多等两次再判断是否真的没有设备。
-    if (DeviceManager::instance()->currentMode() != DeviceManager::None) {
-        readTable();
-        return;
-    }
-    if (++m_autoReadAttempts >= 3) {
-        appendLog(QStringLiteral("提示：未检测到设备，连接后点击「读取分区表」。"));
-        return;
-    }
-    QTimer::singleShot(600, this, &VisualFlashWindow::autoReadTable);
-}
-
 void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
 {
     ++m_snapshotGeneration;
@@ -967,15 +973,8 @@ void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
     updateSummary();
     updateActions();
 
-    if (!table.warnings.isEmpty()) {
-        QStringList text;
-        for (const QString &warning : table.warnings) text << QStringLiteral("提示：") + warning;
-        m_warning->setText(text.join(QLatin1Char('\n')));
-        m_warning->setVisible(true);
-        for (const QString &line : text) appendLog(line);
-    } else {
-        m_warning->hide();
-    }
+    for (const QString &warning : table.warnings)
+        appendLog(QStringLiteral("提示：") + warning);
     setProgressStatus(QStringLiteral("已读取 %1 个分区（%2）")
                           .arg(table.partitions.size())
                           .arg(table.mode));
@@ -984,9 +983,8 @@ void VisualFlashWindow::applyTable(const VisualFlash::TableSnapshot &table)
 void VisualFlashWindow::resetTable(const QString &reason)
 {
     ++m_snapshotGeneration;
-    m_model->clearEntries();
     m_snapshot = VisualFlash::TableSnapshot();
-    m_stepBlocks.clear();
+    m_model->clearEntries();
     updateSummary();
     updateActions();
     if (!reason.isEmpty()) appendLog(reason);
@@ -1001,7 +999,7 @@ bool VisualFlashWindow::validateSnapshot(const VisualFlash::TableSnapshot &snaps
         manager->currentMode() == (adb ? DeviceManager::ADB : DeviceManager::Fastboot))
         return true;
     QMessageBox::warning(this, QStringLiteral("设备已变化"),
-                         QStringLiteral("设备、模式或分区表已变化，已取消本次操作，请重新读取并确认。"));
+                         QStringLiteral("设备、模式或分区表已变化，已取消本次操作。请确认当前分区表后重试。"));
     return false;
 }
 
@@ -1176,7 +1174,7 @@ void VisualFlashWindow::writeSelected()
     const auto generation = m_snapshotGeneration;
     if (m_model->rowCount() == 0) {
         QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
-                                 QStringLiteral("请先点击「读取分区表」，再勾选要写入的分区。"));
+                                 QStringLiteral("请连接单台已授权设备，等待读取完成后勾选要写入的分区。"));
         return;
     }
     QVector<VisualFlash::PartitionEntry> items = selectedItems();
@@ -1240,7 +1238,6 @@ void VisualFlashWindow::writeSelected()
     request.protectPartitions = m_protect->isChecked();
     m_model->resetStatuses();
     m_stepBlocks.clear();
-    m_warning->hide();
 
     QString error;
     if (!m_service->start(request, &error)) {
@@ -1279,7 +1276,6 @@ void VisualFlashWindow::eraseSelected()
     request.protectPartitions = m_protect->isChecked();
     m_model->resetStatuses();
     m_stepBlocks.clear();
-    m_warning->hide();
 
     QString error;
     if (!m_service->start(request, &error)) {
@@ -1324,7 +1320,6 @@ void VisualFlashWindow::readbackSelected()
     request.extension = extension;
     m_model->resetStatuses();
     m_stepBlocks.clear();
-    m_warning->hide();
 
     QString error;
     if (!m_service->start(request, &error)) {
@@ -1345,7 +1340,7 @@ void VisualFlashWindow::backupAllPartitions()
     const auto generation = m_snapshotGeneration;
     if (m_model->rowCount() == 0) {
         QMessageBox::information(this, QStringLiteral("尚未读取分区表"),
-                                 QStringLiteral("请先读取分区表，再备份字库。"));
+                                 QStringLiteral("请连接单台已授权设备，等待读取完成后备份字库。"));
         return;
     }
     if (DeviceManager::instance()->currentMode() != DeviceManager::ADB) {
@@ -1423,7 +1418,6 @@ void VisualFlashWindow::backupAllPartitions()
     request.extension = extension;
     m_model->resetStatuses();
     m_stepBlocks.clear();
-    m_warning->hide();
 
     QString error;
     if (!m_service->start(request, &error)) {
@@ -1444,6 +1438,7 @@ void VisualFlashWindow::backupAllPartitions()
 void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
 {
     m_stepBlocks.clear();
+    const bool staleTableRead = m_tableRead && m_readTargetChanged;
     m_progress->setRange(0, 100);
     if (m_tableRead) {
         // 读表不是刷写任务，进度条留在 100% 会误导。
@@ -1456,8 +1451,14 @@ void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
         m_progress->setFormat(success ? QStringLiteral("已完成") : QStringLiteral("未完成"));
         m_percent->setText(success ? QStringLiteral("100%") : QStringLiteral("0%"));
     }
-    setProgressStatus(summary);
-    appendLog(summary);
+    if (staleTableRead) {
+        setProgressStatus(m_tableReadPending ? QStringLiteral("等待自动读取分区表…")
+                                             : QStringLiteral("等待单台已授权设备"));
+        appendLog(QStringLiteral("读取期间目标设备已变化，已忽略该次读取结果。"));
+    } else {
+        setProgressStatus(summary);
+        appendLog(summary);
+    }
     m_logUpdates->flush();
     if (!m_backupDirectory.isEmpty()) {
         if (success)
@@ -1466,6 +1467,7 @@ void VisualFlashWindow::onServiceFinished(bool success, const QString &summary)
     }
     updateActions();
     updateSummary();
+    scheduleTableRead();
 }
 
 void VisualFlashWindow::appendLog(const QString &text)
@@ -1541,10 +1543,8 @@ void VisualFlashWindow::showEvent(QShowEvent *event)
             move(frame.topLeft());
         });
     }
-    if (!m_autoReadDone) {
-        m_autoReadDone = true;
-        QTimer::singleShot(120, this, &VisualFlashWindow::autoReadTable);
-    }
+    onDeviceChanged();
+    scheduleTableRead();
 }
 
 void VisualFlashWindow::hideEvent(QHideEvent *event)
