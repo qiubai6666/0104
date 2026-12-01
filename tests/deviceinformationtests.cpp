@@ -19,6 +19,8 @@
 #include <QJsonArray>
 #include <QSignalSpy>
 #include <QScopeGuard>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QTemporaryDir>
 #include <QScrollArea>
 #include <QScrollBar>
@@ -107,6 +109,28 @@ int commandCount(const QString &tool, const QString &verb) {
     return count;
 }
 
+void useAdbServerPort(quint16 port)
+{
+    qputenv("ADB_SERVER_SOCKET", "tcp:127.0.0.1:" + QByteArray::number(port));
+}
+
+QByteArray adbTrackingFrame(const QByteArray &listing)
+{
+    return QByteArray::number(listing.size(), 16).rightJustified(4, '0') + listing;
+}
+
+void respondWithAdbVersion(QTcpServer &server, const QByteArray &version)
+{
+    QTRY_VERIFY(server.hasPendingConnections());
+    auto *connection = server.nextPendingConnection();
+    const QByteArray request("000chost:version");
+    QTRY_VERIFY(connection->bytesAvailable() >= request.size());
+    QCOMPARE(connection->readAll(), request);
+    const QByteArray response = "OKAY" + adbTrackingFrame(version);
+    QCOMPARE(connection->write(response), response.size());
+    connection->disconnectFromHost();
+}
+
 #ifdef Q_OS_WIN
 quint64 cpuMicroseconds(bool currentThread = false)
 {
@@ -130,6 +154,8 @@ QString ResourceExtractor::getNeilImagePath() { return fixturePath + "/Neil.jpg"
 class DeviceInformationTests : public QObject {
     Q_OBJECT
     std::unique_ptr<QTemporaryDir> fixture;
+    QTcpSocket unusedAdbEndpoint;
+    QByteArray savedAdbServerSocket;
     DeviceManager *manager = nullptr;
     void select(DeviceManager::DeviceMode mode = DeviceManager::ADB, const QString &serial = "first") {
         manager->setDetectedDevice(mode, serial);
@@ -141,6 +167,15 @@ class DeviceInformationTests : public QObject {
         manager->resumeMonitoring();
     }
 private slots:
+    void initTestCase() {
+        savedAdbServerSocket = qgetenv("ADB_SERVER_SOCKET");
+        QVERIFY2(unusedAdbEndpoint.bind(QHostAddress::LocalHost, 0, QAbstractSocket::DontShareAddress),
+                 qPrintable(unusedAdbEndpoint.errorString()));
+    }
+    void cleanupTestCase() {
+        if (savedAdbServerSocket.isNull()) qunsetenv("ADB_SERVER_SOCKET");
+        else qputenv("ADB_SERVER_SOCKET", savedAdbServerSocket);
+    }
     void measureDevicePolling_data() {
         QTest::addColumn<QString>("scenario");
         QTest::newRow("no-subscription") << QStringLiteral("no-subscription");
@@ -290,6 +325,7 @@ private slots:
         QCOMPARE(manager->m_fullModeRefCount, 0);
     }
     void init() {
+        useAdbServerPort(unusedAdbEndpoint.localPort());
         fixture.reset(new QTemporaryDir(QDir::tempPath() + "/device-info-XXXXXX"));
         QVERIFY(fixture->isValid());
         fixturePath = fixture->path(); unavailable = false;
@@ -320,6 +356,8 @@ private slots:
         QSKIP("Process snapshots are Windows-specific.");
 #else
         setting("mode", "none");
+        // Exercise the snapshot race through the CLI path, with no pending server handshake.
+        qputenv("ADB_SERVER_SOCKET", "tcp:0");
         auto *probe = manager->m_probe;
         QTRY_VERIFY(!probe->externalFastbootCheck);
         auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
@@ -345,6 +383,110 @@ private slots:
         QTRY_VERIFY(!probe->active());
         QCOMPARE(commandCount("adb", "devices"), 1);
 #endif
+    }
+    void adbTrackerPublishesInitialChangedAndEmptyListings() {
+        setting("mode", "none");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        useAdbServerPort(server.serverPort());
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
+
+        respondWithAdbVersion(server, QByteArrayLiteral("0029"));
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *connection = server.nextPendingConnection();
+        const QByteArray request("0014host:track-devices-l");
+        QTRY_VERIFY(connection->bytesAvailable() >= request.size());
+        QCOMPARE(connection->readAll(), request);
+        const QByteArray initial = adbTrackingFrame("first\tdevice model:Tracking_First\n");
+        QCOMPARE(connection->write("OK"), 2);
+        connection->flush();
+        QTest::qWait(25);
+        QCOMPARE(manager->currentMode(), DeviceManager::None);
+        const QByteArray prefix = "AY" + initial.left(6);
+        QCOMPARE(connection->write(prefix), prefix.size());
+        connection->flush();
+        QTest::qWait(25);
+        QCOMPARE(manager->currentMode(), DeviceManager::None);
+        const QByteArray suffix = initial.mid(6);
+        QCOMPARE(connection->write(suffix), suffix.size());
+        QTRY_COMPARE(manager->deviceSerial(), QStringLiteral("first"));
+        QCOMPARE(manager->currentMode(), DeviceManager::ADB);
+        const auto currentModel = [&] { return manager->deviceEntries().value(0).model; };
+        QCOMPARE(currentModel(), QStringLiteral("Tracking First"));
+        QCOMPARE(commandCount("adb", "devices"), 0);
+
+        const QByteArray changed = adbTrackingFrame("first\tdevice model:Tracking_Second\n");
+        QCOMPARE(connection->write(changed), changed.size());
+        QTRY_COMPARE(currentModel(), QStringLiteral("Tracking Second"));
+
+        manager->pauseMonitoring();
+        QTRY_VERIFY(manager->channelsReleased());
+        const QByteArray paused = adbTrackingFrame("first\tdevice model:Tracking_While_Paused\n");
+        QCOMPARE(connection->write(paused), paused.size());
+        QTest::qWait(100);
+        QCOMPARE(currentModel(), QStringLiteral("Tracking Second"));
+        manager->resumeMonitoring();
+        QTRY_COMPARE(currentModel(), QStringLiteral("Tracking While Paused"));
+
+        const QByteArray empty = adbTrackingFrame({});
+        QCOMPARE(connection->write(empty), empty.size());
+        QTRY_COMPARE_WITH_TIMEOUT(manager->currentMode(), DeviceManager::None, 6000);
+        QVERIFY(manager->deviceEntries().isEmpty());
+        QCOMPARE(commandCount("adb", "devices"), 0);
+        QCOMPARE(commandCount("fastboot", "devices"), 0);
+
+        monitoring.reset();
+        QTRY_COMPARE(connection->state(), QAbstractSocket::UnconnectedState);
+    }
+    void adbTrackerDisconnectFallsBackAndReconnects() {
+        setting("mode", "none");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        useAdbServerPort(server.serverPort());
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+
+        respondWithAdbVersion(server, QByteArrayLiteral("0029"));
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *connection = server.nextPendingConnection();
+        const QByteArray request("0014host:track-devices-l");
+        QTRY_VERIFY(connection->bytesAvailable() >= request.size());
+        QCOMPARE(connection->readAll(), request);
+        const QByteArray initial = "OKAY" + adbTrackingFrame("first\tdevice model:Push_Model\n");
+        QCOMPARE(connection->write(initial), initial.size());
+        QTRY_COMPARE(manager->deviceSerial(), QStringLiteral("first"));
+        QCOMPARE(commandCount("adb", "devices"), 0);
+
+        setting("adb.devices", "List of devices attached\nfirst\tdevice model:Fallback_Model\n");
+        connection->disconnectFromHost();
+        QTRY_VERIFY(commandCount("adb", "devices") > 0);
+        const auto currentModel = [&] { return manager->deviceEntries().value(0).model; };
+        QTRY_COMPARE(currentModel(), QStringLiteral("Fallback Model"));
+        QCOMPARE(manager->currentMode(), DeviceManager::ADB);
+
+        respondWithAdbVersion(server, QByteArrayLiteral("0029"));
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *reconnected = server.nextPendingConnection();
+        QTRY_VERIFY(reconnected->bytesAvailable() >= request.size());
+        QCOMPARE(reconnected->readAll(), request);
+        const QByteArray next = "OKAY" + adbTrackingFrame("first\tdevice model:Reconnected_Model\n");
+        QCOMPARE(reconnected->write(next), next.size());
+        QTRY_COMPARE(currentModel(), QStringLiteral("Reconnected Model"));
+        const int fallbackCount = commandCount("adb", "devices");
+        QTest::qWait(manager->m_probe->pollTimer->interval() + 50);
+        QCOMPARE(commandCount("adb", "devices"), fallbackCount);
+        QCOMPARE(commandCount("fastboot", "devices"), 0);
+    }
+    void incompatibleAdbServerFallsBackToDeviceCommand() {
+        setting("adb.devices", "List of devices attached\nfirst\tdevice model:Fallback_Model\n");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        useAdbServerPort(server.serverPort());
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
+
+        respondWithAdbVersion(server, QByteArrayLiteral("0028"));
+        QTRY_COMPARE(manager->deviceSerial(), QStringLiteral("first"));
+        QVERIFY(commandCount("adb", "devices") > 0);
+        QCOMPARE(manager->deviceEntries().value(0).model, QStringLiteral("Fallback Model"));
     }
     void pauseDrainsEntireFastbootBatch() {
         setting("product.delay", 300);
@@ -1194,6 +1336,7 @@ private slots:
         setting("ro.boot.slot_suffix.delay", 5000); manager->m_information->stepTimer->setInterval(300);
         select(); QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot(QStringLiteral("未知"), QStringLiteral("未知"), QStringLiteral("未知")));
         QTRY_VERIFY(!manager->m_information->active());
+        manager->m_information->stepTimer->setInterval(5000);
         setting("ro.boot.slot_suffix.delay", 0); manager->updateDeviceInfo();
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
         QTRY_VERIFY(!manager->m_information->active());
@@ -1432,6 +1575,8 @@ private slots:
         const QString releaseExternal = fixturePath + "/release-external-fastboot";
         setting("adb.devices.wait-for", "release-adb");
         setting("fastboot.devices.external-during-adb.wait-for", "release-external-fastboot");
+        // This test controls the CLI fallback's first probe and stops its periodic trigger.
+        qputenv("ADB_SERVER_SOCKET", "tcp:0");
         auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
         auto *probe = manager->m_probe;
         probe->pollTimer->stop();
@@ -1525,6 +1670,7 @@ private slots:
         QCOMPARE(window.footLabel->text(),
                  QStringLiteral("检测已暂停 · 点“恢复检测”继续刷新"));
 
+        QTRY_VERIFY(manager->channelsReleased());
         const int adbDevices = commandCount("adb", "devices");
         const int infoQueries = queryCount("__ORANGE_INFO_PROPS__");
         QTest::qWait(2500);

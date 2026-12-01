@@ -7,6 +7,7 @@
 QT_BEGIN_NAMESPACE
 template <typename T> class QFutureWatcher;
 QT_END_NAMESPACE
+class DeviceAdbTracker;
 
 // Owns enumeration and recovery; the coordinator applies target-selection policy.
 class DeviceProbe final : public QObject {
@@ -52,6 +53,11 @@ private:
     bool probeBlocked() const;
     void checkExternalFastboot(Phase checking, std::function<void()> proceed);
     void startAdbProbe();
+    void completeAdbListing(bool success, const QString &output, const QString &diagnostics);
+    DeviceAdbTracker *adbTracker;
+    QTimer *trackingProbeTimer;
+    quint64 adbListingRevision = 0;
+    quint64 pendingFastbootAdbRevision = 0;
     QFutureWatcher<bool> *externalFastbootCheck = nullptr;
     DeviceManager *manager;
 };

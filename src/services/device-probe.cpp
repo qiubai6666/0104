@@ -1,5 +1,6 @@
 #include "../app/app-logging.h"
 #include "device-probe.h"
+#include "device-adb-tracker.h"
 #include "device-console-monitor.h"
 #include "device-information-query.h"
 #include "device-monitor-support.h"
@@ -35,10 +36,18 @@ QString adbDetectionWarning(const QString &output, bool success)
 }
 
 DeviceProbe::DeviceProbe(DeviceManager *manager)
-    : QObject(manager), manager(manager)
+    : QObject(manager), adbTracker(new DeviceAdbTracker(this)),
+      trackingProbeTimer(new QTimer(this)), manager(manager)
 {
     pollTimer = new QTimer(this);
     connect(pollTimer, &QTimer::timeout, this, &DeviceProbe::checkDeviceStatus);
+    trackingProbeTimer->setSingleShot(true);
+    connect(trackingProbeTimer, &QTimer::timeout, this, &DeviceProbe::checkDeviceStatus);
+    connect(adbTracker, &DeviceAdbTracker::listingChanged, this, [this] {
+        ++adbListingRevision;
+        if (!adbTracker->available()) adbMissStreak = 0;
+        if (pollTimer->isActive() && !this->manager->paused()) trackingProbeTimer->start(0);
+    });
     watchdog = new QTimer(this); watchdog->setSingleShot(true);
     connect(watchdog, &QTimer::timeout, this, &DeviceProbe::onProbeWatchdog);
     recoveryTimer = new QTimer(this); recoveryTimer->setSingleShot(true);
@@ -68,6 +77,7 @@ QVector<QPointer<QProcess>> DeviceProbe::processes() const
 void DeviceProbe::suspend()
 {
     ++generation;
+    trackingProbeTimer->stop();
     recoveryTimer->stop(); watchdog->stop();
     for (auto *process : {adbProcess, fastbootProcess}) ProcessManager::disconnectBusiness(process);
     pendingAdbEntries.clear(); pendingAdbValid = false;
@@ -78,6 +88,7 @@ void DeviceProbe::suspend()
 void DeviceProbe::stop()
 {
     pollTimer->stop();
+    adbTracker->stop();
     suspend();
     stopProbeProcesses(QStringLiteral("monitor-stopped"));
     recoveryAttempts = 0;
@@ -116,7 +127,17 @@ void DeviceProbe::checkDeviceStatus()
     if (externalFastbootCheck || active() || probeBlocked()) {
         return;
     }
+    if (pollTimer->isActive()) {
+        adbTracker->start();
+        if (adbTracker->awaitingInitialListing()) return;
+    }
     ++generation;
+    // Reading the pushed list doesn't access USB. Fastboot and property queries
+    // still check for external Fastboot before starting their own processes.
+    if (adbTracker->available()) {
+        startAdbProbe();
+        return;
+    }
     checkExternalFastboot(Phase::CheckingBeforeAdb, [this] { startAdbProbe(); });
 }
 
@@ -138,6 +159,13 @@ void DeviceProbe::startAdbProbe()
     }
 
     pendingAdbValid = false;
+    if (adbTracker->available()) {
+        recoveryTimer->stop();
+        recoveryAttempts = 0;
+        phase = Phase::Adb;
+        completeAdbListing(true, QString::fromLocal8Bit(adbTracker->listing()), {});
+        return;
+    }
     startProbe(adbProcess, ResourceExtractor::getAdbPath(),
                &DeviceProbe::onAdbCheckFinished, &DeviceProbe::onAdbCheckError, true);
 }
@@ -244,6 +272,16 @@ void DeviceProbe::completeAdbProbe(bool success, const QString &output, const QS
         phase = Phase::Idle;
         return;
     }
+    // A subscription can become ready while the fallback process is still exiting.
+    if (adbTracker->available()) {
+        completeAdbListing(true, QString::fromLocal8Bit(adbTracker->listing()), {});
+        return;
+    }
+    completeAdbListing(success, output, diagnostics);
+}
+
+void DeviceProbe::completeAdbListing(bool success, const QString &output, const QString &diagnostics)
+{
     const quint64 probeGeneration = generation;
     manager->setDetectionWarning(adbDetectionWarning(output + QLatin1Char('\n') + diagnostics, success));
     if (manager->paused() || probeGeneration != generation) return;
@@ -254,11 +292,17 @@ void DeviceProbe::completeAdbProbe(bool success, const QString &output, const QS
     const bool targetMissing = !manager->m_deviceSerial.isEmpty() && !serials.contains(manager->m_deviceSerial);
     if (!adbOnly() && (!success || serials.isEmpty() || targetMissing)) {
         const QString target = manager->m_deviceSerial;
+        const quint64 listingRevision = adbListingRevision;
         // ADB 运行期间，外部 Fastboot 可能已经启动。
-        checkExternalFastboot(Phase::CheckingBeforeFastboot, [this, entries, success, target] {
+        checkExternalFastboot(Phase::CheckingBeforeFastboot, [this, entries, success, target, listingRevision] {
+            if (listingRevision != adbListingRevision) {
+                trackingProbeTimer->start(0);
+                return;
+            }
             if (!released() || adbOnly() || target != manager->m_deviceSerial) return;
             pendingAdbEntries = entries;
             pendingAdbValid = success;
+            pendingFastbootAdbRevision = listingRevision;
             startProbe(fastbootProcess, ResourceExtractor::getFastbootPath(),
                        &DeviceProbe::onFastbootCheckFinished, &DeviceProbe::onFastbootCheckError);
         });
@@ -307,6 +351,15 @@ void DeviceProbe::onFastbootCheckFinished(int exitCode, QProcess::ExitStatus exi
         fastbootMissStreak = 0;
         adbMissStreak = 0;
         phase = Phase::Idle;
+        return;
+    }
+
+    if (pendingFastbootAdbRevision != adbListingRevision) {
+        watchdog->stop();
+        pendingAdbEntries.clear();
+        pendingAdbValid = false;
+        phase = Phase::Idle;
+        trackingProbeTimer->start(0);
         return;
     }
 

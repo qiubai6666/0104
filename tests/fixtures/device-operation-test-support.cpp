@@ -134,6 +134,8 @@ void DeviceOperationTests::initTestCase()
 {
     // All UI tests are offline, including lazily-opened Openlist pages.
     QNetworkProxy::setApplicationProxy(QNetworkProxy(QNetworkProxy::HttpProxy, QStringLiteral("127.0.0.1"), 1));
+    // Device enumeration must use the fake tools even when a real ADB server is running.
+    qputenv("ADB_SERVER_SOCKET", "tcp:0");
     QCoreApplication::setOrganizationName("OrangeToolsTests");
     QCoreApplication::setApplicationName("DeviceOperationTests");
     QSettings::setDefaultFormat(QSettings::IniFormat);

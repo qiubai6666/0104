@@ -238,7 +238,8 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
     if (m_manualPaused && waitingOwner == nullptr) return;
     if (DeviceOperationLease::owner() && DeviceOperationLease::owner() != waitingOwner) return;
     if (m_console->externalPaused()) return;
-    if (paused()) {
+    const bool wasPaused = paused();
+    if (wasPaused) {
         m_runState = RunState::Running;
         clearHandoffRejection();
         qCDebug(AppLogging::monitoring) << "DeviceManager 恢复监控";
@@ -246,6 +247,7 @@ void DeviceManager::resumeMonitoring(QObject *waitingOwner)
     if (waitingOwner && hasMonitoringRequests() && !m_probe->pollTimer->isActive()) {
         m_probe->pollTimer->start(DEVICE_CHECK_INTERVAL);
     }
+    if (wasPaused && m_probe->pollTimer->isActive()) checkDeviceStatus();
 }
 
 void DeviceManager::setManualPause(bool paused)
