@@ -1,9 +1,11 @@
 #ifndef DEVICE_CONSOLE_MONITOR_H
 #define DEVICE_CONSOLE_MONITOR_H
 
+#include <QFuture>
 #include <QObject>
 #include <QPointer>
 #include <QTimer>
+#include <functional>
 class DeviceManager;
 
 // The session and external command have independent lifetimes, represented together.
@@ -18,6 +20,7 @@ public:
     void endConsoleSession(QObject *owner = nullptr);
     void onConsoleToolWatch();
     bool externalFastbootRunning() const;
+    QFuture<bool> scanExternalFastboot() const;
     void stopWatching();
     State state = State::Idle;
     QTimer *watchTimer;
@@ -27,6 +30,7 @@ public:
     mutable int processSnapshots = 0;
 #endif
 private:
+    std::function<bool()> makeExternalFastbootScan() const;
     void setSession(bool active);
     void setExternal(bool active);
     DeviceManager *manager;

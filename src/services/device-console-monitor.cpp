@@ -1,6 +1,7 @@
 #include "device-console-monitor.h"
 #include "devicemanager.h"
 #include "device-probe.h"
+#include <QtConcurrentRun>
 
 #ifdef Q_OS_WIN
 #ifndef NOMINMAX
@@ -116,14 +117,27 @@ void DeviceConsoleMonitor::onConsoleToolWatch()
 
 bool DeviceConsoleMonitor::externalFastbootRunning() const
 {
+    const auto scan = makeExternalFastbootScan();
+    return scan();
+}
+
+QFuture<bool> DeviceConsoleMonitor::scanExternalFastboot() const
+{
+    return QtConcurrent::run(makeExternalFastbootScan());
+}
+
+std::function<bool()> DeviceConsoleMonitor::makeExternalFastbootScan() const
+{
 #ifdef Q_OS_WIN
 #ifdef ORANGE_DEVICE_POLL_MEASUREMENT
     ++processSnapshots;
 #endif
-    return externalFastbootProcessRunning(
-        manager->m_probe->adbProcess ? manager->m_probe->adbProcess->processId() : 0,
-        manager->m_probe->fastbootProcess ? manager->m_probe->fastbootProcess->processId() : 0);
+    const auto *adb = manager->m_probe->adbProcess;
+    const auto *fastboot = manager->m_probe->fastbootProcess;
+    const qint64 adbPid = adb ? adb->processId() : 0;
+    const qint64 fastbootPid = fastboot ? fastboot->processId() : 0;
+    return [adbPid, fastbootPid] { return externalFastbootProcessRunning(adbPid, fastbootPid); };
 #else
-    return false;
+    return [] { return false; };
 #endif
 }

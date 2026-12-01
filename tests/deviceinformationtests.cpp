@@ -31,6 +31,8 @@
 #include <QClipboard>
 #include <QUuid>
 #include <QtTest>
+#include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <memory>
 
@@ -106,10 +108,13 @@ int commandCount(const QString &tool, const QString &verb) {
 }
 
 #ifdef Q_OS_WIN
-quint64 processCpuMicroseconds()
+quint64 cpuMicroseconds(bool currentThread = false)
 {
     FILETIME creation{}, exit{}, kernel{}, user{};
-    if (!GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user)) return 0;
+    const bool ok = currentThread
+        ? GetThreadTimes(GetCurrentThread(), &creation, &exit, &kernel, &user)
+        : GetProcessTimes(GetCurrentProcess(), &creation, &exit, &kernel, &user);
+    if (!ok) return 0;
     const auto ticks = [](const FILETIME &time) {
         return (quint64(time.dwHighDateTime) << 32) | time.dwLowDateTime;
     };
@@ -140,6 +145,7 @@ private slots:
         QTest::addColumn<QString>("scenario");
         QTest::newRow("no-subscription") << QStringLiteral("no-subscription");
         QTest::newRow("idle") << QStringLiteral("idle");
+        QTest::newRow("connection-idle") << QStringLiteral("connection-idle");
         QTest::newRow("connected") << QStringLiteral("connected");
         QTest::newRow("attach") << QStringLiteral("attach");
     }
@@ -153,14 +159,36 @@ private slots:
         bool secondsProvided = false;
         const int requested = qEnvironmentVariableIntValue("ORANGE_MEASURE_POLL_SECONDS", &secondsProvided);
         const int sampleMs = 1000 * (secondsProvided ? qBound(1, requested, 300) : 300);
+        const QByteArray previousLog = qgetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+        const auto restoreLog = qScopeGuard([&] {
+            if (previousLog.isNull()) qunsetenv("ORANGE_DEVICE_CHANNEL_LOG_PATH");
+            else qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", previousLog);
+        });
+        qputenv("ORANGE_DEVICE_CHANNEL_LOG_PATH", (fixturePath + "/polling-device-channel.log").toUtf8());
         setting("mode", scenario == "connected" ? "adb" : "none");
-        const auto cpuStart = processCpuMicroseconds();
-        const int snapshots = manager->m_console->processSnapshots;
+        QList<qint64> heartbeatGaps;
+        heartbeatGaps.reserve(sampleMs / 5 + 1);
         QElapsedTimer sample;
+        qint64 lastBeatNs = 0;
+        QTimer heartbeat;
+        heartbeat.setTimerType(Qt::PreciseTimer);
+        heartbeat.setInterval(5);
+        connect(&heartbeat, &QTimer::timeout, this, [&] {
+            const qint64 now = sample.nsecsElapsed();
+            heartbeatGaps.append(now - lastBeatNs);
+            lastBeatNs = now;
+        });
+
+        const auto cpuStart = cpuMicroseconds();
+        const auto threadCpuStart = cpuMicroseconds(true);
+        const int snapshots = manager->m_console->processSnapshots;
         sample.start();
+        if (qEnvironmentVariableIsSet("ORANGE_MEASURE_POLL_HEARTBEAT") && scenario != "attach")
+            heartbeat.start();
         DeviceManager::MonitoringLease monitoring;
         if (scenario != "no-subscription")
-            monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+            monitoring = manager->acquireMonitoring(scenario == "connection-idle"
+                ? DeviceManager::MonitoringMode::Connection : DeviceManager::MonitoringMode::Full);
         if (scenario == "attach") {
             QList<qint64> delays;
             QElapsedTimer attached;
@@ -182,10 +210,12 @@ private slots:
             return;
         }
         QEventLoop loop;
-        QTimer::singleShot(sampleMs, &loop, &QEventLoop::quit);
+        QTimer::singleShot(sampleMs, Qt::PreciseTimer, &loop, &QEventLoop::quit);
         loop.exec();
         const qint64 elapsed = sample.elapsed();
-        const quint64 appCpu = processCpuMicroseconds() - cpuStart;
+        heartbeat.stop();
+        const quint64 threadCpu = cpuMicroseconds(true) - threadCpuStart;
+        const quint64 appCpu = cpuMicroseconds() - cpuStart;
         const int snapshotCount = manager->m_console->processSnapshots - snapshots;
         monitoring.reset();
         quint64 probeCpu = 0;
@@ -194,8 +224,23 @@ private slots:
         const int adb = commandCount("adb", "devices");
         const int fastboot = commandCount("fastboot", "devices");
         qInfo() << "poll" << scenario << "wall-ms" << elapsed << "app-cpu-us" << appCpu
-                << "probe-cpu-us" << probeCpu << "adb" << adb << "fastboot" << fastboot
+                << "main-thread-cpu-us" << threadCpu << "probe-cpu-us" << probeCpu
+                << "adb" << adb << "fastboot" << fastboot
                 << "snapshots" << snapshotCount << "probes-per-minute" << (adb + fastboot) * 60000.0 / elapsed;
+        if (!heartbeatGaps.isEmpty()) {
+            std::sort(heartbeatGaps.begin(), heartbeatGaps.end());
+            const auto percentileMs = [&](double fraction) {
+                const auto index = static_cast<qsizetype>(std::ceil(fraction * heartbeatGaps.size())) - 1;
+                return heartbeatGaps.at(index) / 1000000.0;
+            };
+            const auto countOver = [&](qint64 ms) {
+                return heartbeatGaps.cend() - std::upper_bound(heartbeatGaps.cbegin(), heartbeatGaps.cend(), ms * 1000000);
+            };
+            qInfo() << "poll heartbeat" << scenario << "samples" << heartbeatGaps.size()
+                    << "p50-ms" << percentileMs(.50) << "p95-ms" << percentileMs(.95)
+                    << "p99-ms" << percentileMs(.99) << "max-ms" << percentileMs(1)
+                    << "over-10-ms" << countOver(10) << "over-20-ms" << countOver(20) << "over-30-ms" << countOver(30);
+        }
         if (scenario == "no-subscription") QCOMPARE(adb + fastboot + snapshotCount, 0);
         else QVERIFY(adb > 0);
 #endif
@@ -269,6 +314,37 @@ private slots:
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
         QCOMPARE(manager->m_connectionRefCount, 0);
         fixture.reset();
+    }
+    void pauseDiscardsPendingProbeSnapshot() {
+#ifndef Q_OS_WIN
+        QSKIP("Process snapshots are Windows-specific.");
+#else
+        setting("mode", "none");
+        auto *probe = manager->m_probe;
+        QTRY_VERIFY(!probe->externalFastbootCheck);
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        probe->pollTimer->stop();
+        QCOMPARE(probe->phase, DeviceProbe::Phase::CheckingBeforeAdb);
+        const auto *pending = probe->externalFastbootCheck;
+        QVERIFY(pending);
+        const int snapshots = manager->m_console->processSnapshots;
+        manager->checkDeviceStatus();
+        QVERIFY(probe->externalFastbootCheck == pending);
+        QCOMPARE(manager->m_console->processSnapshots, snapshots);
+        // Pause before the event loop can deliver the scan result.
+        manager->pauseMonitoring();
+        QVERIFY(manager->paused());
+        QTRY_VERIFY(!probe->externalFastbootCheck);
+        QTRY_VERIFY(manager->channelsReleased());
+        QCOMPARE(commandCount("adb", "devices"), 0);
+        QCOMPARE(commandCount("fastboot", "devices"), 0);
+
+        manager->resumeMonitoring();
+        manager->checkDeviceStatus();
+        QTRY_COMPARE(commandCount("fastboot", "devices"), 1);
+        QTRY_VERIFY(!probe->active());
+        QCOMPARE(commandCount("adb", "devices"), 1);
+#endif
     }
     void pauseDrainsEntireFastbootBatch() {
         setting("product.delay", 300);
@@ -1332,7 +1408,7 @@ private slots:
         manager->updateDeviceInfo();
         manager->checkDeviceStatus();
         QVERIFY(!manager->m_information->active());
-        QVERIFY(!manager->m_probe->active());
+        QTRY_VERIFY(!manager->m_probe->active());
         bool finished = false;
         manager->probeTargetPresence(DeviceManager::Fastboot, "first", this,
             [&finished](DeviceManager::TargetPresence presence, const QString &) {
@@ -1346,6 +1422,46 @@ private slots:
         manager->updateDeviceInfo();
         QTRY_VERIFY(commandCount("fastboot", "getvar") > initialQueries);
         QTRY_VERIFY(!manager->m_information->active());
+    }
+    void externalFastbootStartingDuringAdbDefersEnumeration() {
+#ifndef Q_OS_WIN
+        QSKIP("External Fastboot detection is Windows-specific.");
+#else
+        setting("mode", "none");
+        const QString releaseAdb = fixturePath + "/release-adb";
+        const QString releaseExternal = fixturePath + "/release-external-fastboot";
+        setting("adb.devices.wait-for", "release-adb");
+        setting("fastboot.devices.external-during-adb.wait-for", "release-external-fastboot");
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        auto *probe = manager->m_probe;
+        probe->pollTimer->stop();
+        QTRY_COMPARE(commandCount("adb", "devices"), 1);
+        QCOMPARE(probe->phase, DeviceProbe::Phase::Adb);
+
+        QProcess external;
+        const auto releaseHelpers = qScopeGuard([&] {
+            save(releaseAdb, {});
+            save(releaseExternal, {});
+        });
+        external.setWorkingDirectory(fixturePath);
+        external.start("cmd.exe", {"/d", "/c", QStringLiteral(".\\fastboot.exe"), "devices", "external-during-adb"});
+        QTRY_COMPARE(commandCount("fastboot", "devices"), 1);
+        QVERIFY(manager->externalFastbootRunning());
+        QVERIFY(!manager->consoleSessionActive());
+        const int snapshots = manager->m_console->processSnapshots;
+        QVERIFY(save(releaseAdb, {}));
+        QTRY_VERIFY(!probe->active());
+        QCOMPARE(manager->m_console->processSnapshots, snapshots + 1);
+        QCOMPARE(commandCount("fastboot", "devices"), 1);
+        QCOMPARE(probe->fastbootProcess->state(), QProcess::NotRunning);
+
+        QVERIFY(save(releaseExternal, {}));
+        QTRY_COMPARE(external.state(), QProcess::NotRunning);
+        QCOMPARE(external.exitCode(), 0);
+        manager->checkDeviceStatus();
+        QTRY_COMPARE(commandCount("fastboot", "devices"), 2);
+        QTRY_VERIFY(!probe->active());
+#endif
     }
     void consoleFastbootActivityPausesAndResumesDetection() {
         setting("mode", "fastboot");
@@ -1460,7 +1576,7 @@ private slots:
         setting("adb.devices.delay", 900);
         manager->ensureMonitoring();
         const auto monitoring = qScopeGuard([this] { manager->releaseFullModeMonitoring(); });
-        QTRY_VERIFY_WITH_TIMEOUT(manager->m_probe->active(), 3000);
+        QTRY_COMPARE_WITH_TIMEOUT(commandCount("adb", "devices"), 1, 3000);
         manager->m_probe->pollTimer->stop();
         manager->setDetectedDevice(DeviceManager::Fastboot, "other");
         QCOMPARE(manager->currentMode(), DeviceManager::Fastboot);
@@ -2143,7 +2259,7 @@ int helperMain(QCoreApplication &app) {
         const auto recordCpu = qScopeGuard([&] {
             if (qEnvironmentVariableIsSet("ORANGE_MEASURE_POLLING")) {
                 save(fixturePath + "/probe-cpu-" + QUuid::createUuid().toString(QUuid::Id128) + ".txt",
-                     QByteArray::number(processCpuMicroseconds()));
+                     QByteArray::number(cpuMicroseconds()));
             }
         });
 #endif
@@ -2165,6 +2281,20 @@ int helperMain(QCoreApplication &app) {
         const int code = object.value(base + ".devices.code").toInt();
         const QByteArray errors = object.value(base + ".devices.stderr").toString().toLocal8Bit();
         std::fprintf(stderr, "%s", errors.constData());
+        const QString gateKey = base + ".devices" + (base == "fastboot" ? "." + args.value(1) : QString());
+        const QString releaseFile = object.value(gateKey + ".wait-for").toString();
+        if (!releaseFile.isEmpty()) {
+            const QString releasePath = fixturePath + "/" + releaseFile;
+            QTimer gate;
+            QObject::connect(&gate, &QTimer::timeout, &app, [&] {
+                if (!QFile::exists(releasePath)) return;
+                std::printf("%s", output.toLocal8Bit().constData());
+                app.exit(code);
+            });
+            gate.start(10);
+            QTimer::singleShot(5000, &app, [&] { app.exit(94); });
+            return app.exec();
+        }
         if (delay > 0) {
             QTimer::singleShot(delay, &app, [&app, output, code]() {
                 std::printf("%s", output.toLocal8Bit().constData());

@@ -1,5 +1,6 @@
 #include "../app/app-logging.h"
 #include "device-probe.h"
+#include "device-console-monitor.h"
 #include "device-information-query.h"
 #include "device-monitor-support.h"
 #include "deviceoperationlease.h"
@@ -8,6 +9,7 @@
 #include "fastbootdiagnostics.h"
 #include "fastboot-process-trace.h"
 #include "resourceextractor.h"
+#include <QFutureWatcher>
 
 using namespace DeviceMonitorSupport;
 
@@ -81,26 +83,49 @@ void DeviceProbe::stop()
     recoveryAttempts = 0;
 }
 
+bool DeviceProbe::probeBlocked() const
+{
+    // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
+    return manager->paused() || manager->draining() || ProcessManager::hasPendingDeviceReleases()
+        || (manager->m_currentMode == Fastboot && manager->m_information->active()
+            && !manager->m_information->waitingForFastbootResponse);
+}
+
+void DeviceProbe::checkExternalFastboot(Phase checking, std::function<void()> proceed)
+{
+    phase = checking;
+    const quint64 probeGeneration = generation;
+    auto *watcher = new QFutureWatcher<bool>(this);
+    externalFastbootCheck = watcher;
+    connect(watcher, &QFutureWatcher<bool>::finished, this,
+            [this, watcher, checking, probeGeneration, proceed = std::move(proceed)] {
+        const bool externalRunning = watcher->result();
+        externalFastbootCheck = nullptr;
+        watcher->deleteLater();
+        if (phase != checking) return;
+        phase = Phase::Idle;
+        if (probeGeneration == generation && !externalRunning && !probeBlocked())
+            proceed();
+    });
+    watcher->setFuture(manager->m_console->scanExternalFastboot());
+}
+
 void DeviceProbe::checkDeviceStatus()
 {
-    // 如果正在检测或已暂停，跳过本次。
-    if (active() || manager->paused() || manager->draining() || ProcessManager::hasPendingDeviceReleases()) {
+    // 已失效的快照也要等后台扫描结束，避免频繁暂停和恢复时积压任务。
+    if (externalFastbootCheck || active() || probeBlocked()) {
         return;
     }
-    // 包括应用外启动的终端；外部命令结束后下一 tick 自动恢复。
-    if (manager->externalFastbootRunning()) {
-        return;
-    }
-    // Fastboot 信息查询期间不探测，避免 getvar 与 devices 并发访问同一台设备。
-    if (manager->m_currentMode == Fastboot && manager->m_information->active()
-        && !manager->m_information->waitingForFastbootResponse) {
-        return;
-    }
+    ++generation;
+    checkExternalFastboot(Phase::CheckingBeforeAdb, [this] { startAdbProbe(); });
+}
+
+void DeviceProbe::startAdbProbe()
+{
     // 上一次被看门狗强杀的进程可能仍在退出（ClosingState），
     // 此时再次 start() 会被静默忽略且其信号已被 startProbe 断开，
     // active() 将永久卡住；延迟回收，而不是无限期停摆。
-    if (adbProcess->state() != QProcess::NotRunning ||
-        fastbootProcess->state() != QProcess::NotRunning) {
+    if (!released()) {
         phase = Phase::Recovering;
         if (!recoveryTimer->isActive() && recoveryAttempts < kProbeStuckMaxAttempts) {
             recoveryTimer->start(environmentTimeout("ORANGE_DEVICE_PROBE_STUCK_MS",
@@ -112,9 +137,7 @@ void DeviceProbe::checkDeviceStatus()
         return;
     }
 
-    phase = Phase::Adb;
     pendingAdbValid = false;
-    ++generation;
     startProbe(adbProcess, ResourceExtractor::getAdbPath(),
                &DeviceProbe::onAdbCheckFinished, &DeviceProbe::onAdbCheckError, true);
 }
@@ -224,23 +247,23 @@ void DeviceProbe::completeAdbProbe(bool success, const QString &output, const QS
     const quint64 probeGeneration = generation;
     manager->setDetectionWarning(adbDetectionWarning(output + QLatin1Char('\n') + diagnostics, success));
     if (manager->paused() || probeGeneration != generation) return;
+    watchdog->stop();
     if (!success) adbMissStreak = 0;
     const QVector<DeviceEntry> entries = success ? parseAdbEntries(output) : QVector<DeviceEntry>();
     const QStringList serials = operableSerials(entries);
     const bool targetMissing = !manager->m_deviceSerial.isEmpty() && !serials.contains(manager->m_deviceSerial);
     if (!adbOnly() && (!success || serials.isEmpty() || targetMissing)) {
-        if (!manager->externalFastbootRunning()) {
+        const QString target = manager->m_deviceSerial;
+        // ADB 运行期间，外部 Fastboot 可能已经启动。
+        checkExternalFastboot(Phase::CheckingBeforeFastboot, [this, entries, success, target] {
+            if (!released() || adbOnly() || target != manager->m_deviceSerial) return;
             pendingAdbEntries = entries;
             pendingAdbValid = success;
             startProbe(fastbootProcess, ResourceExtractor::getFastbootPath(),
                        &DeviceProbe::onFastbootCheckFinished, &DeviceProbe::onFastbootCheckError);
-            return;
-        }
-        watchdog->stop();
-        phase = Phase::Idle;
+        });
         return;
     }
-    watchdog->stop();
     pendingAdbEntries.clear();
     pendingAdbValid = false;
     if (success && !(adbOnly() && serials.isEmpty() && manager->m_currentMode == Fastboot)

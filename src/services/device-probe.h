@@ -2,6 +2,11 @@
 #define DEVICE_PROBE_H
 
 #include "devicemanager.h"
+#include <functional>
+
+QT_BEGIN_NAMESPACE
+template <typename T> class QFutureWatcher;
+QT_END_NAMESPACE
 
 // Owns enumeration and recovery; the coordinator applies target-selection policy.
 class DeviceProbe final : public QObject {
@@ -10,11 +15,11 @@ public:
     static constexpr auto None = DeviceManager::None;
     static constexpr auto ADB = DeviceManager::ADB;
     static constexpr auto Fastboot = DeviceManager::Fastboot;
-    enum class Phase { Idle, Adb, Fastboot, Recovering };
+    enum class Phase { Idle, CheckingBeforeAdb, Adb, CheckingBeforeFastboot, Fastboot, Recovering };
     enum class Scope { AdbOnly, AdbAndFastboot };
     explicit DeviceProbe(DeviceManager *manager);
     ~DeviceProbe() override;
-    bool active() const { return phase == Phase::Adb || phase == Phase::Fastboot; }
+    bool active() const { return phase != Phase::Idle && phase != Phase::Recovering; }
     bool adbOnly() const { return scope == Scope::AdbOnly; }
     bool released() const;
     QVector<QPointer<QProcess>> processes() const;
@@ -43,6 +48,11 @@ public:
     QVector<DeviceEntry> pendingAdbEntries;
     bool pendingAdbValid = false;
 private:
+    friend class DeviceInformationTests;
+    bool probeBlocked() const;
+    void checkExternalFastboot(Phase checking, std::function<void()> proceed);
+    void startAdbProbe();
+    QFutureWatcher<bool> *externalFastbootCheck = nullptr;
     DeviceManager *manager;
 };
 #endif
