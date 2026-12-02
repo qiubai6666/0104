@@ -182,6 +182,7 @@ private:
     QLabel *detailsScrollHint = nullptr;
     QHash<QString, QLabel *> detailsValueLabels;
     DeviceManager::DeviceSnapshot lastInfoSnapshot;
+    DeviceManager::DeviceMode lastUiMode = DeviceManager::None;
     bool rebootDisplayPending = false;
     QString operationLabelText;
     bool operationInProgress = false;

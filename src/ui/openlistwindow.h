@@ -102,11 +102,16 @@ private:
     enum class LogLevel { Info, Ok, Warning };
     enum class LogFilter { All, Info, Ok, Warning };
     struct LogEntry { QString time; QString text; LogLevel level; };
+    static constexpr int LogHistoryLimit = 500;
     static LogLevel classifyLog(const QString &text);
     bool acceptsLog(const LogEntry &entry) const;
     QList<LogEntry> m_logEntries;
     LogFilter m_logFilter = LogFilter::All;
     QList<QPushButton*> m_logFilters;
+    QTimer *m_logTimer = nullptr;
+    bool m_logSummaryDirty = false;
+    int m_pendingLogEntries = 0;
+    int m_evictedLogBlocks = 0;
     void setupUi();
     static void stylePill(QLabel *pill, const QString &text, const QString &fg,
                           const QString &bg, const QString &border);
@@ -177,8 +182,10 @@ private:
     void rebuildQueue(bool reset = false);
     void updateQueueVisibility();
     QSet<int> m_changedQueueRows;
-    void appendLogHtml(const LogEntry &entry);
-    void renderLog();
+    static QString logEntryHtml(const LogEntry &entry);
+    void updateLogPresentation();
+    void flushLogEntries();
+    void rebuildLog();
     void setLogFilter(LogFilter filter);
     void toggleLogSheet(bool open);
     void updateDrawerGeometry();

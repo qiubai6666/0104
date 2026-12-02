@@ -76,6 +76,11 @@ OpenListWindow::OpenListWindow(QWidget *launcher, OpenListService *service, Open
     m_progressTimer->setInterval(50);
     m_progressTimer->setTimerType(Qt::PreciseTimer);
     connect(m_progressTimer, &QTimer::timeout, this, &OpenListWindow::showRunProgress);
+    m_logTimer = new QTimer(this);
+    m_logTimer->setSingleShot(true);
+    m_logTimer->setInterval(16);
+    m_logTimer->setTimerType(Qt::PreciseTimer);
+    connect(m_logTimer, &QTimer::timeout, this, &OpenListWindow::updateLogPresentation);
     m_batchTimer = new QTimer(this);
     m_batchTimer->setSingleShot(true);
     connect(m_batchTimer, &QTimer::timeout, this, &OpenListWindow::advanceBatch);
@@ -853,12 +858,15 @@ void OpenListWindow::finish(const QString &message,bool ok) {
 }
 void OpenListWindow::log(const QString &text) {
     const LogEntry entry{ QDateTime::currentDateTime().toString("HH:mm:ss"), OpenList::redact(text), classifyLog(text) };
+    if (m_logEntries.size() == LogHistoryLimit) {
+        if (m_logOpen && m_pendingLogEntries < LogHistoryLimit && acceptsLog(m_logEntries.first()))
+            ++m_evictedLogBlocks;
+        m_logEntries.removeFirst();
+    }
     m_logEntries.append(entry);
-    while (m_logEntries.size() > 500) m_logEntries.removeFirst();
-    if (acceptsLog(entry)) appendLogHtml(entry);
-    m_logCount->setText(m_logEntries.size() > 99 ? QStringLiteral("99+") : QString::number(m_logEntries.size()));
-    m_logTotal->setText(QStringLiteral("共 %1 条").arg(m_logEntries.size()));
-    updateRecent();
+    m_logSummaryDirty = true;
+    if (m_logOpen) m_pendingLogEntries = qMin(LogHistoryLimit, m_pendingLogEntries + 1);
+    if (!m_logTimer->isActive()) m_logTimer->start();
 }
 void OpenListWindow::closeEvent(QCloseEvent *event) {
     // Openlist is a child tool window; closing it must not veto application shutdown.

@@ -29,10 +29,12 @@
 #include <QItemSelectionModel>
 #include <QAbstractItemModelTester>
 #include <QProcess>
+#include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QThread>
 #include <QScopeGuard>
 #include <QSemaphore>
+#include <QTextDocument>
 #include <cstdio>
 #include <algorithm>
 #ifdef Q_OS_WIN
@@ -3879,6 +3881,91 @@ private slots:
             if (scenario == "navigate") verify("parent", {"child"});
             else verify("parent/child", scenario == "empty" ? QStringList{} : QStringList{"file.txt"});
         }
+    }
+    void logDrawerBatchesUpdatesAndRetainsRecentHistory() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        Network network;
+        network.handler = [](const QNetworkRequest &request, const QJsonObject &) {
+            return new Reply(request, api({{"content", QJsonArray{}}, {"total", 0}}), 200);
+        };
+        OpenListService service(nullptr, &network, dir.path());
+        Runner runner;
+        OpenListInstaller installer(nullptr, &runner, "fake-adb", "fake-7z");
+        OpenListWindow window(nullptr, &service, &installer);
+        window.show();
+
+        auto *log = window.findChild<QPlainTextEdit *>("openListLog");
+        auto *trigger = window.findChild<QPushButton *>("openListLogTrigger");
+        auto *close = window.findChild<QPushButton *>("openListLogClose");
+        auto *clear = window.findChild<QPushButton *>("openListLogClear");
+        auto *all = window.findChild<QPushButton *>("openListLogFilter0");
+        auto *warnings = window.findChild<QPushButton *>("openListLogFilter3");
+        auto *badge = window.findChild<QLabel *>("openListLogCount");
+        auto *recent = window.findChild<QWidget *>("openListRecent");
+        QVERIFY(log && trigger && close && clear && all && warnings && badge && recent);
+        QSignalSpy documentUpdates(log->document(), &QTextDocument::contentsChanged);
+
+        emit installer.log(QStringLiteral("失败 <b>原始文本</b> https://private.example/secret"));
+        emit installer.log(QStringLiteral("普通信息-000\n续行"));
+        QTRY_COMPARE(badge->text(), QStringLiteral("2"));
+        QCOMPARE(documentUpdates.size(), 0);
+        const auto recentLabels = recent->findChildren<QLabel *>();
+        QVERIFY(std::any_of(recentLabels.cbegin(), recentLabels.cend(), [](const QLabel *label) {
+            return label->text().contains(QStringLiteral("普通信息-000"));
+        }));
+
+        trigger->click();
+        QVERIFY(log->isVisible());
+        QTRY_COMPARE(log->document()->blockCount(), 2);
+        QVERIFY(log->toPlainText().contains(QStringLiteral("<b>原始文本</b> [地址已隐藏]")));
+        QVERIFY(log->toPlainText().contains(QStringLiteral("普通信息-000 续行")));
+        warnings->click();
+        QTRY_VERIFY(!log->toPlainText().contains(QStringLiteral("普通信息-000")));
+        QVERIFY(log->toPlainText().contains(QStringLiteral("<b>原始文本</b>")));
+
+        documentUpdates.clear();
+        for (int i = 1; i <= 500; ++i)
+            emit installer.log(QStringLiteral("普通信息-%1").arg(i, 3, 10, QLatin1Char('0')));
+        QTRY_COMPARE(badge->text(), QStringLiteral("99+"));
+        QTRY_VERIFY(log->document()->isEmpty());
+        QVERIFY(documentUpdates.size() < 5);
+
+        all->click();
+        QTRY_COMPARE(log->document()->blockCount(), 500);
+        const QString history = log->toPlainText();
+        QCOMPARE(history.count(QLatin1Char('\n')), 499);
+        QVERIFY(history.section(QLatin1Char('\n'), 0, 0).endsWith(QStringLiteral("普通信息-001")));
+        QVERIFY(history.endsWith(QStringLiteral("普通信息-500")));
+        auto *scrollBar = log->verticalScrollBar();
+        QTRY_COMPARE(scrollBar->value(), scrollBar->maximum());
+        QVERIFY(scrollBar->maximum() > 100);
+        scrollBar->setValue(60);
+
+        documentUpdates.clear();
+        for (int i = 501; i <= 540; ++i)
+            emit installer.log(QStringLiteral("普通信息-%1").arg(i));
+        QTRY_VERIFY(log->toPlainText().endsWith(QStringLiteral("普通信息-540")));
+        QVERIFY(documentUpdates.size() < 5);
+        QCOMPARE(log->document()->blockCount(), 500);
+        QVERIFY(scrollBar->value() < scrollBar->maximum());
+
+        close->click();
+        documentUpdates.clear();
+        emit installer.log(QStringLiteral("抽屉关闭后的消息"));
+        QTest::qWait(40);
+        QCOMPARE(documentUpdates.size(), 0);
+        trigger->click();
+        QTRY_VERIFY(log->toPlainText().endsWith(QStringLiteral("抽屉关闭后的消息")));
+
+        emit installer.log(QStringLiteral("尚未绘制的消息"));
+        clear->click();
+        QCOMPARE(badge->text(), QStringLiteral("0"));
+        QTest::qWait(40);
+        QVERIFY(log->document()->isEmpty());
+        emit installer.log(QStringLiteral("清空后第一条"));
+        QTRY_COMPARE(badge->text(), QStringLiteral("1"));
+        QTRY_VERIFY(log->toPlainText().endsWith(QStringLiteral("清空后第一条")));
     }
     void folderNavigationAndWindow() {
         QWidget launcher;

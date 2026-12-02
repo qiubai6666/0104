@@ -141,9 +141,10 @@ DeviceCheckWindow::DeviceCheckWindow(QWidget *parent)
     connect(manager, &DeviceManager::detectionWarningChanged,
             this, [this](const QString &) { updateFooter(); });
 
+    const auto snapshot = manager->deviceSnapshot();
+    if (snapshot.mode == manager->currentMode() && snapshot.targetSerial == manager->deviceSerial())
+        lastInfoSnapshot = snapshot;
     updateUIForMode(manager->currentMode());
-
-    onDeviceInfoUpdated(manager->deviceSnapshot());
 }
 
 DeviceCheckWindow::~DeviceCheckWindow()
@@ -965,6 +966,7 @@ void DeviceCheckWindow::setDropHighlight(bool highlighted)
 
 void DeviceCheckWindow::updateUIForMode(DeviceManager::DeviceMode mode)
 {
+    lastUiMode = mode;
     if (mode == DeviceManager::None) {
         rebootDisplayPending = false;
         lastInfoSnapshot = {};
@@ -1139,22 +1141,21 @@ void DeviceCheckWindow::onDeviceModeChanged(DeviceManager::DeviceMode mode)
 
 void DeviceCheckWindow::onDeviceInfoUpdated(const DeviceManager::DeviceSnapshot &snapshot)
 {
-    if (DeviceManager::instance()->currentMode() == DeviceManager::None) {
-        lastInfoSnapshot = {};
-        updateDeviceCard();
-        return;
-    }
-    if (snapshot.mode != DeviceManager::instance()->currentMode()
-        || snapshot.targetSerial != DeviceManager::instance()->deviceSerial()) return;
+    auto *manager = DeviceManager::instance();
+    const auto mode = manager->currentMode();
+    if (snapshot.mode != mode || snapshot.targetSerial != manager->deviceSerial()) return;
+
     if (rebootDisplayPending) {
         // 操作期间保留过渡状态，直到重启收尾后取得新的完整快照。
         if (operationInProgress || !snapshot.ready) return;
         rebootDisplayPending = false;
         lastInfoSnapshot = snapshot;
-        updateUIForMode(DeviceManager::instance()->currentMode());
+        if (mode == lastUiMode) updateUIForMode(mode);
         return;
     }
     lastInfoSnapshot = snapshot;
+    // 模式切换时 DeviceManager 先发布快照，再发出模式信号，由模式回调刷新整页。
+    if (mode != lastUiMode) return;
     updateDeviceCard();
     if (detailsSheet && detailsSheet->isVisible()) updateDetailsContent();
 }

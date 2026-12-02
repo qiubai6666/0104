@@ -26,6 +26,8 @@
 #include <QSignalBlocker>
 #include <QStyledItemDelegate>
 #include <QTableView>
+#include <QTextBlock>
+#include <QTextCursor>
 #include <QTimer>
 #include <QVBoxLayout>
 #include <algorithm>
@@ -37,6 +39,7 @@ constexpr int SelectionRowHeight = 26;
 constexpr int SelectionRowSpacing = 4;
 constexpr int SelectionTopMargin = 5;
 constexpr int MaxVisibleSelectionRows = 3;
+constexpr int LogBatchSize = 64;
 
 class QueueDelegate final : public QStyledItemDelegate {
 public:
@@ -618,7 +621,7 @@ void OpenListWindow::setupUi() {
     auto *logCopy = new QVBoxLayout; logCopy->setContentsMargins(0,0,0,0); logCopy->setSpacing(2);
     auto *logTitle = new QLabel(QStringLiteral("运行日志"), logHead);
     logTitle->setStyleSheet("font-size:11px;font-weight:600;color:#ECF5FD;");
-    auto *logSub = new QLabel(QStringLiteral("实时记录 · 最近 500 条"), logHead);
+    auto *logSub = new QLabel(QStringLiteral("实时记录 · 最近 %1 条").arg(LogHistoryLimit), logHead);
     logSub->setStyleSheet("font-size:9px;color:#7F97AD;");
     logCopy->addWidget(logTitle); logCopy->addWidget(logSub);
     auto *liveBadge = new QLabel(QStringLiteral("LIVE"), logHead);
@@ -644,11 +647,14 @@ void OpenListWindow::setupUi() {
     logHeadLayout->addWidget(logClear); logHeadLayout->addWidget(logClose);
     sheetLayout->addWidget(logHead);
     m_log = new QPlainTextEdit(m_logSheet); m_log->setObjectName("openListLog");
-    m_log->setReadOnly(true); m_log->setMaximumBlockCount(500); m_log->setFrameShape(QFrame::NoFrame);
+    m_log->setReadOnly(true); m_log->setMaximumBlockCount(LogHistoryLimit); m_log->setFrameShape(QFrame::NoFrame);
     sheetLayout->addWidget(m_log,1);
     connect(logClear,&QPushButton::clicked,this,[this] {
-        m_logEntries.clear(); m_log->clear();
-        m_logCount->setText(QStringLiteral("0")); m_logTotal->setText(QStringLiteral("共 0 条")); updateRecent();
+        m_logTimer->stop();
+        m_logEntries.clear();
+        m_logSummaryDirty = true;
+        rebuildLog();
+        updateLogPresentation();
     });
     connect(logClose,&QPushButton::clicked,this,[this] { toggleLogSheet(false); });
     connect(m_logButton,&QPushButton::clicked,this,[this] { toggleLogSheet(!m_logOpen); });
@@ -1073,31 +1079,75 @@ bool OpenListWindow::acceptsLog(const LogEntry &entry) const {
     return false;
 }
 
-void OpenListWindow::appendLogHtml(const LogEntry &entry) {
+QString OpenListWindow::logEntryHtml(const LogEntry &entry) {
     static const char *tags[] = {"INFO", "OK", "WARN"};
     static const char *tagColors[] = {"#80B8F6", "#6FD8A6", "#E8BD6C"};
     static const char *textColors[] = {"#BED0E1", "#B7DCCB", "#E8D0A6"};
-    m_log->appendHtml(QStringLiteral(
-        "<span style=\"color:#637B92;\">%1</span>&nbsp;&nbsp;"
+    const int level = static_cast<int>(entry.level);
+    QString text = entry.text.toHtmlEscaped();
+    text.replace(QChar::ParagraphSeparator, QLatin1Char('\n'));
+    return QStringLiteral(
+        "<p style=\"margin:0;\"><span style=\"color:#637B92;\">%1</span>&nbsp;&nbsp;"
         "<span style=\"color:%2;font-weight:700;\">%3</span>&nbsp;&nbsp;"
-        "<span style=\"color:%4;\">%5</span>")
-        .arg(entry.time, tagColors[static_cast<int>(entry.level)], tags[static_cast<int>(entry.level)], textColors[static_cast<int>(entry.level)], entry.text.toHtmlEscaped()));
+        "<span style=\"color:%4;\">%5</span></p>")
+        .arg(entry.time, tagColors[level], tags[level], textColors[level], text);
 }
 
-void OpenListWindow::renderLog() {
-    m_log->setUpdatesEnabled(false);
+void OpenListWindow::updateLogPresentation() {
+    if (m_logSummaryDirty) {
+        m_logSummaryDirty = false;
+        m_logCount->setText(m_logEntries.size() > 99 ? QStringLiteral("99+") : QString::number(m_logEntries.size()));
+        m_logTotal->setText(QStringLiteral("共 %1 条").arg(m_logEntries.size()));
+        updateRecent();
+    }
+    if (m_logOpen) flushLogEntries();
+}
+
+void OpenListWindow::flushLogEntries() {
+    const int start = m_logEntries.size() - m_pendingLogEntries;
+    const int count = qMin(LogBatchSize, m_pendingLogEntries);
+    QString html;
+    for (int i = start; i < start + count; ++i) {
+        const auto &entry = m_logEntries.at(i);
+        if (acceptsLog(entry)) html += logEntryHtml(entry);
+    }
+    m_pendingLogEntries -= count;
+    if (m_pendingLogEntries > 0 && !m_logTimer->isActive()) m_logTimer->start();
+    if (html.isEmpty() && m_evictedLogBlocks == 0) return;
+
+    auto *scrollBar = m_log->verticalScrollBar();
+    const bool atEnd = scrollBar->value() == scrollBar->maximum();
+    QTextCursor cursor(m_log->document());
+    cursor.beginEditBlock();
+    if (m_evictedLogBlocks > 0) {
+        // Each formatted entry is a single paragraph, including multi-line messages.
+        const QTextBlock firstRetained = m_log->document()->findBlockByNumber(m_evictedLogBlocks);
+        if (firstRetained.isValid()) cursor.setPosition(firstRetained.position(), QTextCursor::KeepAnchor);
+        else cursor.movePosition(QTextCursor::End, QTextCursor::KeepAnchor);
+        cursor.removeSelectedText();
+        m_evictedLogBlocks = 0;
+    }
+    if (!html.isEmpty()) {
+        cursor.movePosition(QTextCursor::End);
+        if (!m_log->document()->isEmpty()) cursor.insertBlock();
+        cursor.insertHtml(html);
+    }
+    cursor.endEditBlock();
+    if (atEnd) scrollBar->setValue(scrollBar->maximum());
+}
+
+void OpenListWindow::rebuildLog() {
     m_log->clear();
-    for (const auto &entry : m_logEntries)
-        if (acceptsLog(entry)) appendLogHtml(entry);
-    m_log->setUpdatesEnabled(true);
-    m_log->verticalScrollBar()->setValue(m_log->verticalScrollBar()->maximum());
+    m_pendingLogEntries = m_logEntries.size();
+    m_evictedLogBlocks = 0;
+    flushLogEntries();
 }
 
 void OpenListWindow::setLogFilter(LogFilter filter) {
     m_logFilter = filter;
     for (int i = 0; i < m_logFilters.size(); ++i)
         if (m_logFilters[i]) m_logFilters[i]->setChecked(i == static_cast<int>(filter));
-    renderLog();
+    rebuildLog();
 }
 
 void OpenListWindow::toggleLogSheet(bool open) {
@@ -1108,7 +1158,7 @@ void OpenListWindow::toggleLogSheet(bool open) {
     if (open) {
         m_scrim->raise();
         m_logSheet->raise();
-        renderLog();
+        rebuildLog();
     }
 }
 
