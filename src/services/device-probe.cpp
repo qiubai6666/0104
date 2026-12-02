@@ -15,7 +15,9 @@
 using namespace DeviceMonitorSupport;
 
 namespace {
-constexpr int kProbeTimeoutMs = 5000;
+// The ADB CLI may have to connect and start the server, which waits for USB initialization.
+constexpr int kAdbProbeTimeoutMs = 10000;
+constexpr int kFastbootProbeTimeoutMs = 5000;
 constexpr int kProbeStuckRetryMs = 2000;
 constexpr int kProbeStuckMaxAttempts = 3;
 constexpr int kFastbootDisconnectConfirmations = 3;
@@ -178,18 +180,19 @@ void DeviceProbe::startProbe(QProcess *process, const QString &tool,
     // 新探测开始后，旧的卡死回收周期不再适用。
     recoveryTimer->stop();
     recoveryAttempts = 0;
-    phase = process == fastbootProcess ? Phase::Fastboot : Phase::Adb;
+    const bool isFastboot = process == fastbootProcess;
+    phase = isFastboot ? Phase::Fastboot : Phase::Adb;
     ProcessManager::disconnectBusiness(process);
     ProcessManager::registration(process).probeGeneration = generation;
     ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished),
             this, onFinished);
     ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this, onError);
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
-    watchdog->start(kProbeTimeoutMs);
+    watchdog->start(isFastboot ? kFastbootProbeTimeoutMs : kAdbProbeTimeoutMs);
     QStringList arguments{QStringLiteral("devices")};
     // -l 额外给出 model，用于多设备选择器；Fastboot 保持原有 devices 输出。
     if (longListing) arguments << QStringLiteral("-l");
-    if (process == fastbootProcess)
+    if (isFastboot)
         FastbootProcessTrace::begin(process, QStringLiteral("device-enumeration"), manager->m_deviceSerial, arguments);
     process->start(tool, arguments);
 }

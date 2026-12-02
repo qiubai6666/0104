@@ -492,6 +492,17 @@ private slots:
         QVERIFY(commandCount("adb", "devices") > 0);
         QCOMPARE(manager->deviceEntries().value(0).model, QStringLiteral("Fallback Model"));
     }
+    void slowAdbServerStartupStillDetectsConnectedDevice() {
+        setting("mode", "none");
+        setting("adb.devices", "List of devices attached\ncold-start\tdevice\n");
+        setting("adb.devices.delay", 6000);
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+
+        QTRY_VERIFY_WITH_TIMEOUT(manager->currentMode() == DeviceManager::ADB
+                                     || !manager->detectionWarning().isEmpty(), 8500);
+        QVERIFY2(manager->detectionWarning().isEmpty(), qPrintable(manager->detectionWarning()));
+        QCOMPARE(manager->deviceSerial(), QStringLiteral("cold-start"));
+    }
     void pauseDrainsEntireFastbootBatch() {
         setting("product.delay", 300);
         select(DeviceManager::Fastboot);
