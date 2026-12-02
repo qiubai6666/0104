@@ -79,7 +79,10 @@ DeviceManager::~DeviceManager()
 void DeviceManager::ensureMonitoring()
 {
     m_fullModeRefCount++;
-    if (m_fullModeRefCount == 1) m_information->refreshClock.invalidate();
+    // Connection monitoring already keeps ADB properties current. Only Fastboot
+    // details depend on a page requesting full monitoring.
+    if (m_fullModeRefCount == 1 && m_currentMode == Fastboot)
+        m_information->refreshClock.invalidate();
     qCDebug(AppLogging::monitoring) << "DeviceManager 全模式引用计数:" << m_fullModeRefCount;
     syncMonitoring(true);
 }

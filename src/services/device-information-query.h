@@ -2,6 +2,7 @@
 #define DEVICE_INFORMATION_QUERY_H
 
 #include "devicemanager.h"
+#include <QFutureWatcher>
 
 // A target-bound information chain with one owner for its timers and child processes.
 class DeviceInformationQuery final : public QObject {
@@ -13,7 +14,7 @@ public:
     static constexpr auto None = DeviceManager::None;
     static constexpr auto ADB = DeviceManager::ADB;
     static constexpr auto Fastboot = DeviceManager::Fastboot;
-    enum class State { Idle, WaitingForPrevious, Querying };
+    enum class State { Idle, CheckingExternalFastboot, WaitingForPrevious, Querying };
     explicit DeviceInformationQuery(DeviceManager *manager);
     ~DeviceInformationQuery() override;
     bool active() const { return state != State::Idle; }
@@ -42,9 +43,12 @@ public:
     int step = 0;
     DeviceSnapshot pendingSnapshot;
 private:
+    bool canUpdateDeviceInfo() const;
+    void startInfoQuery();
     void startFastbootBatch();
     void finishFastbootBatch(quint64 batchGeneration, QProcess::ExitStatus status, int exitCode);
     void applyFastbootValues(const QString &output, bool oemSucceeded);
     DeviceManager *manager;
+    QFutureWatcher<bool> *externalFastbootCheck = nullptr;
 };
 #endif

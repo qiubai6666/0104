@@ -18,6 +18,7 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QJsonArray>
+#include <QNetworkProxy>
 #include <QSignalSpy>
 #include <QScopeGuard>
 #include <QTcpServer>
@@ -170,6 +171,7 @@ class DeviceInformationTests : public QObject {
 private slots:
     void initTestCase() {
         savedAdbServerSocket = qgetenv("ADB_SERVER_SOCKET");
+        unusedAdbEndpoint.setProxy(QNetworkProxy::NoProxy);
         QVERIFY2(unusedAdbEndpoint.bind(QHostAddress::LocalHost, 0, QAbstractSocket::DontShareAddress),
                  qPrintable(unusedAdbEndpoint.errorString()));
     }
@@ -889,6 +891,28 @@ private slots:
         QTRY_VERIFY(!manager->m_information->active());
         QCOMPARE(queryCount("__ORANGE_INFO_PROPS__"), initialQueries + 1);
     }
+    void reopeningFullMonitoringReusesRecentAdbInfo() {
+        const auto connection = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 6000);
+        QTRY_VERIFY(!manager->m_information->active());
+        const int initialQueries = commandCount("adb", "shell");
+        QVERIFY(initialQueries > 0);
+        setting("ro.product.device.value", "beta");
+
+        for (int opening = 0; opening < 2; ++opening) {
+            const int previousProbes = commandCount("adb", "devices");
+            const auto page = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+            QTRY_VERIFY_WITH_TIMEOUT(commandCount("adb", "devices") > previousProbes
+                                    && !manager->m_probe->active()
+                                    && !manager->m_information->active(), 3500);
+            QCOMPARE(commandCount("adb", "shell"), initialQueries);
+            QCOMPARE(compact(manager->deviceSnapshot()), snapshot());
+        }
+
+        manager->refreshDevices();
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta"));
+        QCOMPARE(commandCount("adb", "shell"), initialQueries + 1);
+    }
     void polledInfoRefreshesAfterReplacementPauseAndExpiry() {
         manager->ensureAdbOnlyMonitoring();
         const auto monitoring = qScopeGuard([this] { manager->releaseAdbOnlyMonitoring(); });
@@ -1554,7 +1578,7 @@ private slots:
         const int initialQueries = commandCount("fastboot", "getvar");
         manager->updateDeviceInfo();
         manager->checkDeviceStatus();
-        QVERIFY(!manager->m_information->active());
+        QTRY_VERIFY(!manager->m_information->active());
         QTRY_VERIFY(!manager->m_probe->active());
         bool finished = false;
         manager->probeTargetPresence(DeviceManager::Fastboot, "first", this,
@@ -2058,6 +2082,22 @@ private slots:
         QVERIFY(info.contains(QStringLiteral("版本信息：未知\n")));
         QVERIFY(!info.contains("OrangeOS-16"));
         QTRY_COMPARE(manager->m_information->process->state(), QProcess::NotRunning);
+    }
+    void replacingTargetDuringExternalFastbootCheckQueriesOnlyReplacement() {
+        manager->setDetectedDevices(DeviceManager::ADB, {"first", "second"});
+        QCOMPARE(manager->deviceSerial(), QStringLiteral("first"));
+        manager->updateDeviceInfo();
+        QCOMPARE(manager->m_information->state, DeviceInformationQuery::State::CheckingExternalFastboot);
+        QVERIFY(manager->selectDevice("second"));
+
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta"));
+        QCOMPARE(manager->deviceSnapshot().targetSerial, QStringLiteral("second"));
+        QCOMPARE(commandCount("adb", "shell"), 1);
+        const QStringList commands = audit();
+        QCOMPARE(commands.size(), 1);
+        const auto arguments = QJsonDocument::fromJson(commands.constFirst().toUtf8()).array();
+        QCOMPARE(arguments.at(1).toString(), QStringLiteral("-s"));
+        QCOMPARE(arguments.at(2).toString(), QStringLiteral("second"));
     }
     void canceledExtendedQueryCannotPublishForReplacement() {
         setting("uname.delay", 1000);

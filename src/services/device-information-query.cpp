@@ -1,4 +1,5 @@
 #include "../app/app-logging.h"
+#include "device-console-monitor.h"
 #include "device-probe.h"
 #include "device-information-query.h"
 #include "device-monitor-support.h"
@@ -136,6 +137,7 @@ bool DeviceInformationQuery::released() const
 void DeviceInformationQuery::suspend()
 {
     ++generation;
+    if (state == State::CheckingExternalFastboot) state = State::Idle;
     stepTimer->stop(); watchdog->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
     ProcessManager::disconnectBusiness(process);
@@ -211,24 +213,58 @@ void DeviceInformationQuery::updatePolledDeviceInfo()
     updateDeviceInfo();
 }
 
-void DeviceInformationQuery::updateDeviceInfo()
+bool DeviceInformationQuery::canUpdateDeviceInfo() const
 {
-    if (manager->paused() || manager->draining() || manager->m_currentMode == None) return;
+    if (manager->paused() || manager->draining() || manager->m_currentMode == None) return false;
     if (manager->m_currentMode == Fastboot
         && ((manager->consoleSessionActive() && manager->m_snapshot.ready)
             || manager->m_faultedFastbootSerials.contains(manager->m_deviceSerial)
-            || (manager->m_fullModeRefCount == 0 && manager->hasMonitoringRequests()))) return;
-    // 所有外部 fastboot 都应让路，不依赖是否从本应用打开 CMD。
-    if (manager->externalFastbootRunning()) return;
+            || (manager->m_fullModeRefCount == 0 && manager->hasMonitoringRequests()))) return false;
     // Fastboot 探测仍在进行时推迟查询，避免与 devices 并发；下一轮探测结束会补查。
     if (manager->m_currentMode == Fastboot
         && (manager->m_probe->adbProcess->state() != QProcess::NotRunning
             || manager->m_probe->fastbootProcess->state() != QProcess::NotRunning)) {
-        return;
+        return false;
     }
     // Polling checks connectivity, but must not interrupt a slow property query.
-    if (active() && mode == manager->m_currentMode && serial == manager->m_deviceSerial) return;
-    if (state == State::WaitingForPrevious) return;
+    if (state == State::CheckingExternalFastboot || state == State::WaitingForPrevious) return false;
+    return !active() || mode != manager->m_currentMode || serial != manager->m_deviceSerial;
+}
+
+void DeviceInformationQuery::updateDeviceInfo()
+{
+    if (!canUpdateDeviceInfo()) return;
+    state = State::CheckingExternalFastboot;
+    // A superseded scan may still be running. Its completion will start the
+    // latest request, so repeated target changes never queue multiple scans.
+    if (externalFastbootCheck) return;
+
+    auto *watcher = new QFutureWatcher<bool>(this);
+    externalFastbootCheck = watcher;
+    const auto scanGeneration = generation;
+    const auto requestedMode = manager->m_currentMode;
+    const auto requestedSerial = manager->m_deviceSerial;
+    connect(watcher, &QFutureWatcher<bool>::finished, this,
+            [this, watcher, scanGeneration, requestedMode, requestedSerial] {
+        const bool externalRunning = watcher->result();
+        externalFastbootCheck = nullptr;
+        watcher->deleteLater();
+        if (state != State::CheckingExternalFastboot) return;
+        state = State::Idle;
+        if (scanGeneration != generation) {
+            updateDeviceInfo();
+            return;
+        }
+        if (!externalRunning && manager->m_currentMode == requestedMode
+            && manager->m_deviceSerial == requestedSerial && canUpdateDeviceInfo()) {
+            startInfoQuery();
+        }
+    });
+    watcher->setFuture(manager->m_console->scanExternalFastboot());
+}
+
+void DeviceInformationQuery::startInfoQuery()
+{
     pendingSnapshot = {};
     // 新查询开始前确保旧 getvar 已退出；否则宁可推迟，也不叠加 USB 命令。
     if (!cancelInfoQuery()) {
