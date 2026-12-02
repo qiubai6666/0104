@@ -15,9 +15,9 @@ class QPushButton; class QPlainTextEdit; class QFrame; class QResizeEvent; class
 class OpenListWindow final : public QWidget {
     Q_OBJECT
 public:
-    explicit OpenListWindow(QWidget *parent = nullptr, OpenListService *service = nullptr,
+    explicit OpenListWindow(QWidget *launcher = nullptr, OpenListService *service = nullptr,
                             OpenListInstaller *installer = nullptr, const QString &desktopRoot = QString(),
-                            MtManagerService *mtService = nullptr);
+                            MtManagerService *mtService = nullptr, QWidget *pageParent = nullptr);
     bool isBusy() const { return m_busy; }
     void prefetchMtVersion();
 protected:

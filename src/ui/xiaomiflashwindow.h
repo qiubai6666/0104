@@ -13,7 +13,7 @@ class LogUpdateBuffer;
 class XiaomiFlashWindow : public QWidget {
     Q_OBJECT
 public:
-    explicit XiaomiFlashWindow(QWidget *launcher = nullptr);
+    explicit XiaomiFlashWindow(QWidget *launcher = nullptr, QWidget *pageParent = nullptr);
     bool isBusy() const { return m_service->isBusy(); }
 protected:
     void closeEvent(QCloseEvent *event) override;

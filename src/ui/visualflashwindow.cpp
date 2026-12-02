@@ -265,11 +265,9 @@ QString shortList(const QVector<VisualFlash::PartitionEntry> &items, int limit =
 
 }  // namespace
 
-VisualFlashWindow::VisualFlashWindow(QWidget *launcher)
-    : QWidget(nullptr), m_launcher(launcher)
+VisualFlashWindow::VisualFlashWindow(QWidget *launcher, QWidget *pageParent)
+    : QWidget(pageParent, pageParent ? Qt::Widget : Qt::Window), m_launcher(launcher)
 {
-    // 独立任务栏入口：不挂到常驻置顶菜单的原生父链上。
-    setWindowFlags(Qt::Window);
     if (launcher) connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
     setWindowTitle(QStringLiteral("秋白工作室 · 可视刷写"));
     setObjectName(QStringLiteral("VisualFlashView"));
@@ -786,7 +784,7 @@ void VisualFlashWindow::updateDeviceCard()
     DeviceManager *manager = DeviceManager::instance();
     const DeviceManager::DeviceMode mode = manager->currentMode();
     m_modeBadge->setText(modeText(mode));
-    m_modeBadge->setStyleSheet(modeBadgeStyle(mode));
+    UIHelper::setStyleSheetIfChanged(m_modeBadge, modeBadgeStyle(mode));
 
     QString name = manager->deviceDisplayName();
     if (name.isEmpty()) name = m_snapshot.product;
@@ -804,7 +802,7 @@ void VisualFlashWindow::updateDeviceCard()
                                ? (m_snapshot.unlocked ? QStringLiteral("已解锁")
                                                       : QStringLiteral("已上锁"))
                                : QStringLiteral("解锁未知"));
-    m_unlockLabel->setStyleSheet(
+    UIHelper::setStyleSheetIfChanged(m_unlockLabel,
         m_snapshot.unlockKnown && !m_snapshot.unlocked
             ? QStringLiteral("color:#B45309;")
             : AppTheme::style(QStringLiteral("color:${subtle};")));

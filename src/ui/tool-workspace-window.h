@@ -17,6 +17,7 @@ class ToolWorkspaceWindow : public QWidget
     Q_OBJECT
 public:
     explicit ToolWorkspaceWindow(QWidget *launcher = nullptr);
+    QWidget *pageContainer() const;
     void openTool(QWidget *page, const QString &title, const QIcon &icon,
                   std::function<bool()> closeBlocked = {});
     bool closeTool(QWidget *page);

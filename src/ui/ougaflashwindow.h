@@ -27,11 +27,12 @@ class LogUpdateBuffer;
 class OugaFlashWindow : public QWidget {
   Q_OBJECT
 public:
-  explicit OugaFlashWindow(QWidget *parent = nullptr,
+  explicit OugaFlashWindow(QWidget *launcher = nullptr,
                            OugaCommandRunner *runner = nullptr,
                            const QString &logDirectory = {},
                            std::function<QString()> preferredSerial = {},
-                           std::function<bool()> monitoringEnabled = {});
+                           std::function<bool()> monitoringEnabled = {},
+                           QWidget *pageParent = nullptr);
   bool isBusy() const;
 
 protected:

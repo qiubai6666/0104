@@ -3,6 +3,7 @@
 
 #include "../uihelper.h"
 #include "../../app/apptheme.h"
+#include <QElapsedTimer>
 #include <QEnterEvent>
 #include <QFontMetrics>
 #include <QHideEvent>
@@ -700,10 +701,9 @@ public:
         setAttribute(Qt::WA_TransparentForMouseEvents);
         m_icon = toneIcon(QStringLiteral("smartphone"), AppTheme::Accent, this);
         m_timer = new QTimer(this);
-        m_timer->setInterval(33);
         connect(m_timer, &QTimer::timeout, this, [this]() {
-            m_phase = (m_phase + 33) % 2600;
             update();
+            scheduleFrame();
         });
     }
 
@@ -712,9 +712,9 @@ protected:
     {
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing);
-        const qreal progress = (m_phase % 2600) / 2600.0;
-        const qreal pulse = qMin<qreal>(1.0, progress / 0.7);
-        if (pulse < 1.0) {
+        const int phase = animationPhase();
+        if (phase < kPulseDurationMs) {
+            const qreal pulse = qreal(phase) / kPulseDurationMs;
             const qreal radius = 19 + 5 * pulse;
             painter.setPen(QPen(AppTheme::withAlpha(AppTheme::Accent, int(41 * (1.0 - pulse))), 1));
             painter.setBrush(Qt::NoBrush);
@@ -730,19 +730,48 @@ protected:
     void showEvent(QShowEvent *event) override
     {
         QWidget::showEvent(event);
-        m_timer->start();
+        if (!m_clock.isValid()) m_clock.start();
+        scheduleFrame();
     }
 
     void hideEvent(QHideEvent *event) override
     {
         QWidget::hideEvent(event);
         m_timer->stop();
+        m_pausedPhase = animationPhase();
+        m_clock.invalidate();
     }
 
 private:
+    static constexpr int kFrameIntervalMs = 33;
+    static constexpr int kCycleDurationMs = 2600;
+    static constexpr int kPulseDurationMs = 1820;
+
+    int animationPhase() const
+    {
+        const qint64 elapsed = m_clock.isValid() ? m_clock.elapsed() : 0;
+        return int((m_pausedPhase + elapsed) % kCycleDurationMs);
+    }
+
+    void scheduleFrame()
+    {
+        const int phase = animationPhase();
+        const int delay = phase < kPulseDurationMs
+            ? qMin(kFrameIntervalMs, kPulseDurationMs - phase)
+            : kCycleDurationMs - phase;
+        const auto type = phase + kFrameIntervalMs < kPulseDurationMs
+            ? Qt::CoarseTimer : Qt::PreciseTimer;
+        if (!m_timer->isActive() || m_timer->interval() != delay ||
+            m_timer->timerType() != type) {
+            m_timer->setTimerType(type);
+            m_timer->start(delay);
+        }
+    }
+
     QTimer *m_timer = nullptr;
     QIcon m_icon;
-    int m_phase = 0;
+    QElapsedTimer m_clock;
+    int m_pausedPhase = 0;
 };
 
 class Hairline final : public QWidget

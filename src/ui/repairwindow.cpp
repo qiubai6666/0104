@@ -140,36 +140,43 @@ void RepairWindow::onButtonClicked()
         installModule();
         break;
     case OpenList:
-        if (!openListWindow) openListWindow = new OpenListWindow(this, openListService);
+        if (!openListWindow)
+            openListWindow = new OpenListWindow(nullptr, openListService, nullptr, {}, nullptr,
+                                                toolPageParent());
         openListWindow->prefetchMtVersion();
         openTool(openListWindow, QStringLiteral("Openlist"), QStringLiteral("cloud"));
         break;
     case XiaomiFlash:
-        if (!xiaomiWindow) xiaomiWindow = new XiaomiFlashWindow(this);
+        if (!xiaomiWindow) xiaomiWindow = new XiaomiFlashWindow(nullptr, toolPageParent());
         openTool(xiaomiWindow, QStringLiteral("小米线刷"), QStringLiteral("zap"),
                  [this] { return xiaomiWindow->isBusy(); });
         break;
     case OugaFlash:
-        if (!ougaWindow) ougaWindow = new OugaFlashWindow(this, nullptr, {}, [] {
+        if (!ougaWindow) ougaWindow = new OugaFlashWindow(nullptr, nullptr, {}, [] {
             return DeviceManager::instance()->deviceSerial();
         }, [] {
             return DeviceManager::instance()->monitoringEnabled();
-        });
+        }, toolPageParent());
         openTool(ougaWindow, QStringLiteral("欧加线刷"), QStringLiteral("cpu"),
                  [this] { return ougaWindow->isBusy(); });
         break;
     case VisualFlash:
-        if (!visualWindow) visualWindow = new VisualFlashWindow(this);
+        if (!visualWindow) visualWindow = new VisualFlashWindow(nullptr, toolPageParent());
         openTool(visualWindow, QStringLiteral("可视刷写"), QStringLiteral("hard-drive"),
                  [this] { return visualWindow->isBusy(); });
         break;
     }
 }
 
+QWidget *RepairWindow::toolPageParent()
+{
+    if (!toolWorkspace) toolWorkspace = new ToolWorkspaceWindow(this);
+    return toolWorkspace->pageContainer();
+}
+
 void RepairWindow::openTool(QWidget *page, const QString &title, const QString &icon,
                             std::function<bool()> closeBlocked)
 {
-    if (!toolWorkspace) toolWorkspace = new ToolWorkspaceWindow(this);
     toolWorkspace->openTool(page, title,
         UIHelper::menuIcon(icon, QColor(QStringLiteral("#2863b1")), devicePixelRatioF()),
         std::move(closeBlocked));

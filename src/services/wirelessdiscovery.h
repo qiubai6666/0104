@@ -3,6 +3,7 @@
 
 #include <QObject>
 #include <QHash>
+#include <QNetworkInterface>
 #include <QSet>
 #include <QTimer>
 #include <QUdpSocket>
@@ -24,6 +25,7 @@ signals:
 private:
     friend class WirelessDiscoveryTests;
     struct Service { QString host; quint16 port = 0; };
+    void refreshInterfaces();
     void query(const QString &name, quint16 type);
     void receive();
     void consume(const QByteArray &packet);
@@ -34,6 +36,7 @@ private:
     QTimer m_timeout;
     QTimer m_retry;
     bool m_active = false;
+    QList<QNetworkInterface> m_interfaces;
     QHash<QString, Service> m_services;
     QHash<QString, QString> m_addresses;
     QSet<QString> m_questions;

@@ -1,9 +1,11 @@
 #include "wirelessdiscovery.h"
 
 #include <QNetworkDatagram>
-#include <QNetworkInterface>
 #include <QVariant>
 #include <QtEndian>
+
+#include <algorithm>
+#include <utility>
 
 namespace {
 const QString kService = QStringLiteral("_adb-tls-connect._tcp.local.");
@@ -60,6 +62,7 @@ WirelessDiscovery::WirelessDiscovery(QObject *parent) : QObject(parent)
     });
     m_retry.setInterval(800);
     connect(&m_retry, &QTimer::timeout, this, [this] {
+        refreshInterfaces();
         m_questions.clear();
         query(kService, 12);
         for (const Service &service : m_services)
@@ -81,6 +84,7 @@ void WirelessDiscovery::start()
         return;
     }
     m_socket.setSocketOption(QAbstractSocket::MulticastTtlOption, 255);
+    refreshInterfaces();
     query(kService, 12);
     m_retry.start();
     m_timeout.start(2600);
@@ -92,6 +96,7 @@ void WirelessDiscovery::stop()
     m_timeout.stop();
     m_retry.stop();
     m_socket.close();
+    m_interfaces.clear();
 }
 
 QByteArray WirelessDiscovery::question(const QString &name, quint16 type)
@@ -110,6 +115,22 @@ QByteArray WirelessDiscovery::question(const QString &name, quint16 type)
     return packet;
 }
 
+void WirelessDiscovery::refreshInterfaces()
+{
+    // Share the eligible interfaces with follow-up queries until the next retry.
+    m_interfaces = QNetworkInterface::allInterfaces();
+    m_interfaces.removeIf([](const QNetworkInterface &network) {
+        const auto flags = network.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
+            || !(flags & QNetworkInterface::CanMulticast) || (flags & QNetworkInterface::IsLoopBack))
+            return true;
+        const auto entries = network.addressEntries();
+        return std::none_of(entries.cbegin(), entries.cend(), [](const QNetworkAddressEntry &entry) {
+            return entry.ip().protocol() == QAbstractSocket::IPv4Protocol;
+        });
+    });
+}
+
 void WirelessDiscovery::query(const QString &name, quint16 type)
 {
     if (!m_active || m_socket.state() != QAbstractSocket::BoundState) return;
@@ -118,15 +139,7 @@ void WirelessDiscovery::query(const QString &name, quint16 type)
     m_questions.insert(key);
     const QByteArray packet = question(name, type);
     if (packet.isEmpty()) return;
-    for (const QNetworkInterface &network : QNetworkInterface::allInterfaces()) {
-        const auto flags = network.flags();
-        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
-            || !(flags & QNetworkInterface::CanMulticast) || (flags & QNetworkInterface::IsLoopBack))
-            continue;
-        bool hasIpv4 = false;
-        for (const QNetworkAddressEntry &entry : network.addressEntries())
-            hasIpv4 |= entry.ip().protocol() == QAbstractSocket::IPv4Protocol;
-        if (!hasIpv4) continue;
+    for (const QNetworkInterface &network : std::as_const(m_interfaces)) {
         m_socket.setMulticastInterface(network);
         m_socket.writeDatagram(packet, QHostAddress(QStringLiteral("224.0.0.251")), 5353);
     }

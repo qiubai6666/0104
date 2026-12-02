@@ -57,6 +57,11 @@ ToolWorkspaceWindow::ToolWorkspaceWindow(QWidget *launcher)
     connect(m_tabs, &QTabBar::currentChanged, this, &ToolWorkspaceWindow::selectTool);
 }
 
+QWidget *ToolWorkspaceWindow::pageContainer() const
+{
+    return m_pages;
+}
+
 int ToolWorkspaceWindow::indexOf(QWidget *page) const
 {
     return m_openPages.indexOf(page);
@@ -68,7 +73,8 @@ void ToolWorkspaceWindow::openTool(QWidget *page, const QString &title, const QI
     if (!page) return;
     if (m_pages->indexOf(page) < 0) {
         const QSize contentSize = page->size().expandedTo(page->minimumSize());
-        page->setParent(m_pages, Qt::Widget);
+        if (page->parentWidget() != m_pages || page->isWindow())
+            page->setParent(m_pages, Qt::Widget);
         page->setAttribute(Qt::WA_DeleteOnClose, false);
         page->setAttribute(Qt::WA_StyledBackground);
         m_pages->addWidget(page);

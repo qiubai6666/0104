@@ -50,14 +50,14 @@ OpenListWindow::LogLevel OpenListWindow::classifyLog(const QString &text) {
     return LogLevel::Info;
 }
 
-OpenListWindow::OpenListWindow(QWidget *parent, OpenListService *service, OpenListInstaller *installer,
-                               const QString &desktopRoot, MtManagerService *mtService)
-    : QWidget(nullptr), m_launcher(parent),
+OpenListWindow::OpenListWindow(QWidget *launcher, OpenListService *service, OpenListInstaller *installer,
+                               const QString &desktopRoot, MtManagerService *mtService, QWidget *pageParent)
+    : QWidget(pageParent), m_launcher(launcher),
       m_service(service ? service : new OpenListService(this, nullptr, QString(), OpenList::defaultListingCacheFile())),
       m_installer(installer ? installer : new OpenListInstaller(this)),
       m_mtService(mtService ? mtService : new MtManagerService(this)),
       m_desktopDirectory(OpenList::desktopTransferDirectory(desktopRoot)) {
-    if (parent) connect(parent, &QObject::destroyed, this, &QObject::deleteLater);
+    if (launcher) connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
     setWindowTitle(QStringLiteral("Openlist"));
     setAttribute(Qt::WA_DeleteOnClose,false); setAttribute(Qt::WA_QuitOnClose,false);
     m_renderTimer = new QTimer(this);

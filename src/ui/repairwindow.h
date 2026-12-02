@@ -77,6 +77,7 @@ private:
     bool validateAdbOperation();
     void startAdbCommand(const QStringList &arguments);
     QStringList adbArguments(const QStringList &arguments) const;
+    QWidget *toolPageParent();
     void openTool(QWidget *page, const QString &title, const QString &icon,
                   std::function<bool()> closeBlocked = {});
 

@@ -39,6 +39,10 @@ public:
     // Control-center panel: same translucent glass as drawers, but 24px radius
     // and no forced size (the panel manages its own fixed size).
     static void applyControlCenterSurface(QWidget *panel);
+    static void setStyleSheetIfChanged(QWidget *widget, const QString &style)
+    {
+        if (widget->styleSheet() != style) widget->setStyleSheet(style);
+    }
     static QIcon menuIcon(const QString &name, qreal devicePixelRatio = 1.0);
     // 控制中心内的强调色图标：按预览稿使用主题 accent 而非墨色。
     static QIcon menuIcon(const QString &name, const QColor &color, qreal devicePixelRatio = 1.0);

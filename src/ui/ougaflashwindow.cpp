@@ -29,6 +29,7 @@
 #include <QPlainTextEdit>
 #include <QProgressBar>
 #include <QPushButton>
+#include <QRegularExpression>
 #include <QResizeEvent>
 #include <QScreen>
 #include <QScrollBar>
@@ -129,14 +130,16 @@ public:
     setAccessibleName(text());
     clock.start();
     timer.setObjectName("ougaMarqueeTimer");
-    timer.setInterval(33);
-    QObject::connect(&timer, &QTimer::timeout, this, [this] { update(); });
+    QObject::connect(&timer, &QTimer::timeout, this, [this] {
+      update();
+      scheduleFrame();
+    });
   }
 
 protected:
   void showEvent(QShowEvent *event) override {
     QCheckBox::showEvent(event);
-    timer.start();
+    scheduleFrame();
   }
   void hideEvent(QHideEvent *event) override {
     timer.stop();
@@ -153,9 +156,10 @@ protected:
     QRect textArea(indicator.right() + 5, 0, 52, height());
     painter.setClipRect(textArea);
     painter.setPen(isEnabled() ? QColor("#526579") : QColor("#A9B5C1"));
-    const int time = int(clock.elapsed() % 5000);
+    const int phase = animationPhase();
     const qreal offset =
-        time < 800 ? 0 : (time > 4200 ? 87 : (time - 800) * 87.0 / 3400);
+        qBound(0, phase - kScrollStartMs, kScrollEndMs - kScrollStartMs) *
+        87.0 / (kScrollEndMs - kScrollStartMs);
     const int baseline =
         (height() + fontMetrics().ascent() - fontMetrics().descent()) / 2;
     for (int i = 0; i < 2; ++i)
@@ -164,6 +168,33 @@ protected:
   }
 
 private:
+  static constexpr int kFrameIntervalMs = 33;
+  static constexpr int kCycleDurationMs = 5000;
+  static constexpr int kScrollStartMs = 800;
+  static constexpr int kScrollEndMs = 4200;
+
+  int animationPhase() const {
+    return int(clock.elapsed() % kCycleDurationMs);
+  }
+
+  void scheduleFrame() {
+    const int phase = animationPhase();
+    int delay;
+    if (phase < kScrollStartMs) {
+      delay = kScrollStartMs - phase + kFrameIntervalMs;
+    } else if (phase < kScrollEndMs) {
+      delay = qMin(kFrameIntervalMs, kScrollEndMs - phase);
+    } else {
+      delay = kCycleDurationMs - phase;
+    }
+    const auto type = phase >= kScrollStartMs && phase + kFrameIntervalMs < kScrollEndMs
+        ? Qt::CoarseTimer : Qt::PreciseTimer;
+    if (!timer.isActive() || timer.interval() != delay || timer.timerType() != type) {
+      timer.setTimerType(type);
+      timer.start(delay);
+    }
+  }
+
   QElapsedTimer clock;
   QTimer timer;
 };
@@ -317,15 +348,14 @@ private:
   QTimer timer;
 };
 
-OugaFlashWindow::OugaFlashWindow(QWidget *parent, OugaCommandRunner *runner,
+OugaFlashWindow::OugaFlashWindow(QWidget *launcher, OugaCommandRunner *runner,
                                  const QString &logDirectory, std::function<QString()> preferredSerial,
-                                 std::function<bool()> monitoringEnabled)
-    : QWidget(nullptr), m_launcher(parent), m_preferredSerial(std::move(preferredSerial)),
+                                 std::function<bool()> monitoringEnabled, QWidget *pageParent)
+    : QWidget(pageParent, pageParent ? Qt::Widget : Qt::Window),
+      m_launcher(launcher), m_preferredSerial(std::move(preferredSerial)),
       m_monitoringEnabled(std::move(monitoringEnabled)), m_logDirectory(logDirectory) {
-  // Keep the always-on-top menu out of the native ownership/z-order chain.
-  setWindowFlags(Qt::Window);
-  if (parent)
-    connect(parent, &QObject::destroyed, this, &QObject::deleteLater);
+  if (launcher)
+    connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
   setWindowTitle("秋白工作室 · 欧加线刷");
   setObjectName("OujiaFlashView");
   const QSize initialSize(qRound(866 * 0.9), qRound(729 * 0.9));
@@ -878,7 +908,9 @@ void OugaFlashWindow::log(const QString &message) {
     cursor.mergeCharFormat(content);
     cursor.clearSelection();
   }
-  const auto summary = QRegularExpression("^刷写任务总结：成功 (\\d+) 个，失败 (\\d+) 个\\.$").match(text);
+  static const QRegularExpression summaryPattern(
+      QStringLiteral("^刷写任务总结：成功 (\\d+) 个，失败 (\\d+) 个\\.$"));
+  const auto summary = summaryPattern.match(text);
   if (summary.hasMatch()) {
     const int end = cursor.position();
     for (int span : {1, 2}) {
@@ -891,7 +923,9 @@ void OugaFlashWindow::log(const QString &message) {
     }
     cursor.setPosition(end);
   }
-  const auto criticalCount = QRegularExpression("^找到 (\\d+) 个关键分区\\.\\.\\.$").match(text);
+  static const QRegularExpression criticalCountPattern(
+      QStringLiteral("^找到 (\\d+) 个关键分区\\.\\.\\.$"));
+  const auto criticalCount = criticalCountPattern.match(text);
   if (criticalCount.hasMatch()) {
     const int end = cursor.position();
     cursor.setPosition(end - text.size() + criticalCount.capturedStart(1));

@@ -19,11 +19,6 @@
 #include <functional>
 
 namespace MenuUi {
-inline void setStyleSheetIfChanged(QWidget *widget, const QString &style)
-{
-    if (widget->styleSheet() != style) widget->setStyleSheet(style);
-}
-
 // 控制中心行按钮：图标与文字由兄弟 QLabel 渲染（投屏 spinner/状态需要独立刷新），
 // 按钮本体只负责点击区域、底色与选中描边，因此不绘制 QIcon 内容。
 class RowButton : public QPushButton

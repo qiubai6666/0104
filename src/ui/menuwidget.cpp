@@ -583,7 +583,7 @@ void MenuWidget::updateScreenCastButton()
     pill->setState(streaming ? QStringLiteral("ok")
                              : loading ? QStringLiteral("loading") : QStringLiteral("off"));
 
-    setStyleSheetIfChanged(screenCastIconLabel, castWellStyle(tone, dark));
+    UIHelper::setStyleSheetIfChanged(screenCastIconLabel, castWellStyle(tone, dark));
     if (ball) {
         ball->setCastState(loading ? FloatingBall::Loading
                          : streaming ? FloatingBall::Streaming : FloatingBall::Idle);
@@ -689,7 +689,7 @@ void MenuWidget::updateDeviceRow()
     if (locked && devicePicker && devicePicker->isVisible()) closeDevicePicker();
     if (devicePresenceDot) {
         devicePresenceDot->setProperty("fastboot", fastboot);
-        setStyleSheetIfChanged(devicePresenceDot, QStringLiteral(
+        UIHelper::setStyleSheetIfChanged(devicePresenceDot, QStringLiteral(
                 "background:%1; border:1px solid %2; border-radius:3px;")
                 .arg(fastboot ? QStringLiteral("#D28B22") : QStringLiteral("#1C9D5B"),
                      QApplication::palette().color(QPalette::Window).lightness() < 128
@@ -843,17 +843,17 @@ void MenuWidget::refreshDeviceRowChrome()
         "QPushButton#deviceRowButton[keyboardFocusVisible=\"true\"]:focus:enabled { border-color:%1; }"
         "QPushButton#deviceRowButton:disabled { border-color:rgba(146,166,181,40); }")
         .arg(accent.name());
-    setStyleSheetIfChanged(deviceRowButton, rowStyle);
+    UIHelper::setStyleSheetIfChanged(deviceRowButton, rowStyle);
     deviceRowButton->setCursor(locked ? Qt::ArrowCursor : Qt::PointingHandCursor);
 
     if (open) {
-        setStyleSheetIfChanged(deviceAvatar, dark
+        UIHelper::setStyleSheetIfChanged(deviceAvatar, dark
             ? QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2b3a48, stop:1 #24384a);"
                              " border:1px solid rgba(63,140,242,60); border-radius:9px;")
             : QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #F8FBFF, stop:1 #E7F1FD);"
                              " border:1px solid rgba(47,126,235,41); border-radius:9px;"));
     } else {
-        setStyleSheetIfChanged(deviceAvatar, dark
+        UIHelper::setStyleSheetIfChanged(deviceAvatar, dark
             ? QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #2b3a46, stop:1 #26343f);"
                              " border:1px solid rgba(146,166,181,40); border-radius:9px;")
             : QStringLiteral("background:qlineargradient(x1:0,y1:0,x2:1,y2:1, stop:0 #F9FBFD, stop:1 #EAF2F8);"
@@ -865,14 +865,15 @@ void MenuWidget::refreshDeviceRowChrome()
 
     if (locked) {
         deviceEndmark->setPixmap(lockPixmap(accent, devicePixelRatioF()));
-        setStyleSheetIfChanged(deviceEndmark, dark
+        UIHelper::setStyleSheetIfChanged(deviceEndmark, dark
             ? QStringLiteral("background:rgba(63,140,242,34); border:1px solid rgba(63,140,242,52); border-radius:6px;")
             : QStringLiteral("background:rgba(47,126,235,26); border:1px solid rgba(47,126,235,31); border-radius:6px;"));
     } else {
         const QColor chevronColor = open ? (dark ? QColor("#63a7e6") : QColor("#2F7EEB"))
                                          : (dark ? QColor("#7f95a6") : QColor("#95A6B2"));
         deviceEndmark->setPixmap(rotatedChevron(chevronColor, devicePixelRatioF(), open ? 270 : 90));
-        setStyleSheetIfChanged(deviceEndmark, QStringLiteral("background:transparent; border:none; border-radius:6px;"));
+        UIHelper::setStyleSheetIfChanged(deviceEndmark,
+            QStringLiteral("background:transparent; border:none; border-radius:6px;"));
     }
 }
 

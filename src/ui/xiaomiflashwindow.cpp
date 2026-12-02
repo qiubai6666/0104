@@ -27,11 +27,9 @@
 #include <QPainter>
 #include <QSvgRenderer>
 
-XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher)
-    : QWidget(nullptr), m_service(new XiaomiFlashService(this)), m_launcher(launcher) {
-    // Match the existing Ouga taskbar window, not the always-on-top menu's
-    // native ownership chain. The launcher still protects active tasks.
-    setWindowFlags(Qt::Window);
+XiaomiFlashWindow::XiaomiFlashWindow(QWidget *launcher, QWidget *pageParent)
+    : QWidget(pageParent, pageParent ? Qt::Widget : Qt::Window),
+      m_service(new XiaomiFlashService(this)), m_launcher(launcher) {
     if (launcher) connect(launcher, &QObject::destroyed, this, &QObject::deleteLater);
     setWindowTitle("秋白工作室 · 小米线刷");
     setObjectName("XiaomiFlashView");

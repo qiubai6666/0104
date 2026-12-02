@@ -31,7 +31,7 @@ class VisualFlashWindow : public QWidget
     Q_OBJECT
 
 public:
-    explicit VisualFlashWindow(QWidget *launcher = nullptr);
+    explicit VisualFlashWindow(QWidget *launcher = nullptr, QWidget *pageParent = nullptr);
     ~VisualFlashWindow() override;
 
     bool isBusy() const;
