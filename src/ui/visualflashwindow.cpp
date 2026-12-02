@@ -351,7 +351,8 @@ void VisualFlashWindow::updateMonitoringReference()
 {
     const bool needed = isVisible() || isBusy();
     if (needed == bool(m_monitoring)) return;
-    if (needed) m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::Full);
+    if (needed) m_monitoring = DeviceManager::instance()->acquireMonitoring(
+        DeviceManager::MonitoringMode::Full, DeviceManager::AdbDetails::OnDemand);
     else m_monitoring.reset();
 }
 

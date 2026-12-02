@@ -25,7 +25,7 @@ DeviceManager* DeviceManager::instance()
 }
 
 DeviceManager::MonitoringLease::MonitoringLease(MonitoringLease &&other) noexcept
-    : m_manager(other.m_manager), m_mode(other.m_mode)
+    : m_manager(other.m_manager), m_mode(other.m_mode), m_details(other.m_details)
 {
     other.m_manager.clear();
 }
@@ -36,6 +36,7 @@ DeviceManager::MonitoringLease &DeviceManager::MonitoringLease::operator=(Monito
     reset();
     m_manager = other.m_manager;
     m_mode = other.m_mode;
+    m_details = other.m_details;
     other.m_manager.clear();
     return *this;
 }
@@ -44,22 +45,19 @@ void DeviceManager::MonitoringLease::reset()
 {
     auto *manager = m_manager.data();
     m_manager.clear();
-    if (!manager) return;
-    switch (m_mode) {
-    case MonitoringMode::Full: manager->releaseFullModeMonitoring(); break;
-    case MonitoringMode::AdbOnly: manager->releaseAdbOnlyMonitoring(); break;
-    case MonitoringMode::Connection: manager->releaseConnectionMonitoring(); break;
-    }
+    if (manager) manager->adjustMonitoring(m_mode, m_details, -1);
 }
 
 DeviceManager::MonitoringLease DeviceManager::acquireMonitoring(MonitoringMode mode)
 {
-    switch (mode) {
-    case MonitoringMode::Full: ensureMonitoring(); break;
-    case MonitoringMode::AdbOnly: ensureAdbOnlyMonitoring(); break;
-    case MonitoringMode::Connection: ensureConnectionMonitoring(); break;
-    }
-    return MonitoringLease(this, mode);
+    return acquireMonitoring(mode, mode == MonitoringMode::Connection ? AdbDetails::OnDemand
+                                                                      : AdbDetails::Periodic);
+}
+
+DeviceManager::MonitoringLease DeviceManager::acquireMonitoring(MonitoringMode mode, AdbDetails details)
+{
+    adjustMonitoring(mode, details, 1);
+    return MonitoringLease(this, mode, details);
 }
 
 DeviceManager::DeviceManager(QObject *parent)
@@ -83,56 +81,48 @@ void DeviceManager::prepareAdbTracking()
 
 void DeviceManager::ensureMonitoring()
 {
-    m_fullModeRefCount++;
-    // Connection monitoring already keeps ADB properties current. Only Fastboot
-    // details depend on a page requesting full monitoring.
-    if (m_fullModeRefCount == 1 && m_currentMode == Fastboot)
-        m_information->refreshClock.invalidate();
-    qCDebug(AppLogging::monitoring) << "DeviceManager 全模式引用计数:" << m_fullModeRefCount;
-    syncMonitoring(true);
+    adjustMonitoring(MonitoringMode::Full, AdbDetails::Periodic, 1);
 }
 
 void DeviceManager::releaseFullModeMonitoring()
 {
-    // 减少全模式引用计数
-    if (m_fullModeRefCount > 0) {
-        m_fullModeRefCount--;
-        qCDebug(AppLogging::monitoring) << "DeviceManager 释放全模式，引用计数:" << m_fullModeRefCount;
-    }
-
-    syncMonitoring();
+    adjustMonitoring(MonitoringMode::Full, AdbDetails::Periodic, -1);
 }
 
 void DeviceManager::ensureAdbOnlyMonitoring()
 {
-    m_adbOnlyRefCount++;
-    qCDebug(AppLogging::monitoring) << "DeviceManager ADB-only 引用计数:" << m_adbOnlyRefCount;
-    syncMonitoring(true);
+    adjustMonitoring(MonitoringMode::AdbOnly, AdbDetails::Periodic, 1);
 }
 
 void DeviceManager::releaseAdbOnlyMonitoring()
 {
-    // 减少 ADB-only 引用计数
-    if (m_adbOnlyRefCount > 0) {
-        m_adbOnlyRefCount--;
-        qCDebug(AppLogging::monitoring) << "DeviceManager 释放 ADB-only，引用计数:" << m_adbOnlyRefCount;
-    }
-
-    syncMonitoring();
+    adjustMonitoring(MonitoringMode::AdbOnly, AdbDetails::Periodic, -1);
 }
 
 void DeviceManager::ensureConnectionMonitoring()
 {
-    ++m_connectionRefCount;
-    qCDebug(AppLogging::monitoring) << "DeviceManager 连接状态监控引用计数:" << m_connectionRefCount;
-    syncMonitoring(true);
+    adjustMonitoring(MonitoringMode::Connection, AdbDetails::OnDemand, 1);
 }
 
 void DeviceManager::releaseConnectionMonitoring()
 {
-    if (m_connectionRefCount > 0) --m_connectionRefCount;
-    qCDebug(AppLogging::monitoring) << "DeviceManager 释放连接状态监控，引用计数:" << m_connectionRefCount;
-    syncMonitoring();
+    adjustMonitoring(MonitoringMode::Connection, AdbDetails::OnDemand, -1);
+}
+
+void DeviceManager::adjustMonitoring(MonitoringMode mode, AdbDetails details, int delta)
+{
+    int *references = &m_connectionRefCount;
+    if (mode == MonitoringMode::Full) references = &m_fullModeRefCount;
+    if (mode == MonitoringMode::AdbOnly) references = &m_adbOnlyRefCount;
+    if (delta < 0 && *references == 0) return;
+    *references += delta;
+    if (details == AdbDetails::Periodic) m_periodicAdbDetailsRefCount += delta;
+    if (delta > 0 && mode == MonitoringMode::Full && m_fullModeRefCount == 1 && m_currentMode == Fastboot)
+        m_information->refreshClock.invalidate();
+    qCDebug(AppLogging::monitoring) << "DeviceManager monitoring subscriptions (full/ADB/connection/ADB details):"
+                                    << m_fullModeRefCount << m_adbOnlyRefCount
+                                    << m_connectionRefCount << m_periodicAdbDetailsRefCount;
+    syncMonitoring(delta > 0);
 }
 
 bool DeviceManager::hasMonitoringRequests() const
@@ -689,16 +679,6 @@ void DeviceManager::updatePolledDeviceInfo()
 void DeviceManager::startInfoStep(int step)
 {
     m_information->startInfoStep(step);
-}
-
-void DeviceManager::finishInfoStep(bool success, const QString &output)
-{
-    m_information->finishInfoStep(success, output);
-}
-
-void DeviceManager::finishAdbInfoQuery(const QString &output)
-{
-    m_information->finishAdbInfoQuery(output);
 }
 
 void DeviceManager::completeAdbProbe(bool success, const QString &output, const QString &diagnostics)

@@ -13,6 +13,7 @@
 #include "fastbootdiagnostics.h"
 #include "processmanager.h"
 #include "resourceextractor.h"
+#include "version.h"
 #include <QApplication>
 #include <QDir>
 #include <QFile>
@@ -287,11 +288,13 @@ private slots:
     void monitoringLeasesReleaseExactlyOnce() {
         auto *manager = DeviceManager::instance();
         auto full = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full);
-        auto adb = manager->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
+        auto adb = manager->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly,
+                                               DeviceManager::AdbDetails::OnDemand);
         auto connection = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
         QCOMPARE(manager->m_fullModeRefCount, 1);
         QCOMPARE(manager->m_adbOnlyRefCount, 1);
         QCOMPARE(manager->m_connectionRefCount, 1);
+        QCOMPARE(manager->m_periodicAdbDetailsRefCount, 1);
         auto moved = std::move(full);
         QVERIFY(!full);
         QVERIFY(moved);
@@ -299,6 +302,7 @@ private slots:
         adb = std::move(moved);
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
         QCOMPARE(manager->m_fullModeRefCount, 1);
+        QCOMPARE(manager->m_periodicAdbDetailsRefCount, 1);
         connection.reset();
         connection.reset();
         QCOMPARE(manager->m_connectionRefCount, 0);
@@ -353,6 +357,7 @@ private slots:
         QCOMPARE(manager->m_fullModeRefCount, 0);
         QCOMPARE(manager->m_adbOnlyRefCount, 0);
         QCOMPARE(manager->m_connectionRefCount, 0);
+        QCOMPARE(manager->m_periodicAdbDetailsRefCount, 0);
         FastbootDiagnostics::flush();
         fixture.reset();
     }
@@ -949,6 +954,35 @@ private slots:
         manager->refreshDevices();
         QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta"));
         QCOMPARE(commandCount("adb", "shell"), initialQueries + 1);
+    }
+    void backgroundToolsKeepAdbConnectionWithoutRefreshingStaticDetails() {
+        const auto home = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        const auto tool = manager->acquireMonitoring(DeviceManager::MonitoringMode::Full,
+                                                     DeviceManager::AdbDetails::OnDemand);
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot());
+        const int initialQueries = commandCount("adb", "shell");
+        const int initialLists = commandCount("adb", "devices");
+        setting("ro.product.device.value", "updated");
+        QTest::qWait(DEVICE_INFO_REFRESH_INTERVAL + DEVICE_CHECK_INTERVAL + 100);
+        QVERIFY(commandCount("adb", "devices") > initialLists);
+        QCOMPARE(commandCount("adb", "shell"), initialQueries);
+
+        DeviceCheckWindow detailsPage;
+        detailsPage.show();
+        QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot("updated"), 4000);
+        QCOMPARE(commandCount("adb", "shell"), initialQueries + 1);
+        detailsPage.hide();
+        setting("adb.devices", "List of devices attached\nsecond\tdevice\n");
+        QTRY_COMPARE(manager->deviceSnapshot().targetSerial, QStringLiteral("second"));
+        QTRY_COMPARE(manager->deviceSnapshot().model, QStringLiteral("Model B"));
+    }
+    void connectionOnlyRetriesAnEmptyAdbSnapshot() {
+        setting("batch.output", "");
+        const auto home = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        QTRY_VERIFY(manager->deviceSnapshot().ready);
+        QVERIFY(manager->deviceSnapshot().model.isEmpty());
+        setting("batch.output", QJsonValue(QJsonValue::Undefined));
+        QTRY_COMPARE_WITH_TIMEOUT(compact(manager->deviceSnapshot()), snapshot(), 15000);
     }
     void polledInfoRefreshesAfterReplacementPauseAndExpiry() {
         manager->ensureAdbOnlyMonitoring();
@@ -2151,6 +2185,26 @@ private slots:
         QCOMPARE(extendedText(manager->deviceSnapshot()), info);
         for (const auto &args : spy)
             QVERIFY(args.at(0).value<DeviceManager::DeviceSnapshot>().codename != QStringLiteral("alpha"));
+    }
+    void replacingDeviceWhileAdbOutputIsBeingParsed() {
+        setting("getprop.delay", 1000);
+        select();
+        QTRY_COMPARE(load(fixturePath + "/batch-stage.txt"), QByteArray("getprop"));
+        auto *query = manager->m_information;
+        bool replaced = false;
+        QObject observer;
+        QSignalSpy snapshots(manager, &DeviceManager::deviceSnapshotUpdated);
+        connect(query->process, &QProcess::finished, &observer, [&] {
+            QCOMPARE(query->state, DeviceInformationQuery::State::ParsingAdb);
+            replaced = true;
+            select(DeviceManager::ADB, "second");
+        });
+        QTRY_VERIFY(replaced);
+        QTRY_COMPARE(compact(manager->deviceSnapshot()), snapshot("beta"));
+        for (const auto &arguments : snapshots) {
+            const auto value = arguments.front().value<DeviceManager::DeviceSnapshot>();
+            if (value.ready) QCOMPARE(value.targetSerial, QStringLiteral("second"));
+        }
     }
     void snapshotObserverReceivesAtomicFieldsAndCanPause() {
         QObject observer;

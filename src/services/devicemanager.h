@@ -25,6 +25,8 @@ class DeviceManager : public QObject
 
 public:
     enum class MonitoringMode { Full, AdbOnly, Connection };
+    // ADB identity is read on connection in both modes. Only detail views need periodic updates.
+    enum class AdbDetails { OnDemand, Periodic };
     class MonitoringLease {
     public:
         MonitoringLease() = default;
@@ -37,11 +39,14 @@ public:
         explicit operator bool() const { return !m_manager.isNull(); }
     private:
         friend class DeviceManager;
-        MonitoringLease(DeviceManager *manager, MonitoringMode mode) : m_manager(manager), m_mode(mode) {}
+        MonitoringLease(DeviceManager *manager, MonitoringMode mode, AdbDetails details)
+            : m_manager(manager), m_mode(mode), m_details(details) {}
         QPointer<DeviceManager> m_manager;
         MonitoringMode m_mode = MonitoringMode::Connection;
+        AdbDetails m_details = AdbDetails::OnDemand;
     };
     MonitoringLease acquireMonitoring(MonitoringMode mode);
+    MonitoringLease acquireMonitoring(MonitoringMode mode, AdbDetails details);
     // 获取单例实例
     static DeviceManager* instance();
 
@@ -200,6 +205,7 @@ private:
     friend class DeviceInformationTests;
     friend class ScreenCastTests;
     bool hasMonitoringRequests() const;
+    void adjustMonitoring(MonitoringMode mode, AdbDetails details, int delta);
     bool channelsReleased() const;
     void waitForChannels(QObject *context, int timeoutMs, std::function<void(bool)> completed);
     bool stopProbeProcesses(const QString &reason, bool markTransportFault = false);
@@ -215,8 +221,6 @@ private:
     void publishUnknownDetailsFallback();
     void updatePolledDeviceInfo();
     void startInfoStep(int step);
-    void finishInfoStep(bool success, const QString &output);
-    void finishAdbInfoQuery(const QString &output);
     void publishSnapshot(DeviceSnapshot snapshot);
     void completeAdbProbe(bool success, const QString &output, const QString &diagnostics);
     bool holdMissingAdbTarget(const QVector<DeviceEntry> &entries);
@@ -252,6 +256,7 @@ private:
     int m_fullModeRefCount = 0;
     int m_adbOnlyRefCount = 0;
     int m_connectionRefCount = 0;
+    int m_periodicAdbDetailsRefCount = 0;
     quint64 m_drainGeneration = 0;
     bool m_manualPaused = false;
     QSet<QString> m_faultedFastbootSerials;

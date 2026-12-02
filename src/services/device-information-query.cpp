@@ -11,6 +11,7 @@
 #include "version.h"
 #include <QRegularExpression>
 #include <QHash>
+#include <QtConcurrentRun>
 
 using namespace DeviceMonitorSupport;
 
@@ -137,7 +138,7 @@ bool DeviceInformationQuery::released() const
 void DeviceInformationQuery::suspend()
 {
     ++generation;
-    if (state == State::CheckingExternalFastboot) state = State::Idle;
+    if (state == State::CheckingExternalFastboot || state == State::ParsingAdb) state = State::Idle;
     stepTimer->stop(); watchdog->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
     ProcessManager::disconnectBusiness(process);
@@ -186,7 +187,7 @@ void DeviceInformationQuery::onInfoWatchdog()
 {
     if (!active()) return;
     if (mode == ADB) {
-        finishInfoStep(false, QString());
+        if (state == State::Querying) finishAdbStep();
         return;
     }
     // A slow bootloader can still own the USB transaction. Let this batch finish.
@@ -204,12 +205,16 @@ bool DeviceInformationQuery::isCurrentInfoQuery(quint64 generation, QProcess *pr
 
 void DeviceInformationQuery::updatePolledDeviceInfo()
 {
-    // Connectivity still polls every second. Reuse a completed information
-    // snapshot so an idle connected device does not repeat property queries
-    // on each tick. Empty details retry sooner so a transient failure does not
-    // leave the card on “获取中…” for a full refresh interval.
-    const int interval = !manager->m_snapshot.ready ? kInfoEmptyRetryMs : DEVICE_INFO_REFRESH_INTERVAL;
-    if (refreshClock.isValid() && refreshClock.elapsed() < interval) return;
+    const auto &snapshot = manager->m_snapshot;
+    if (refreshClock.isValid()) {
+        // An explicit refresh or a new connection invalidates the clock. Keep normal
+        // connectivity polls cheap once the target has supplied its ADB identity.
+        const bool cachedAdbIdentity = snapshot.ready && snapshot.mode == ADB
+            && (!snapshot.model.isEmpty() || !snapshot.codename.isEmpty() || !snapshot.androidVersion.isEmpty());
+        if (cachedAdbIdentity && manager->m_periodicAdbDetailsRefCount == 0) return;
+        const int interval = snapshot.ready ? DEVICE_INFO_REFRESH_INTERVAL : kInfoEmptyRetryMs;
+        if (refreshClock.elapsed() < interval) return;
+    }
     updateDeviceInfo();
 }
 
@@ -318,22 +323,20 @@ void DeviceInformationQuery::startInfoStep(int step)
     process->setWorkingDirectory(ResourceExtractor::getResourcePath());
     const quint64 generation = this->generation;
     ProcessManager::connectBusiness(process, QOverload<int, QProcess::ExitStatus>::of(&QProcess::finished), this,
-            [this, process, generation, step](int code, QProcess::ExitStatus status) {
+            [this, process, generation, step] {
         if (!isCurrentInfoQuery(generation, process, step)) return;
-        const bool success = status == QProcess::NormalExit && code == 0;
-        const QString output = QString::fromLocal8Bit(process->readAllStandardOutput());
-        finishInfoStep(success, output);
+        finishAdbStep();
     });
     ProcessManager::connectBusiness(process, &QProcess::errorOccurred, this,
             [this, process, generation, step](QProcess::ProcessError error) {
         if (error == QProcess::FailedToStart && isCurrentInfoQuery(generation, process, step)) {
-            finishInfoStep(false, QString());
+            finishAdbStep();
         }
     });
     disconnect(stepTimer, nullptr, this, nullptr);
     connect(stepTimer, &QTimer::timeout, this, [this, process, generation, step]() {
         if (!isCurrentInfoQuery(generation, process, step)) return;
-        finishInfoStep(false, QString());
+        finishAdbStep();
     });
     QStringList arguments;
     if (!serial.isEmpty()) arguments << "-s" << serial;
@@ -342,8 +345,9 @@ void DeviceInformationQuery::startInfoStep(int step)
     process->start(ResourceExtractor::getAdbPath(), arguments);
 }
 
-void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
+void DeviceInformationQuery::finishAdbStep()
 {
+    watchdog->stop();
     stepTimer->stop();
     disconnect(stepTimer, nullptr, this, nullptr);
     ProcessManager::disconnectBusiness(process);
@@ -352,14 +356,24 @@ void DeviceInformationQuery::finishInfoStep(bool success, const QString &output)
         const quint64 generation = this->generation;
         process->kill();
         AsyncProcess::waitForStopped({process}, this, 1000,
-            [this, generation, success, output](bool ready) {
+            [this, generation](bool ready) {
                 if (generation != this->generation || manager->paused()) return;
-                if (ready) finishInfoStep(success, output);
+                if (ready) finishAdbStep();
                 else publishDetailsFallback();
             });
         return;
     }
-    finishAdbInfoQuery(output + QString::fromLocal8Bit(process->readAllStandardOutput()));
+    state = State::ParsingAdb;
+    const quint64 queryGeneration = generation;
+    auto *watcher = new QFutureWatcher<DeviceSnapshot>(this);
+    connect(watcher, &QFutureWatcher<DeviceSnapshot>::finished, this, [this, watcher, queryGeneration] {
+        watcher->deleteLater();
+        if (queryGeneration != generation || state != State::ParsingAdb || manager->paused()
+            || manager->m_currentMode != ADB || manager->m_deviceSerial != serial) return;
+        manager->publishSnapshot(watcher->result());
+    });
+    watcher->setFuture(QtConcurrent::run(&DeviceInformationQuery::parseAdbSnapshot,
+                                         process->readAllStandardOutput(), serial));
 }
 
 void DeviceInformationQuery::startFastbootBatch()
@@ -425,9 +439,10 @@ void DeviceInformationQuery::applyFastbootValues(const QString &output, bool oem
     }
 }
 
-void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)
+DeviceInformationQuery::DeviceSnapshot DeviceInformationQuery::parseAdbSnapshot(const QByteArray &output,
+                                                                                const QString &serial)
 {
-    const auto sections = adbInfoSections(output);
+    const auto sections = adbInfoSections(QString::fromLocal8Bit(output));
     QHash<QString, QString> props;
     static const QRegularExpression propertyLine(QStringLiteral("^\\[([^\\]]+)\\]: \\[(.*)\\]$"));
     for (const QString &line : sections.value(QStringLiteral("PROPS")).split(QLatin1Char('\n'))) {
@@ -438,24 +453,25 @@ void DeviceInformationQuery::finishAdbInfoQuery(const QString &output)
         const QString value = sections.value(key);
         return value.contains(QLatin1Char('\n')) ? QString() : value;
     };
-    pendingSnapshot.serial = serial;
-    pendingSnapshot.model = props.value(QStringLiteral("ro.product.model"));
-    pendingSnapshot.codename = props.value(QStringLiteral("ro.product.device"));
-    pendingSnapshot.androidVersion = props.value(QStringLiteral("ro.build.version.release"));
-    if (!pendingSnapshot.codename.isEmpty()) {
-        const auto key = pendingSnapshot.codename.front().isUpper() ? "ro.build.display.id" : "ro.build.version.incremental";
-        pendingSnapshot.versionInfo = props.value(QLatin1String(key));
+    DeviceSnapshot snapshot;
+    snapshot.serial = serial;
+    snapshot.model = props.value(QStringLiteral("ro.product.model"));
+    snapshot.codename = props.value(QStringLiteral("ro.product.device"));
+    snapshot.androidVersion = props.value(QStringLiteral("ro.build.version.release"));
+    if (!snapshot.codename.isEmpty()) {
+        const auto key = snapshot.codename.front().isUpper() ? "ro.build.display.id" : "ro.build.version.incremental";
+        snapshot.versionInfo = props.value(QLatin1String(key));
     }
-    pendingSnapshot.unlockState = adbUnlockState(props);
+    snapshot.unlockState = adbUnlockState(props);
     const QString slot = props.value(QStringLiteral("ro.boot.slot_suffix"));
-    if (slot == "_a") pendingSnapshot.slot = Slot::A;
-    else if (slot == "_b") pendingSnapshot.slot = Slot::B;
-    pendingSnapshot.kernelVersion = singleValue(QStringLiteral("KERNEL"));
+    if (slot == "_a") snapshot.slot = Slot::A;
+    else if (slot == "_b") snapshot.slot = Slot::B;
+    snapshot.kernelVersion = singleValue(QStringLiteral("KERNEL"));
     const QString selinux = singleValue(QStringLiteral("SELINUX"));
     for (const QString &status : {QStringLiteral("Enforcing"), QStringLiteral("Permissive"), QStringLiteral("Disabled")}) {
-        if (selinux.compare(status, Qt::CaseInsensitive) == 0) pendingSnapshot.selinux = status;
+        if (selinux.compare(status, Qt::CaseInsensitive) == 0) snapshot.selinux = status;
     }
-    pendingSnapshot.buildDate = adbBuildDate(sections.value(QStringLiteral("VERSION")));
-    pendingSnapshot.cpu = adbCpuCode(sections.value(QStringLiteral("CPU")), props);
-    manager->publishSnapshot(pendingSnapshot);
+    snapshot.buildDate = adbBuildDate(sections.value(QStringLiteral("VERSION")));
+    snapshot.cpu = adbCpuCode(sections.value(QStringLiteral("CPU")), props);
+    return snapshot;
 }

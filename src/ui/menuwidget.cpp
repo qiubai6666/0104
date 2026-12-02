@@ -202,8 +202,11 @@ void MenuWidget::toggleSubmenu(MenuAction action, QWidget *window)
 
 void MenuWidget::showHome(bool animate)
 {
-    const bool changed = pages->currentWidget() != homePage;
-    const QPixmap outgoing = animate && changed && pageTransition && isVisible() && menuAnimationsEnabled()
+    QWidget *previousPage = pages->currentWidget();
+    const bool changed = previousPage != homePage;
+    // Returning from device detection should not repaint its entire control tree for a snapshot.
+    const QPixmap outgoing = animate && changed && previousPage != deviceCheckWindow
+        && pageTransition && isVisible() && menuAnimationsEnabled()
         ? pageTransition->capture() : QPixmap();
     closeDevicePicker();
     pages->setCurrentWidget(homePage);

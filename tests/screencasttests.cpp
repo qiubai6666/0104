@@ -297,7 +297,9 @@ private slots:
         menu.showSubmenu(MenuWidget::DeviceCheck, menu.ensureDeviceCheckWindow());
         QTRY_VERIFY_WITH_TIMEOUT(!menu.pageTransition->isVisible(), 1000);
         QCOMPARE(menu.pages->currentWidget(), static_cast<QWidget *>(menu.deviceCheckWindow));
-        menu.showHome();
+        menu.backButton->click();
+        QCOMPARE(menu.pages->currentWidget(), menu.homePage);
+        QVERIFY(!menu.pageTransition->isVisible());
         menu.hide();
         QVERIFY(!menu.pageTransition->isVisible());
         QCOMPARE(menu.windowOpacity(), qreal(1.0));

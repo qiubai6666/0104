@@ -14,7 +14,7 @@ public:
     static constexpr auto None = DeviceManager::None;
     static constexpr auto ADB = DeviceManager::ADB;
     static constexpr auto Fastboot = DeviceManager::Fastboot;
-    enum class State { Idle, CheckingExternalFastboot, WaitingForPrevious, Querying };
+    enum class State { Idle, CheckingExternalFastboot, WaitingForPrevious, Querying, ParsingAdb };
     explicit DeviceInformationQuery(DeviceManager *manager);
     ~DeviceInformationQuery() override;
     bool active() const { return state != State::Idle; }
@@ -31,8 +31,6 @@ public:
     void updatePolledDeviceInfo();
     void updateDeviceInfo();
     void startInfoStep(int step);
-    void finishInfoStep(bool success, const QString &output);
-    void finishAdbInfoQuery(const QString &output);
     QProcess *process;
     QTimer *stepTimer, *watchdog;
     QElapsedTimer refreshClock;
@@ -45,6 +43,8 @@ public:
 private:
     bool canUpdateDeviceInfo() const;
     void startInfoQuery();
+    void finishAdbStep();
+    static DeviceSnapshot parseAdbSnapshot(const QByteArray &output, const QString &serial);
     void startFastbootBatch();
     void finishFastbootBatch(quint64 batchGeneration, QProcess::ExitStatus status, int exitCode);
     void applyFastbootValues(const QString &output, bool oemSucceeded);

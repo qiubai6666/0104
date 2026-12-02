@@ -235,7 +235,8 @@ OpenListWindow::OpenListWindow(QWidget *launcher, OpenListService *service, Open
     connect(m_installer,&OpenListInstaller::log,this,&OpenListWindow::log);
     connect(DeviceManager::instance(),&DeviceManager::deviceModeChanged,this,[this] { updateDevice(); });
     connect(DeviceManager::instance(),&DeviceManager::deviceSnapshotUpdated,this,[this] { updateDevice(); });
-    m_monitoring = DeviceManager::instance()->acquireMonitoring(DeviceManager::MonitoringMode::AdbOnly);
+    m_monitoring = DeviceManager::instance()->acquireMonitoring(
+        DeviceManager::MonitoringMode::AdbOnly, DeviceManager::AdbDetails::OnDemand);
     updateDevice(); QTimer::singleShot(0,this,&OpenListWindow::beginListing);
 }
 void OpenListWindow::prefetchMtVersion() {
