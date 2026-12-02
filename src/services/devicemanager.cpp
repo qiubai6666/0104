@@ -76,6 +76,11 @@ DeviceManager::~DeviceManager()
     stopMonitoring();
 }
 
+void DeviceManager::prepareAdbTracking()
+{
+    m_probe->prepareAdbTracking();
+}
+
 void DeviceManager::ensureMonitoring()
 {
     m_fullModeRefCount++;

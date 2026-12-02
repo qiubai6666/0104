@@ -76,6 +76,11 @@ QVector<QPointer<QProcess>> DeviceProbe::processes() const
     return {adbProcess, fastbootProcess};
 }
 
+void DeviceProbe::prepareAdbTracking()
+{
+    adbTracker->start();
+}
+
 void DeviceProbe::suspend()
 {
     ++generation;
@@ -130,7 +135,7 @@ void DeviceProbe::checkDeviceStatus()
         return;
     }
     if (pollTimer->isActive()) {
-        adbTracker->start();
+        prepareAdbTracking();
         if (adbTracker->awaitingInitialListing()) return;
     }
     ++generation;

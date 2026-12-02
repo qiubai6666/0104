@@ -72,6 +72,7 @@ int main(int argc, char *argv[])
     QObject::connect(&passwordDialog, &PasswordDialog::passwordVerified, &passwordDialog, [&] {
         authorized = true;
         qCDebug(AppLogging::startup()) << OrangeSecrets::passwordAccepted();
+        DeviceManager::instance()->prepareAdbTracking();
         const QString targetPath = ResourceExtractor::getResourcePath();
         const QString imagePath = ResourceExtractor::getNeilImagePath();
         StartupPreparation::start(authorized, &passwordDialog,
@@ -89,6 +90,7 @@ int main(int argc, char *argv[])
             qCDebug(AppLogging::startup()) << OrangeSecrets::passwordRejected();
             return 0;
         }
+        DeviceManager::instance()->stopMonitoring();
         const QStringList failedResources = preparationResult.failedFiles;
         QString message = QStringLiteral("资源提取失败，已停止启动，避免使用不完整的工具。");
         if (!failedResources.isEmpty()) {

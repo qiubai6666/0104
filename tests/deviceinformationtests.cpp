@@ -1,3 +1,4 @@
+#include "device-adb-tracker.h"
 #include "device-probe.h"
 #include "device-information-query.h"
 #include "device-console-monitor.h"
@@ -387,6 +388,31 @@ private slots:
         QTRY_VERIFY(!probe->active());
         QCOMPARE(commandCount("adb", "devices"), 1);
 #endif
+    }
+    void preparedAdbTrackingPublishesOnlyWithMonitoring() {
+        setting("mode", "none");
+        QTcpServer server;
+        QVERIFY(server.listen(QHostAddress::LocalHost));
+        useAdbServerPort(server.serverPort());
+        manager->prepareAdbTracking();
+
+        respondWithAdbVersion(server, QByteArrayLiteral("0029"));
+        QTRY_VERIFY(server.hasPendingConnections());
+        auto *connection = server.nextPendingConnection();
+        const QByteArray request("0014host:track-devices-l");
+        QTRY_VERIFY(connection->bytesAvailable() >= request.size());
+        QCOMPARE(connection->readAll(), request);
+        const QByteArray listing = "OKAY" + adbTrackingFrame("first\tdevice model:Prepared_Model\n");
+        QCOMPARE(connection->write(listing), listing.size());
+        QTRY_VERIFY(manager->m_probe->adbTracker->available());
+        QCOMPARE(manager->currentMode(), DeviceManager::None);
+        QCOMPARE(commandCount("adb", "devices"), 0);
+        QCOMPARE(commandCount("fastboot", "devices"), 0);
+
+        auto monitoring = manager->acquireMonitoring(DeviceManager::MonitoringMode::Connection);
+        QCOMPARE(manager->currentMode(), DeviceManager::ADB);
+        QCOMPARE(manager->deviceEntries().value(0).model, QStringLiteral("Prepared Model"));
+        QCOMPARE(commandCount("adb", "devices"), 0);
     }
     void adbTrackerPublishesInitialChangedAndEmptyListings() {
         setting("mode", "none");

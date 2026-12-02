@@ -24,6 +24,7 @@ public:
     bool adbOnly() const { return scope == Scope::AdbOnly; }
     bool released() const;
     QVector<QPointer<QProcess>> processes() const;
+    void prepareAdbTracking();
     void suspend();
     void stop();
     void checkDeviceStatus();

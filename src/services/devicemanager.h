@@ -120,6 +120,9 @@ public:
                              std::function<void(TargetPresence, const QString &reason)> completed);
     bool monitoringEnabled() const;
 
+    // Subscribe to an existing ADB server while startup prepares the bundled tools.
+    void prepareAdbTracking();
+
     // 确保监控已启动（引用计数）
     // 启动全模式监控（ADB + Fastboot）- 调用时增加引用计数
     void ensureMonitoring();
